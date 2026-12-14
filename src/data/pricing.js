@@ -1,7 +1,7 @@
 // ============================================================================
 // CONFIGURATION: Replace with your WhatsApp business number (country code + number, no '+' or spaces)
 // ============================================================================
-export const WHATSAPP_NUMBER = '201000000000';
+export const WHATSAPP_NUMBER = '201286667988';
 
 export const CROWD_TIERS = {
   '2k': {
