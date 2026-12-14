@@ -19,7 +19,7 @@ export const translations = {
       eyebrow: 'Interactive Operational & Cost Diagnostic',
       title: 'Khartoum Lights Bazaar',
       subtitle:
-        'See how replacing physical wristbands with Apple Wallet & Google Wallet passes cuts entry costs, eliminates gate queues, and builds a reusable visitor database.',
+        'See how replacing physical wristbands with Apple Wallet & Google Wallet passes cuts entry costs, speeds up gate entry, and builds a reusable visitor database.',
       choosePrompt: 'Select your preferred language to begin',
       arLabel: 'العربية',
       arSub: 'تجربة تفاعلية كاملة باللغة العربية',
@@ -36,9 +36,9 @@ export const translations = {
         title: 'Expected Crowd Size',
         question: 'How many visitors do you expect at the next Khartoum Lights bazaar?',
         options: [
-          { id: '2k', label: '2,000 – 3,000 visitors', meta: 'Boutique / Growth edition' },
-          { id: '5k', label: '5,000 visitors', meta: 'Mid-scale weekend bazaar' },
-          { id: '10k', label: '10,000+ visitors', meta: 'Full-scale mega bazaar' },
+          { id: '2k', label: 'Up to 2,000 visitors', meta: 'Boutique / Growth edition' },
+          { id: '5k', label: 'Up to 5,000 visitors', meta: 'Mid-scale weekend bazaar' },
+          { id: '10k', label: 'Up to 10,000 visitors', meta: 'Full-scale mega bazaar' },
         ],
         pain: {
           plasticLabel: 'Custom Plastic PVC (Wise Printing EG · EGP 8.00/band)',
@@ -65,8 +65,12 @@ export const translations = {
           body: 'Handing out and fastening physical wristbands stalls peak-hour queues. Sending basic QR images on WhatsApp invites screenshot sharing and re-entry fraud—while organizers get zero live headcount per gate.',
         },
         solution: {
-          headline: 'Under 2 seconds per scan across all {gates}',
-          body: 'Staff scan passes with standard smartphones across 3–4+ gates simultaneously. Once scanned, the pass locks as redeemed to block screenshot sharing. Dual-carrier mobile hotspot + backup MiFi redundancy keeps gates moving even during heavy crowd cell congestion.',
+          headline: 'Phone-camera check-in across all {gates}',
+          body: 'Gate staff open the scan page in their phone browser—no app, no hardware to rent—and point the camera at the pass. A scanned pass is marked as used on the spot, so a screenshot of it shows as already used at the next gate. Each gate scans independently, and every check-in is logged with the gate it came through.',
+        },
+        requirement: {
+          title: 'You provide: internet at every gate',
+          body: 'The scan page needs a live internet connection. Internet is not included in our packages—the organizer provides it (venue Wi-Fi or mobile data on gate staff phones). If a gate loses connection, scanning pauses there until it reconnects. We recommend splitting staff phones across two different networks (e.g. Vodafone and Orange) to reduce the risk.',
         },
       },
       leadTime: {
@@ -99,8 +103,8 @@ export const translations = {
           body: 'Physical wristbands are cut off at the end of the night—leaving you with zero verified attendee database and forcing you to pay ad platforms all over again to reach your own loyal visitors.',
         },
         solution: {
-          headline: '100% owned CSV database + lock-screen re-engagement',
-          body: 'Every visitor registers their Name, Phone, and Email before adding their pass to Apple or Google Wallet. You keep 100% of the verified CSV guest list and can send direct lock-screen push notifications for the next Khartoum Lights edition (optional add-on).',
+          headline: 'Your own guest list + a direct line to their lock screen',
+          body: 'Every guest registers with Name, Phone, and Email before adding the pass to Apple or Google Wallet. After the event we hand over the full guest list as a spreadsheet you own. Guests who keep the pass in their wallet can receive a lock-screen announcement for the next Khartoum Lights edition (optional add-on).',
         },
       },
       preview: {
@@ -166,9 +170,9 @@ export const translations = {
           cap: 'Up to 2,000 Digital Passes',
           features: [
             'Branded Apple & Google Wallet passes',
-            'Guest registration (Name, Phone, Email) + CSV export',
-            'Multi-gate smartphone scanner web app',
-            'Single-scan anti-screenshot lock',
+            'Guest registration (Name, Phone, Email) + guest list handover',
+            'Scan from any staff phone browser—no app, no hardware',
+            'Single-use passes: screenshots show as already used',
           ],
         },
         standard: {
@@ -176,9 +180,9 @@ export const translations = {
           cap: 'Up to 5,000 Digital Passes',
           features: [
             'Everything in Growth Bazaar',
-            'Multi-tier passes (General & VIP)',
-            'Live over-the-air pass updates & sponsor slot',
-            'Dedicated gate-day connectivity backup',
+            'General & VIP pass tiers',
+            'Live updates to every pass (hours, map, offers)',
+            'Headline Sponsor slot on the back of the pass',
           ],
         },
         mega: {
@@ -186,12 +190,19 @@ export const translations = {
           cap: 'Up to 10,000 Digital Passes',
           features: [
             'Everything in Standard Bazaar',
-            'Full 5+ gate concurrent scanning & live headcount',
-            'Headline Sponsor back-of-pass placement',
-            'Post-event verified CSV + push-notification readiness',
+            'Multiple gates scanning in parallel, logged per gate',
+            'Check-in reports per gate',
+            'Ready for a next-edition push campaign (optional add-on)',
           ],
         },
       },
+      packagesNote: 'Expecting more than 10,000 guests? We quote larger crowds separately.',
+      requirementsTitle: 'What You Provide on Event Day',
+      requirements: [
+        'A live internet connection at every gate (venue Wi-Fi or mobile data) — not included in our packages',
+        'One smartphone per gate lane for your staff (any recent phone with a camera)',
+        'A fallback plan if a gate loses connection — scanning pauses there until it reconnects',
+      ],
       timelineTitle: '48-Hour Launch Timeline',
       timeline: [
         {
@@ -201,18 +212,18 @@ export const translations = {
         },
         {
           phase: 'Day 2 · Test & Go Live',
-          title: 'Gate Scanner QA & Public Link Launch',
-          desc: 'Test multi-gate scanning on staff phones, verify dual-carrier hotspot backup, and publish registration.',
+          title: 'Gate Scanner Test & Registration Launch',
+          desc: 'We test scanning on your staff phones over the venue connection, then publish the registration link.',
         },
         {
           phase: 'Event Day',
-          title: 'Live Monitoring & Rapid Check-In',
-          desc: 'Sub-2-second scans per guest, real-time gate headcount, and instant anti-screenshot redemption lock.',
+          title: 'Live Check-In Monitoring',
+          desc: 'Phone-camera check-in at every gate, every check-in logged per gate, and screenshots rejected as already used.',
         },
         {
           phase: 'Post-Event',
-          title: 'Verified Guest Database Handover',
-          desc: 'Receive 100% of your clean CSV attendee list for direct re-invitation to the next edition.',
+          title: 'Guest List Handover',
+          desc: 'Receive your full attendee list (Name, Phone, Email) as a spreadsheet to re-invite them to the next edition.',
         },
       ],
       ctaTitle: 'Ready to launch in 48 hours?',
@@ -247,7 +258,7 @@ export const translations = {
       eyebrow: 'تقييم تشغيلي ومالي تفاعلي',
       title: 'بازار أنوار الخرطوم',
       subtitle:
-        'اكتشف كيف يوفر استبدال الأساور الورقية والبلاستيكية بتذاكر Apple Wallet و Google Wallet آلاف الجنيهات، ويمنع تكدس البوابات، ويبني لك قاعدة بيانات حقيقية لزوارك.',
+        'اكتشف كيف يوفر استبدال الأساور الورقية والبلاستيكية بتذاكر Apple Wallet و Google Wallet آلاف الجنيهات، ويسرّع الدخول من البوابات، ويبني لك قاعدة بيانات حقيقية لزوارك.',
       choosePrompt: 'اختر اللغة المناسبة للبدء',
       arLabel: 'العربية',
       arSub: 'عرض تفاعلي كامل باللغة العربية',
@@ -264,9 +275,9 @@ export const translations = {
         title: 'حجم الجمهور المتوقع',
         question: 'كم عدد الزوار المتوقع حضورهم في النسخة القادمة من بازار أنوار الخرطوم؟',
         options: [
-          { id: '2k', label: '2,000 – 3,000 زائر', meta: 'نسخة متوسطة / متنامية' },
-          { id: '5k', label: '5,000 زائر', meta: 'بازار عطلة نهاية أسبوع كبير' },
-          { id: '10k', label: '10,000+ زائر', meta: 'ميجا بازار كامل الطاقة' },
+          { id: '2k', label: 'حتى 2,000 زائر', meta: 'نسخة متوسطة / متنامية' },
+          { id: '5k', label: 'حتى 5,000 زائر', meta: 'بازار عطلة نهاية أسبوع كبير' },
+          { id: '10k', label: 'حتى 10,000 زائر', meta: 'ميجا بازار كامل الطاقة' },
         ],
         pain: {
           plasticLabel: 'أساور بلاستيك PVC مطبوعة (Wise Printing EG · 8.00 ج.م/أسورة)',
@@ -293,8 +304,12 @@ export const translations = {
           body: 'توزيع وربط الأساور يدوياً يعطل الصفوف في أوقات الذروة. وإرسال صور QR عادية عبر واتساب يفتح باب التحايل وتمرير لقطة الشاشة—مع غياب أي إحصائية لحظية لعدد الداخلين من كل بوابة.',
         },
         solution: {
-          headline: 'مسح في أقل من ثانيتين عبر جميع البوابات ({gates})',
-          body: 'يمسح فريق البوابات التذاكر بهواتفهم العادية في 3–4+ بوابات بالتوازي. بمجرد المسح تتحول التذكرة إلى "مستخدمة" لمنع تكرار الدخول. كما نوفر اتصالاً احتياطياً عبر شبكتين (Dual-carrier Hotspot + MiFi) لضمان استمرار العمل وقت ضغط الشبكة.',
+          headline: 'مسح بكاميرا الهاتف عبر جميع البوابات ({gates})',
+          body: 'يفتح فريق البوابة صفحة المسح من متصفح الهاتف—بدون تطبيق وبدون أجهزة إضافية—ويوجّه الكاميرا إلى التذكرة. بمجرد المسح تُسجَّل التذكرة كمستخدمة، فتظهر أي لقطة شاشة لها كـ"مستخدمة" عند البوابة التالية. كل بوابة تعمل بشكل مستقل، وكل عملية دخول مسجلة باسم البوابة.',
+        },
+        requirement: {
+          title: 'مطلوب منكم: إنترنت في كل بوابة',
+          body: 'صفحة المسح تحتاج اتصال إنترنت مستمر. الإنترنت غير مشمول في باقاتنا—توفره الجهة المنظمة (واي فاي المكان أو باقات بيانات على هواتف فريق البوابات). إذا انقطع الاتصال يتوقف المسح في تلك البوابة حتى يعود. ننصح بتوزيع هواتف الفريق على شبكتين مختلفتين (مثل فودافون وأورنج) لتقليل المخاطرة.',
         },
       },
       leadTime: {
@@ -327,8 +342,8 @@ export const translations = {
           body: 'في نهاية اليوم تُقص الأساور وتُرمى—فتخرجون بدون أي قاعدة بيانات موثقة للحضور، وتضطرون للدفع لمنصات الإعلانات مرة أخرى للوصول لجمهوركم نفسه.',
         },
         solution: {
-          headline: 'ملكية كاملة لقاعدة بيانات CSV + إشعارات شاشة القفل',
-          body: 'يسجل كل زائر (الاسم، الهاتف، البريد الإلكتروني) قبل إضافة التذكرة إلى Apple أو Google Wallet. تحتفظون بنسبة 100% من قائمة الزوار بصيغة CSV، مع إمكانية إرسال إشعارات مباشرة لشاشة القفل للنسخة القادمة (إضافة اختيارية).',
+          headline: 'قائمة زوار ملككم + وصول مباشر لشاشة القفل',
+          body: 'يسجل كل زائر الاسم والهاتف والبريد الإلكتروني قبل إضافة التذكرة إلى Apple أو Google Wallet. بعد الفعالية نسلمكم قائمة الزوار كاملة في ملف Excel/CSV ملك لكم. والزوار الذين يحتفظون بالتذكرة في المحفظة يمكن إرسال إشعار لهم على شاشة القفل للإعلان عن النسخة القادمة من أنوار الخرطوم (إضافة اختيارية).',
         },
       },
       preview: {
@@ -394,9 +409,9 @@ export const translations = {
           cap: 'حتى 2,000 تذكرة رقمية',
           features: [
             'تذاكر Apple و Google Wallet بهوية البازار',
-            'تسجيل الزوار (الاسم، الهاتف، الإيميل) وتصدير CSV',
-            'تطبيق ويب لمسح التذاكر عبر هواتف البوابات',
-            'قفل فوري بعد المسح لمنع مشاركة لقطات الشاشة',
+            'تسجيل الزوار (الاسم، الهاتف، الإيميل) وتسليم قائمة الزوار',
+            'المسح من متصفح أي هاتف للفريق—بدون تطبيق أو أجهزة',
+            'تذكرة لاستخدام واحد: لقطة الشاشة تظهر كمستخدمة',
           ],
         },
         standard: {
@@ -404,9 +419,9 @@ export const translations = {
           cap: 'حتى 5,000 تذكرة رقمية',
           features: [
             'كل مزايا باقة النمو',
-            'فئات تذاكر متعددة (عام و VIP)',
-            'تحديثات فورية على التذاكر ومساحة للراعي',
-            'خطة اتصال احتياطية مخصصة ليوم البازار',
+            'فئات تذاكر (عام و VIP)',
+            'تحديثات فورية لكل التذاكر (المواعيد، الخريطة، العروض)',
+            'مساحة للراعي الرئيسي خلف التذكرة',
           ],
         },
         mega: {
@@ -414,12 +429,19 @@ export const translations = {
           cap: 'حتى 10,000 تذكرة رقمية',
           features: [
             'كل مزايا الباقة القياسية',
-            'تشغيل متزامن لـ 5+ بوابات مع إحصاء لحظي',
-            'مساحة إعلانية للراعي الرئيسي خلف التذكرة',
-            'تسليم قاعدة بيانات موثقة + جاهزية إشعارات القفل',
+            'عدة بوابات تمسح في نفس الوقت مع تسجيل كل بوابة',
+            'تقارير الدخول لكل بوابة',
+            'جاهزية لحملة إشعارات للنسخة القادمة (إضافة اختيارية)',
           ],
         },
       },
+      packagesNote: 'تتوقعون أكثر من 10,000 زائر؟ نقدم عرض سعر منفصل للأعداد الأكبر.',
+      requirementsTitle: 'المطلوب منكم يوم الفعالية',
+      requirements: [
+        'اتصال إنترنت مستمر في كل بوابة (واي فاي المكان أو بيانات الهاتف) — غير مشمول في باقاتنا',
+        'هاتف ذكي لكل مسار دخول مع فريقكم (أي هاتف حديث بكاميرا)',
+        'خطة بديلة إذا انقطع الاتصال في بوابة — يتوقف المسح فيها حتى يعود الاتصال',
+      ],
       timelineTitle: 'جدول الإطلاق خلال 48 ساعة',
       timeline: [
         {
@@ -429,18 +451,18 @@ export const translations = {
         },
         {
           phase: 'اليوم الثاني · الاختبار والإطلاق',
-          title: 'تجربة البوابات ونشر رابط التسجيل',
-          desc: 'اختبار المسح على هواتف الفريق والتأكد من خطوط الإنترنت الاحتياطية ثم فتح التسجيل للجمهور.',
+          title: 'اختبار المسح ونشر رابط التسجيل',
+          desc: 'نختبر المسح على هواتف فريقكم عبر إنترنت المكان، ثم نفتح التسجيل للجمهور.',
         },
         {
           phase: 'يوم الفعالية',
-          title: 'مراقبة حية ودخول في أقل من ثانيتين',
-          desc: 'متابعة أعداد الحضور لحظياً عبر البوابات مع تفعيل القفل التلقائي ضد تكرار التذاكر.',
+          title: 'متابعة الدخول لحظة بلحظة',
+          desc: 'مسح بكاميرا الهاتف في كل بوابة، وتسجيل كل عملية دخول باسم البوابة، ورفض لقطات الشاشة كتذاكر مستخدمة.',
         },
         {
           phase: 'بعد الفعالية',
-          title: 'تسليم قاعدة بيانات الزوار الموثقة',
-          desc: 'استلام ملف CSV كامل ونظيف لبيانات الزوار لإعادة دعوتهم للنسخة القادمة مباشرة.',
+          title: 'تسليم قائمة الزوار',
+          desc: 'استلام قائمة الحضور كاملة (الاسم، الهاتف، الإيميل) في ملف لإعادة دعوتهم للنسخة القادمة مباشرة.',
         },
       ],
       ctaTitle: 'جاهز للإطلاق خلال 48 ساعة؟',

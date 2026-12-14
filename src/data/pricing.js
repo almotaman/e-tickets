@@ -148,9 +148,9 @@ export function buildWhatsAppUrl({ lang, crowdId, gateId, packageId }) {
   const pkg = PACKAGES[packageId] || PACKAGES[tier.digitalPackageId];
 
   const crowdText = {
-    '2k': lang === 'ar' ? '2,000 – 3,000 زائر' : '2,000 – 3,000 visitors',
-    '5k': lang === 'ar' ? '5,000 زائر' : '5,000 visitors',
-    '10k': lang === 'ar' ? '10,000+ زائر' : '10,000+ visitors',
+    '2k': lang === 'ar' ? 'حتى 2,000 زائر' : 'Up to 2,000 visitors',
+    '5k': lang === 'ar' ? 'حتى 5,000 زائر' : 'Up to 5,000 visitors',
+    '10k': lang === 'ar' ? 'حتى 10,000 زائر' : 'Up to 10,000 visitors',
   }[tier.id];
 
   const gateText = {

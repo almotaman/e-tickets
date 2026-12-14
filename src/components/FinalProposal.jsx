@@ -7,6 +7,7 @@ import {
   FileCheck2,
   MessageCircle,
   RotateCcw,
+  Wifi,
 } from 'lucide-react';
 import { buildWhatsAppUrl, CROWD_TIERS, formatEgp, PACKAGES } from '../data/pricing';
 import { interpolate } from '../data/translations';
@@ -162,6 +163,23 @@ export default function FinalProposal({
             );
           })}
         </div>
+        <p className="text-xs text-slate-400">{p.packagesNote}</p>
+      </section>
+
+      {/* What the organizer provides */}
+      <section className="rounded-2xl border border-white/10 bg-[#111119] p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Wifi className="w-4 h-4 text-slate-300" />
+          <h3 className="text-base font-bold text-white">{p.requirementsTitle}</h3>
+        </div>
+        <ul className="space-y-2.5">
+          {p.requirements.map((item, i) => (
+            <li key={i} className="flex items-start gap-2.5 text-sm text-slate-300">
+              <span className="mt-2 w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0" />
+              <span>{item}</span>
+            </li>
+          ))}
+        </ul>
       </section>
 
       {/* 3. 48-Hour Launch Timeline */}
