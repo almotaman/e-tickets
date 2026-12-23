@@ -1,0 +1,45 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "zahya-lite",
+  "main": "dist-worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "vars": {
+    "CLERK_ISSUER": "https://full-pony-4810.clerk.accounts.dev",
+    "CLERK_MCP_RESOURCE_URL": "https://www.zahya.tech/mcp",
+    "DM_INTENT_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct"
+  },
+    "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp", "/.well-known/*"]
+  },
+  "triggers": {
+    "crons": ["0 */6 * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "zahya-lite-db",
+      "database_id": "925beb03-5bfa-4e10-b417-dcf37e3f5727"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
+  }
+}

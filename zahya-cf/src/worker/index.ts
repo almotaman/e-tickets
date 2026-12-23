@@ -1,0 +1,1486 @@
+import {
+  cancelBookingRecord,
+  purgeExpiredCancelledBookings,
+  reactivateBookingRecord,
+} from './bookingCleanup.ts';
+import {
+  hasStorePermission,
+  resolveAuthedProviderFromRequest,
+  verifyClerkRequest,
+} from './clerkAuth.ts';
+import { handleMcpRequest, handleProtectedResourceMetadata } from './mcp.ts';
+import { handleSuperadminRequest, loadSiteConfig, resolveSuperadmin } from './superadmin.ts';
+import {
+  addDaysYmd,
+  computeStaffWorkloads,
+  handleAdminTeamAndRolesRoutes,
+  handlePublicInviteRoutes,
+  loadPublicStaffForProvider,
+  loadTeamDashboardData,
+} from './teamAdmin.ts';
+import {
+  handleAdminDmHandoffRoutes,
+  handleAdminDmTemplateRoutes,
+  handleMerchantZernioRoutes,
+  handleZernioWebhook,
+  loadDmHandoffsForStore,
+} from './zernio.ts';
+import {
+  mapBookingRow,
+  mapPortfolioRow,
+  mapProviderRow,
+  mapServiceRow,
+  type BookingRow,
+  type PortfolioRow,
+  type ProviderRow,
+  type ServiceRow,
+} from './db.ts';
+import { isValidImageUrlInput, storeUploadedImageInD1 } from './media.ts';
+import type { WorkersAiBinding } from './receiptVision.ts';
+import {
+  computeMultiServiceQuote,
+  generateAvailableSlots,
+  MAX_BOOKING_SERVICES,
+  roundMoney,
+} from '../shared/pricing.ts';
+import { parsePortfolioServiceIds, serializePortfolioServiceIds } from '../shared/portfolioLinks.ts';
+import { getEligibleStaffForServices, pickOptimalStaffMember } from '../shared/staffAllocation.ts';
+import type { CurrencyCode, CurrencyMode } from '../shared/types.ts';
+
+export interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  AI?: WorkersAiBinding;
+  DM_INTENT_MODEL?: string;
+  AUTH_SECRET?: string;
+  CLERK_ISSUER?: string;
+  CLERK_MCP_RESOURCE_URL?: string;
+  SUPERADMIN_EMAILS?: string;
+  ZERNIO_API_KEY?: string;
+  ZERNIO_WEBHOOK_SECRET?: string;
+}
+
+const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,46}[a-z0-9])?$/;
+const RESERVED_SLUGS = new Set([
+  'api',
+  'admin',
+  'superadmin',
+  'signup',
+  'login',
+  'my-bookings',
+  'check-in',
+  'privacy',
+  'terms',
+  'docs',
+  'assets',
+  'mcp',
+  'oauth',
+  's',
+]);
+
+function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...(extraHeaders ?? {}),
+    },
+  });
+}
+
+function toSlug(name: string): string {
+  const base = name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  if (base.length >= 3 && !RESERVED_SLUGS.has(base)) return base;
+  return `studio-${crypto.randomUUID().slice(0, 6)}`;
+}
+
+async function bumpSyncVersion(db: D1Database, providerId: string): Promise<void> {
+  await db
+    .prepare('UPDATE providers SET sync_version = COALESCE(sync_version, 1) + 1 WHERE id = ?')
+    .bind(providerId)
+    .run();
+}
+
+function cairoNow(): { date: string; minutes: number } {
+  const now = new Date();
+  const date = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+  return { date, minutes: hh * 60 + mm };
+}
+
+function parseServiceIdList(raw: unknown): string[] {
+  const list: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const v of raw) {
+      if (typeof v === 'string' && v.trim()) list.push(v.trim());
+    }
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const v of parsed) {
+            if (typeof v === 'string' && v.trim()) list.push(v.trim());
+          }
+        }
+      } catch {
+        // Fallback below.
+      }
+    } else if (trimmed) {
+      for (const p of trimmed.split(',')) {
+        if (p.trim()) list.push(p.trim());
+      }
+    }
+  }
+  return [...new Set(list)].slice(0, MAX_BOOKING_SERVICES);
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+  const parsed = (await request.json().catch(() => null)) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function normalizeStaffIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const clean = raw.map((v) => String(v).trim()).filter(Boolean);
+  return [...new Set(clean)].slice(0, 50);
+}
+
+function cleanColor(value: string): string {
+  return /^#[0-9a-fA-F]{6}$/.test(value.trim()) ? value.trim() : '#8b5e68';
+}
+
+function cleanCurrencyMode(value: unknown, fallback: CurrencyMode = 'EGP'): CurrencyMode {
+  return value === 'EGP' || value === 'SDG' || value === 'BOTH' ? value : fallback;
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const method = request.method.toUpperCase();
+
+    if (
+      url.hostname.toLowerCase() === 'zahya.tech' &&
+      (method === 'GET' || method === 'HEAD') &&
+      !path.startsWith('/.well-known/') &&
+      !path.startsWith('/api/') &&
+      path !== '/mcp'
+    ) {
+      const target = new URL(request.url);
+      target.hostname = 'www.zahya.tech';
+      target.protocol = 'https:';
+      return Response.redirect(target.toString(), 308);
+    }
+
+    if (
+      path === '/.well-known/oauth-protected-resource' ||
+      path === '/.well-known/oauth-protected-resource/mcp'
+    ) {
+      return handleProtectedResourceMetadata(request, env);
+    }
+
+    if (path === '/mcp') {
+      return handleMcpRequest(request, env, bumpSyncVersion);
+    }
+
+    if (!path.startsWith('/api')) {
+      return env.ASSETS.fetch(request);
+    }
+
+    try {
+      // 1. Health check
+      if (path === '/api/health' && method === 'GET') {
+        const probe = await env.DB.prepare('SELECT 1 AS ok').first<{ ok: number }>();
+        return json({ ok: Boolean(probe?.ok), runtime: 'cloudflare-workers-d1' });
+      }
+
+      if (path === '/api/site-config' && method === 'GET') {
+        const config = await loadSiteConfig(env.DB);
+        return json({ config });
+      }
+
+      // 2. Cached Media Serve (/api/media/:id)
+      const mediaMatch = /^\/api\/media\/([A-Za-z0-9_-]{8,64})$/.exec(path);
+      if (mediaMatch && method === 'GET') {
+        const edgeCache =
+          'default' in caches ? (caches as CacheStorage & { default: Cache }).default : undefined;
+        const cacheKey = new Request(url.toString(), { method: 'GET' });
+        const cached = edgeCache ? await edgeCache.match(cacheKey) : undefined;
+        if (cached) return cached;
+
+        const row = await env.DB.prepare('SELECT mime_type, data FROM media WHERE id = ? LIMIT 1')
+          .bind(mediaMatch[1])
+          .first<{ mime_type: string; data: ArrayBuffer | number[] }>();
+        if (!row) {
+          return json({ error: 'Image not found.' }, 404);
+        }
+        const bytes =
+          row.data instanceof ArrayBuffer
+            ? new Uint8Array(row.data)
+            : new Uint8Array(Array.isArray(row.data) ? row.data : []);
+        const response = new Response(bytes, {
+          status: 200,
+          headers: {
+            'Content-Type': row.mime_type || 'image/jpeg',
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+        if (edgeCache) {
+          ctx.waitUntil(edgeCache.put(cacheKey, response.clone()));
+        }
+        return response;
+      }
+
+      // 3. Public Directory
+      if (path === '/api/providers' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          `SELECT p.*, (SELECT COUNT(*) FROM services s WHERE s.provider_id = p.id AND s.is_active = 1) AS services_count
+           FROM providers p
+           WHERE p.is_active = 1
+           ORDER BY p.created_at DESC`,
+        ).all<ProviderRow>();
+        return json({ providers: (results ?? []).map(mapProviderRow) });
+      }
+
+      // 4. Public Single Provider Catalog
+      const providerMatch = /^\/api\/providers\/([a-z0-9-]+)$/.exec(path);
+      if (providerMatch && method === 'GET') {
+        const slug = providerMatch[1];
+        if (!SLUG_PATTERN.test(slug)) {
+          return json({ error: 'Studio not found.' }, 404);
+        }
+        const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
+          .bind(slug)
+          .first<ProviderRow>();
+        if (!provRow) {
+          return json({ error: 'Studio not found.' }, 404);
+        }
+        const [svcRes, portRes, staff] = await Promise.all([
+          env.DB.prepare(
+            'SELECT * FROM services WHERE provider_id = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC',
+          )
+            .bind(provRow.id)
+            .all<ServiceRow>(),
+          env.DB.prepare(
+            'SELECT * FROM portfolio_items WHERE provider_id = ? ORDER BY featured DESC, sort_order ASC, created_at DESC',
+          )
+            .bind(provRow.id)
+            .all<PortfolioRow>(),
+          loadPublicStaffForProvider(env.DB, provRow.id),
+        ]);
+        return json({
+          provider: mapProviderRow(provRow),
+          services: (svcRes.results ?? []).map(mapServiceRow),
+          portfolio: (portRes.results ?? []).map(mapPortfolioRow),
+          staff,
+        });
+      }
+
+      // 5. Public Availability Slots
+      const availMatch = /^\/api\/providers\/([a-z0-9-]+)\/availability$/.exec(path);
+      if (availMatch && method === 'GET') {
+        const slug = availMatch[1];
+        const date = (url.searchParams.get('date') ?? '').trim();
+        const ids = parseServiceIdList(url.searchParams.getAll('serviceIds'));
+        const staffIdParam = (url.searchParams.get('staffId') ?? 'any').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          return json({ error: 'Choose a valid YYYY-MM-DD date.' }, 400);
+        }
+        const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
+          .bind(slug)
+          .first<ProviderRow>();
+        if (!provRow) return json({ error: 'Studio not found.' }, 404);
+        const provider = mapProviderRow(provRow);
+
+        const [svcRes, publicStaff, bookingsRes] = await Promise.all([
+          env.DB.prepare('SELECT * FROM services WHERE provider_id = ? AND is_active = 1')
+            .bind(provider.id)
+            .all<ServiceRow>(),
+          loadPublicStaffForProvider(env.DB, provider.id),
+          env.DB.prepare(
+            "SELECT start_time, end_time, booking_status, staff_member_id FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status NOT IN ('cancelled', 'completed')",
+          )
+            .bind(provider.id, date)
+            .all<Pick<BookingRow, 'start_time' | 'end_time' | 'booking_status' | 'staff_member_id'>>(),
+        ]);
+
+        const allServices = (svcRes.results ?? []).map(mapServiceRow);
+        const chosen = ids.length
+          ? ids.map((id) => allServices.find((s) => s.id === id)).filter((s): s is NonNullable<typeof s> => Boolean(s))
+          : allServices.slice(0, 1);
+        const duration = chosen.reduce((acc, s) => acc + s.durationMinutes, 0) || 60;
+        const buffer = chosen.reduce((max, s) => Math.max(max, s.bufferMinutes), 0);
+
+        const eligibleStaff = getEligibleStaffForServices(publicStaff, chosen);
+        const hasStaffConflictAcrossServices =
+          publicStaff.length > 0 &&
+          chosen.some((s) => s.staffIds.length > 0) &&
+          eligibleStaff.length === 0;
+
+        const existingBookings = (bookingsRes.results ?? []).map((b) => ({
+          startTime: b.start_time,
+          endTime: b.end_time,
+          bookingStatus: b.booking_status as 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled',
+          staffMemberId: b.staff_member_id || '',
+        }));
+
+        const now = cairoNow();
+        const slots = hasStaffConflictAcrossServices
+          ? []
+          : generateAvailableSlots({
+              bookingDate: date,
+              openHour: provider.openHour,
+              closeHour: provider.closeHour,
+              workingDays: provider.workingDays,
+              durationMinutes: duration,
+              bufferMinutes: buffer,
+              existingBookings,
+              eligibleStaffIds: eligibleStaff.map((s) => s.id),
+              requestedStaffId: staffIdParam,
+              nowCairoDate: now.date,
+              nowCairoMinutes: now.minutes,
+            });
+        return json({ date, slots, eligibleStaff });
+      }
+
+      // 6. Create Public Booking
+      if (path === '/api/bookings' && method === 'POST') {
+        const contentType = request.headers.get('content-type') ?? '';
+        let providerSlug = '';
+        let rawServiceIds: unknown;
+        let bookingDate = '';
+        let startTime = '';
+        let clientName = '';
+        let clientWhatsapp = '';
+        let locationMode: 'studio' | 'home' = 'studio';
+        let clientAddress = '';
+        let notes = '';
+        let requestedCurrency: CurrencyCode | undefined;
+        let requestedStaffId = 'any';
+        let receiptFile: File | null = null;
+
+        if (contentType.includes('multipart/form-data')) {
+          const fd = await request.formData();
+          providerSlug = String(fd.get('providerSlug') ?? '').trim().toLowerCase();
+          rawServiceIds = fd.has('serviceIds') ? fd.getAll('serviceIds') : fd.get('serviceId');
+          bookingDate = String(fd.get('bookingDate') ?? '').trim();
+          startTime = String(fd.get('startTime') ?? '').trim();
+          clientName = String(fd.get('clientName') ?? '').trim();
+          clientWhatsapp = String(fd.get('clientWhatsapp') ?? '').trim();
+          locationMode = String(fd.get('locationMode') ?? 'studio') === 'home' ? 'home' : 'studio';
+          clientAddress = String(fd.get('clientAddress') ?? '').trim();
+          notes = String(fd.get('notes') ?? '').trim();
+          requestedStaffId = String(fd.get('staffMemberId') ?? 'any').trim() || 'any';
+          const ccy = String(fd.get('currency') ?? '').trim().toUpperCase();
+          requestedCurrency = ccy === 'EGP' || ccy === 'SDG' ? ccy : undefined;
+          const fileEntry = fd.get('receipt');
+          if (fileEntry instanceof File && fileEntry.size > 0) receiptFile = fileEntry;
+        } else {
+          const body = await readJsonBody(request);
+          providerSlug = String(body.providerSlug ?? '').trim().toLowerCase();
+          rawServiceIds = body.serviceIds ?? body.serviceId;
+          bookingDate = String(body.bookingDate ?? '').trim();
+          startTime = String(body.startTime ?? '').trim();
+          clientName = String(body.clientName ?? '').trim();
+          clientWhatsapp = String(body.clientWhatsapp ?? '').trim();
+          locationMode = body.locationMode === 'home' ? 'home' : 'studio';
+          clientAddress = String(body.clientAddress ?? '').trim();
+          notes = String(body.notes ?? '').trim();
+          requestedStaffId = String(body.staffMemberId ?? 'any').trim() || 'any';
+          const ccy = String(body.currency ?? '').trim().toUpperCase();
+          requestedCurrency = ccy === 'EGP' || ccy === 'SDG' ? ccy : undefined;
+        }
+
+        if (!SLUG_PATTERN.test(providerSlug)) {
+          return json({ error: 'Studio not found.' }, 404);
+        }
+        if (!clientName || clientName.length > 100 || !clientWhatsapp || clientWhatsapp.length > 32) {
+          return json({ error: 'Enter your name and WhatsApp / phone number.' }, 400);
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startTime)) {
+          return json({ error: 'Choose a valid booking date and time.' }, 400);
+        }
+
+        const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
+          .bind(providerSlug)
+          .first<ProviderRow>();
+        if (!provRow) return json({ error: 'Studio not found.' }, 404);
+        const provider = mapProviderRow(provRow);
+
+        if (locationMode === 'home' && !provider.offersHomeService) {
+          return json({ error: 'This studio only accepts in-studio appointments.' }, 400);
+        }
+        if (locationMode === 'home' && !clientAddress) {
+          return json({ error: 'Enter your address for the home / on-site visit.' }, 400);
+        }
+
+        const serviceIds = parseServiceIdList(rawServiceIds);
+        if (serviceIds.length === 0) {
+          return json({ error: 'Choose at least one service.' }, 400);
+        }
+        const svcRes = await env.DB.prepare(
+          'SELECT * FROM services WHERE provider_id = ? AND is_active = 1',
+        )
+          .bind(provider.id)
+          .all<ServiceRow>();
+        const activeServices = (svcRes.results ?? []).map(mapServiceRow);
+        const selected = serviceIds
+          .map((id) => activeServices.find((s) => s.id === id))
+          .filter((s): s is NonNullable<typeof s> => Boolean(s));
+        if (selected.length !== serviceIds.length) {
+          return json({ error: 'One or more selected services are unavailable.' }, 400);
+        }
+
+        let quote;
+        try {
+          quote = computeMultiServiceQuote(provider, selected, requestedCurrency);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : 'Unable to price selected services.' }, 400);
+        }
+
+        const [publicStaff, bookingsRes] = await Promise.all([
+          loadPublicStaffForProvider(env.DB, provider.id),
+          env.DB.prepare(
+            "SELECT start_time, end_time, booking_status, staff_member_id FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status != 'cancelled'",
+          )
+            .bind(provider.id, bookingDate)
+            .all<Pick<BookingRow, 'start_time' | 'end_time' | 'booking_status' | 'staff_member_id'>>(),
+        ]);
+        const eligibleStaff = getEligibleStaffForServices(publicStaff, selected);
+        if (publicStaff.length > 0 && selected.some((s) => s.staffIds.length > 0) && eligibleStaff.length === 0) {
+          return json(
+            { error: 'Selected services are handled by different specialists — please book them separately.' },
+            400,
+          );
+        }
+        if (requestedStaffId && requestedStaffId !== 'any') {
+          if (!eligibleStaff.some((s) => s.id === requestedStaffId)) {
+            return json({ error: 'Selected specialist is not available for these services.' }, 400);
+          }
+        }
+
+        const existingBookings = (bookingsRes.results ?? []).map((b) => ({
+          startTime: b.start_time,
+          endTime: b.end_time,
+          bookingStatus: b.booking_status as 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled',
+          staffMemberId: b.staff_member_id || '',
+        }));
+
+        const now = cairoNow();
+        if (bookingDate < now.date) {
+          return json({ error: 'Pick today or a future date.' }, 400);
+        }
+        const slots = generateAvailableSlots({
+          bookingDate,
+          openHour: provider.openHour,
+          closeHour: provider.closeHour,
+          workingDays: provider.workingDays,
+          durationMinutes: quote.totalDurationMinutes,
+          bufferMinutes: quote.combinedBufferMinutes,
+          existingBookings,
+          eligibleStaffIds: eligibleStaff.map((s) => s.id),
+          requestedStaffId,
+          nowCairoDate: now.date,
+          nowCairoMinutes: now.minutes,
+        });
+        const chosenSlot = slots.find((s) => s.startTime === startTime && s.available);
+        if (!chosenSlot) {
+          return json({ error: 'That time slot was just booked. Please pick another time.' }, 409);
+        }
+
+        let assignedStaffId = '';
+        let assignedStaffName = '';
+        let staffAssignmentMode: 'auto' | 'preferred' = 'auto';
+        if (eligibleStaff.length > 0) {
+          if (requestedStaffId && requestedStaffId !== 'any') {
+            const picked = eligibleStaff.find((s) => s.id === requestedStaffId)!;
+            assignedStaffId = picked.id;
+            assignedStaffName = picked.displayName;
+            staffAssignmentMode = 'preferred';
+          } else {
+            const weekMin = addDaysYmd(bookingDate, -3);
+            const weekMax = addDaysYmd(bookingDate, 3);
+            const weekRes = await env.DB.prepare(
+              "SELECT staff_member_id, booking_date, start_time, end_time, booking_status FROM bookings WHERE provider_id = ? AND booking_date >= ? AND booking_date <= ? AND booking_status != 'cancelled'",
+            )
+              .bind(provider.id, weekMin, weekMax)
+              .all<Pick<BookingRow, 'staff_member_id' | 'booking_date' | 'start_time' | 'end_time' | 'booking_status'>>();
+            const rollingStats = computeStaffWorkloads(weekRes.results ?? [], bookingDate);
+            const winner = pickOptimalStaffMember({
+              eligibleStaff,
+              startTime: chosenSlot.startTime,
+              endTime: chosenSlot.endTime,
+              bufferMinutes: quote.combinedBufferMinutes,
+              dayBookings: existingBookings,
+              rollingStats,
+            });
+            if (!winner) {
+              return json({ error: 'No specialist is free at that exact time. Please pick another slot.' }, 409);
+            }
+            assignedStaffId = winner.id;
+            assignedStaffName = winner.displayName;
+            staffAssignmentMode = 'auto';
+          }
+        }
+
+        if (provider.requireDepositReceipt && quote.depositRequired > 0 && !receiptFile) {
+          return json(
+            {
+              error: `Please upload your deposit transfer receipt photo (${quote.depositRequired} ${quote.currency}) to reserve this slot.`,
+            },
+            400,
+          );
+        }
+
+        let receiptUrl = '';
+        if (receiptFile) {
+          const stored = await storeUploadedImageInD1(env.DB, provider.id, receiptFile);
+          if (!stored.ok) return json({ error: stored.error }, 400);
+          receiptUrl = stored.url;
+        }
+
+        const bookingId = `bk_${crypto.randomUUID().replace(/-/g, '')}`;
+        const qrToken = `qr_${crypto.randomUUID().replace(/-/g, '')}`;
+        const depositStatus = receiptUrl ? 'pending_review' : 'unpaid';
+        const clerkCustomer = await verifyClerkRequest(request, env);
+        const createdAt = new Date().toISOString();
+
+        await env.DB.prepare(
+          `INSERT INTO bookings (
+            id, provider_id, clerk_user_id, client_email, service_id, service_ids, service_summary,
+            client_name, client_whatsapp, booking_date, start_time, end_time,
+            location_mode, client_address, total_price, deposit_required, currency,
+            receipt_url, deposit_status, booking_status, qr_token, qr_status, notes,
+            staff_member_id, staff_member_name, staff_assignment_mode, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'active', ?, ?, ?, ?, ?)`,
+        )
+          .bind(
+            bookingId,
+            provider.id,
+            clerkCustomer?.clerkUserId || null,
+            clerkCustomer?.email || '',
+            selected[0].id,
+            selected.map((s) => s.id).join(','),
+            quote.titlesSummary,
+            clientName,
+            clientWhatsapp,
+            bookingDate,
+            chosenSlot.startTime,
+            chosenSlot.endTime,
+            locationMode,
+            locationMode === 'home' ? clientAddress.slice(0, 300) : '',
+            quote.totalPrice,
+            quote.depositRequired,
+            quote.currency,
+            receiptUrl,
+            depositStatus,
+            qrToken,
+            notes.slice(0, 500),
+            assignedStaffId,
+            assignedStaffName,
+            staffAssignmentMode,
+            createdAt,
+          )
+          .run();
+
+        await bumpSyncVersion(env.DB, provider.id);
+
+        const createdBooking = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
+          .bind(bookingId)
+          .first<BookingRow>();
+        return json({ booking: createdBooking ? mapBookingRow(createdBooking) : null }, 201);
+      }
+
+      // 7. Public Check-in Pass Details & Client Cancellation
+      const qrCancelMatch = /^\/api\/check-in\/([A-Za-z0-9_-]{8,80})\/cancel$/.exec(path);
+      if (qrCancelMatch && method === 'POST') {
+        await purgeExpiredCancelledBookings(env.DB);
+        const bRow = await env.DB.prepare('SELECT * FROM bookings WHERE qr_token = ? LIMIT 1')
+          .bind(qrCancelMatch[1])
+          .first<BookingRow>();
+        if (!bRow) return json({ error: 'Booking pass not found or already removed.' }, 404);
+        const body = await readJsonBody(request);
+        const outcome = await cancelBookingRecord(
+          env.DB,
+          bRow,
+          'client',
+          String(body.reason ?? ''),
+          bumpSyncVersion,
+        );
+        if (!outcome.ok) return json({ error: outcome.error }, outcome.status);
+        return json({ booking: outcome.booking, retentionHours: 48 });
+      }
+
+      const clientCancelMatch = /^\/api\/bookings\/([A-Za-z0-9_-]{4,64})\/cancel$/.exec(path);
+      if (clientCancelMatch && method === 'POST') {
+        await purgeExpiredCancelledBookings(env.DB);
+        const bRow = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
+          .bind(clientCancelMatch[1])
+          .first<BookingRow>();
+        if (!bRow) return json({ error: 'Booking not found.' }, 404);
+        const body = await readJsonBody(request);
+        const bodyQr = String(body.qrToken ?? '').trim();
+        const clerk = await verifyClerkRequest(request, env, { resolveEmailViaUserInfo: true });
+        const ownsViaClerk =
+          clerk &&
+          (bRow.clerk_user_id === clerk.clerkUserId ||
+            (Boolean(clerk.email) &&
+              Boolean(bRow.client_email) &&
+              bRow.client_email!.trim().toLowerCase() === clerk.email));
+        const ownsViaQr = Boolean(bodyQr && bodyQr === bRow.qr_token);
+        if (!ownsViaClerk && !ownsViaQr) {
+          return json({ error: 'Sign in with your booking account or use your QR pass link to cancel.' }, 401);
+        }
+        const outcome = await cancelBookingRecord(
+          env.DB,
+          bRow,
+          'client',
+          String(body.reason ?? ''),
+          bumpSyncVersion,
+        );
+        if (!outcome.ok) return json({ error: outcome.error }, outcome.status);
+        return json({ booking: outcome.booking, retentionHours: 48 });
+      }
+
+      const qrMatch = /^\/api\/check-in\/([A-Za-z0-9_-]{8,80})$/.exec(path);
+      if (qrMatch && method === 'GET') {
+        await purgeExpiredCancelledBookings(env.DB);
+        const bRow = await env.DB.prepare('SELECT * FROM bookings WHERE qr_token = ? LIMIT 1')
+          .bind(qrMatch[1])
+          .first<BookingRow>();
+        if (!bRow) return json({ error: 'Check-in pass not found.' }, 404);
+        const pRow = await env.DB.prepare('SELECT * FROM providers WHERE id = ? LIMIT 1')
+          .bind(bRow.provider_id)
+          .first<ProviderRow>();
+        return json({
+          booking: mapBookingRow(bRow),
+          provider: pRow ? mapProviderRow(pRow) : null,
+        });
+      }
+
+      // 7.5 Public Staff Team Invites
+      if (path.startsWith('/api/invites/')) {
+        const inviteRes = await handlePublicInviteRoutes(request, env, path, method, bumpSyncVersion);
+        if (inviteRes) return inviteRes;
+      }
+
+      // 8. Owner & Team Session + Clerk Onboarding
+      if (path === '/api/auth/me' && method === 'GET') {
+        const [resolved, superadmin] = await Promise.all([
+          resolveAuthedProviderFromRequest(request, env),
+          resolveSuperadmin(request, env),
+        ]);
+        return json({
+          signedIn: Boolean(resolved.clerkUserId || resolved.provider),
+          authSource: resolved.authSource,
+          accessType: resolved.accessType,
+          roleName: resolved.roleName,
+          permissions: resolved.permissions,
+          clerkUserId: resolved.clerkUserId,
+          email: resolved.email || resolved.provider?.email || '',
+          isSuperadmin: Boolean(superadmin),
+          provider: resolved.provider ? mapProviderRow(resolved.provider) : null,
+        });
+      }
+
+      if (path === '/api/auth/onboarding' && method === 'POST') {
+        const clerk = await verifyClerkRequest(request, env);
+        if (!clerk) {
+          return json({ error: 'Sign in with Clerk first before creating your booking page.' }, 401);
+        }
+
+        const existingByClerk = await env.DB.prepare('SELECT id FROM providers WHERE clerk_user_id = ? LIMIT 1')
+          .bind(clerk.clerkUserId)
+          .first<{ id: string }>();
+        if (existingByClerk) {
+          return json({ error: 'This account already owns a Zahya studio.' }, 409);
+        }
+
+        const body = await readJsonBody(request);
+        const name = String(body.name ?? '').trim();
+        const whatsappNumber = String(body.whatsappNumber ?? '').trim();
+        const businessType = String(body.businessType ?? 'general').trim() || 'general';
+        const currencyMode = cleanCurrencyMode(body.currencyMode, 'EGP');
+        const email = (clerk.email || String(body.email ?? '').trim().toLowerCase()).slice(0, 120);
+
+        if (!name || name.length > 80) {
+          return json({ error: 'Enter your business name (1–80 characters).' }, 400);
+        }
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return json({ error: 'Verified email address missing on your Clerk account.' }, 400);
+        }
+        if (!whatsappNumber || whatsappNumber.length > 32) {
+          return json({ error: 'Enter your WhatsApp business number.' }, 400);
+        }
+
+        const existingEmail = await env.DB.prepare('SELECT id FROM providers WHERE LOWER(email) = ? LIMIT 1')
+          .bind(email)
+          .first<{ id: string }>();
+        if (existingEmail) {
+          return json({ error: 'A store with this email already exists.' }, 409);
+        }
+
+        let slug = toSlug(name);
+        const slugTaken = await env.DB.prepare('SELECT id FROM providers WHERE slug = ? LIMIT 1')
+          .bind(slug)
+          .first<{ id: string }>();
+        if (slugTaken) {
+          slug = `${slug.slice(0, 32)}-${crypto.randomUUID().slice(0, 5)}`;
+        }
+
+        const id = `prv_${crypto.randomUUID().replace(/-/g, '')}`;
+        const createdAt = new Date().toISOString();
+
+        await env.DB.prepare(
+          `INSERT INTO providers (
+            id, clerk_user_id, slug, name, email, password_hash, tagline, business_type,
+            whatsapp_number, currency_mode, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+          .bind(
+            id,
+            clerk.clerkUserId,
+            slug,
+            name,
+            email,
+            'clerk_managed',
+            'Appointments, packages & bookings made simple.',
+            businessType,
+            whatsappNumber,
+            currencyMode,
+            createdAt,
+          )
+          .run();
+
+        const row = await env.DB.prepare('SELECT * FROM providers WHERE id = ? LIMIT 1')
+          .bind(id)
+          .first<ProviderRow>();
+        return json({ provider: row ? mapProviderRow(row) : null }, 201);
+      }
+
+      if (path === '/api/me/bookings' && method === 'GET') {
+        const clerk = await verifyClerkRequest(request, env);
+        if (!clerk) {
+          return json({ error: 'Unauthorized' }, 401);
+        }
+        await purgeExpiredCancelledBookings(env.DB);
+        const stmt = clerk.email
+          ? env.DB.prepare(
+              `SELECT b.*, p.name AS provider_name, p.slug AS provider_slug
+               FROM bookings b
+               JOIN providers p ON b.provider_id = p.id
+               WHERE b.clerk_user_id = ? OR (b.client_email != '' AND LOWER(b.client_email) = ?)
+               ORDER BY b.booking_date DESC, b.start_time DESC, b.created_at DESC
+               LIMIT 100`,
+            ).bind(clerk.clerkUserId, clerk.email)
+          : env.DB.prepare(
+              `SELECT b.*, p.name AS provider_name, p.slug AS provider_slug
+               FROM bookings b
+               JOIN providers p ON b.provider_id = p.id
+               WHERE b.clerk_user_id = ?
+               ORDER BY b.booking_date DESC, b.start_time DESC, b.created_at DESC
+               LIMIT 100`,
+            ).bind(clerk.clerkUserId);
+        const res = await stmt.all<BookingRow>();
+        return json({
+          email: clerk.email,
+          bookings: (res.results ?? []).map(mapBookingRow),
+        });
+      }
+
+      // 9.4 Zernio Instagram Webhook & Authenticated Merchant Integrations
+      if (path === '/api/webhooks/zernio' && method === 'POST') {
+        return handleZernioWebhook(request, env, url.origin, bumpSyncVersion);
+      }
+
+      if (path.startsWith('/api/integrations/zernio')) {
+        const auth = await resolveAuthedProviderFromRequest(request, env);
+        const handled = await handleMerchantZernioRoutes(
+          request,
+          env,
+          auth,
+          path,
+          method,
+          url.origin,
+          bumpSyncVersion,
+        );
+        if (handled) return handled;
+      }
+
+      // 9.5 Superadmin Routes
+      if (path.startsWith('/api/superadmin')) {
+        return handleSuperadminRequest(request, env, path, method, bumpSyncVersion);
+      }
+
+      // 10. Authenticated Admin & Team Routes
+      if (path.startsWith('/api/admin')) {
+        const auth = await resolveAuthedProviderFromRequest(request, env);
+        const authedProvider = auth.provider;
+        if (!authedProvider || auth.accessType === 'none') {
+          return json({ error: 'Unauthorized' }, 401);
+        }
+
+        if (path === '/api/admin/pulse' && method === 'GET') {
+          return json({ syncVersion: Number(authedProvider.sync_version) || 1 });
+        }
+
+        if (path === '/api/admin/dashboard' && method === 'GET') {
+          await purgeExpiredCancelledBookings(env.DB, authedProvider.id);
+          const todayYmd = cairoNow().date;
+          const [svcRes, portRes, bkRes, superadmin, dmHandoffs] = await Promise.all([
+            env.DB.prepare('SELECT * FROM services WHERE provider_id = ? ORDER BY sort_order ASC, created_at ASC')
+              .bind(authedProvider.id)
+              .all<ServiceRow>(),
+            env.DB.prepare(
+              'SELECT * FROM portfolio_items WHERE provider_id = ? ORDER BY featured DESC, sort_order ASC, created_at DESC',
+            )
+              .bind(authedProvider.id)
+              .all<PortfolioRow>(),
+            env.DB.prepare(
+              'SELECT * FROM bookings WHERE provider_id = ? ORDER BY booking_date DESC, start_time DESC, created_at DESC LIMIT 200',
+            )
+              .bind(authedProvider.id)
+              .all<BookingRow>(),
+            resolveSuperadmin(request, env),
+            loadDmHandoffsForStore(env.DB, authedProvider.slug),
+          ]);
+          const bkRows = bkRes.results ?? [];
+          const { roles, team } = await loadTeamDashboardData(env.DB, authedProvider.id, bkRows, todayYmd);
+          return json({
+            provider: mapProviderRow(authedProvider),
+            email: auth.email || authedProvider.email,
+            isSuperadmin: Boolean(superadmin),
+            access: {
+              isOwner: auth.accessType === 'owner',
+              roleName: auth.roleName || (auth.accessType === 'owner' ? 'Owner' : 'Team'),
+              permissions: auth.permissions,
+              memberId: auth.teamMember?.id ?? null,
+              displayName: auth.teamMember?.display_name ?? authedProvider.name,
+            },
+            syncVersion: Number(authedProvider.sync_version) || 1,
+            services: (svcRes.results ?? []).map(mapServiceRow),
+            portfolio: (portRes.results ?? []).map(mapPortfolioRow),
+            bookings: bkRows.map(mapBookingRow),
+            roles,
+            team,
+            dmHandoffs,
+          });
+        }
+
+        if (path === '/api/admin/media' && method === 'POST') {
+          if (
+            !hasStorePermission(auth, 'manage_services') &&
+            !hasStorePermission(auth, 'manage_portfolio') &&
+            !hasStorePermission(auth, 'manage_settings') &&
+            !hasStorePermission(auth, 'manage_team')
+          ) {
+            return json({ error: 'You do not have permission to upload media.' }, 403);
+          }
+          const fd = await request.formData();
+          const fileEntry = fd.get('file');
+          if (!(fileEntry instanceof File)) {
+            return json({ error: 'Select an image file to upload.' }, 400);
+          }
+          const stored = await storeUploadedImageInD1(env.DB, authedProvider.id, fileEntry);
+          if (!stored.ok) return json({ error: stored.error }, 400);
+          return json({ imageUrl: stored.url }, 201);
+        }
+
+        if (path.startsWith('/api/admin/dm-handoffs')) {
+          const handled = await handleAdminDmHandoffRoutes(request, env, auth, path, method, bumpSyncVersion);
+          if (handled) return handled;
+        }
+
+        if (path.startsWith('/api/admin/dm-templates')) {
+          const handled = await handleAdminDmTemplateRoutes(
+            request,
+            env,
+            auth,
+            path,
+            method,
+            url.origin,
+            bumpSyncVersion,
+          );
+          if (handled) return handled;
+        }
+
+        if (path.startsWith('/api/admin/roles') || path.startsWith('/api/admin/team')) {
+          if (!hasStorePermission(auth, 'manage_team')) {
+            return json({ error: 'Only store owners or team managers can manage team & roles.' }, 403);
+          }
+          const handled = await handleAdminTeamAndRolesRoutes(
+            request,
+            env.DB,
+            authedProvider.id,
+            authedProvider.email,
+            path,
+            method,
+            bumpSyncVersion,
+          );
+          if (handled) return handled;
+        }
+
+        if (path === '/api/admin/provider' && method === 'PATCH') {
+          if (!hasStorePermission(auth, 'manage_settings')) {
+            return json({ error: 'Missing permission to edit store settings.' }, 403);
+          }
+          const body = await readJsonBody(request);
+          const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : authedProvider.name;
+          const tagline = typeof body.tagline === 'string' ? body.tagline.trim().slice(0, 180) : authedProvider.tagline;
+          const businessType =
+            typeof body.businessType === 'string' && body.businessType.trim()
+              ? body.businessType.trim().slice(0, 40)
+              : authedProvider.business_type;
+          const logoUrl =
+            typeof body.logoUrl === 'string'
+              ? body.logoUrl.trim() === ''
+                ? ''
+                : isValidImageUrlInput(body.logoUrl)
+                  ? body.logoUrl.trim()
+                  : authedProvider.logo_url
+              : authedProvider.logo_url;
+          const accentColor =
+            typeof body.accentColor === 'string' ? cleanColor(body.accentColor) : authedProvider.accent_color;
+          const studioAddress =
+            typeof body.studioAddress === 'string' ? body.studioAddress.trim().slice(0, 200) : authedProvider.studio_address;
+          const studioMapsUrl =
+            typeof body.studioMapsUrl === 'string' ? body.studioMapsUrl.trim().slice(0, 500) : authedProvider.studio_maps_url;
+          const whatsappNumber =
+            typeof body.whatsappNumber === 'string' ? body.whatsappNumber.trim().slice(0, 32) : authedProvider.whatsapp_number;
+          const instagramHandle =
+            typeof body.instagramHandle === 'string'
+              ? body.instagramHandle.trim().replace(/^@+/, '').slice(0, 64)
+              : authedProvider.instagram_handle;
+          const instapayHandle =
+            typeof body.instapayHandle === 'string' ? body.instapayHandle.trim().slice(0, 100) : authedProvider.instapay_handle;
+          const vodafoneCashNumber =
+            typeof body.vodafoneCashNumber === 'string'
+              ? body.vodafoneCashNumber.trim().slice(0, 32)
+              : authedProvider.vodafone_cash_number;
+          const bankakAccount =
+            typeof body.bankakAccount === 'string' ? body.bankakAccount.trim().slice(0, 100) : authedProvider.bankak_account;
+          const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(authedProvider.currency_mode));
+          const depositPercent =
+            body.depositPercent !== undefined
+              ? Math.max(0, Math.min(100, Number(body.depositPercent) || 0))
+              : authedProvider.deposit_percent;
+          const requireDepositReceipt =
+            body.requireDepositReceipt !== undefined
+              ? body.requireDepositReceipt
+                ? 1
+                : 0
+              : (authedProvider.require_deposit_receipt ?? 0);
+          const dmMenuMode =
+            body.dmMenuMode === 'paged'
+              ? 'paged'
+              : body.dmMenuMode === 'chunked'
+                ? 'chunked'
+                : authedProvider.dm_menu_mode === 'paged'
+                  ? 'paged'
+                  : 'chunked';
+          const offersHomeService =
+            body.offersHomeService !== undefined ? (body.offersHomeService ? 1 : 0) : authedProvider.offers_home_service;
+          const openHour =
+            body.openHour !== undefined ? Math.max(0, Math.min(22, Math.round(Number(body.openHour) || 10))) : authedProvider.open_hour;
+          const closeHour =
+            body.closeHour !== undefined
+              ? Math.max(openHour + 1, Math.min(24, Math.round(Number(body.closeHour) || 22)))
+              : Math.max(openHour + 1, authedProvider.close_hour);
+          const workingDays = Array.isArray(body.workingDays)
+            ? JSON.stringify(body.workingDays.map((v) => String(v).trim()).filter(Boolean).slice(0, 7))
+            : authedProvider.working_days;
+          const serviceCategories = Array.isArray(body.serviceCategories)
+            ? JSON.stringify(
+                [...new Set(body.serviceCategories.map((v) => String(v).trim()).filter(Boolean))].slice(0, 20),
+              )
+            : authedProvider.service_categories;
+
+          await env.DB.prepare(
+            `UPDATE providers SET
+              name = ?, tagline = ?, business_type = ?, logo_url = ?, accent_color = ?,
+              studio_address = ?, studio_maps_url = ?, whatsapp_number = ?, instagram_handle = ?,
+              instapay_handle = ?, vodafone_cash_number = ?, bankak_account = ?,
+              currency_mode = ?, deposit_percent = ?, require_deposit_receipt = ?, dm_menu_mode = ?, offers_home_service = ?,
+              open_hour = ?, close_hour = ?, working_days = ?, service_categories = ?,
+              sync_version = COALESCE(sync_version, 1) + 1
+             WHERE id = ?`,
+          )
+            .bind(
+              name,
+              tagline,
+              businessType,
+              logoUrl,
+              accentColor,
+              studioAddress,
+              studioMapsUrl,
+              whatsappNumber,
+              instagramHandle,
+              instapayHandle,
+              vodafoneCashNumber,
+              bankakAccount,
+              currencyMode,
+              depositPercent,
+              requireDepositReceipt,
+              dmMenuMode,
+              offersHomeService,
+              openHour,
+              closeHour,
+              workingDays,
+              serviceCategories,
+              authedProvider.id,
+            )
+            .run();
+
+          const updated = await env.DB.prepare('SELECT * FROM providers WHERE id = ? LIMIT 1')
+            .bind(authedProvider.id)
+            .first<ProviderRow>();
+          return json({ provider: updated ? mapProviderRow(updated) : null });
+        }
+
+        // Services CRUD
+        if (path === '/api/admin/services' && method === 'POST') {
+          if (!hasStorePermission(auth, 'manage_services')) {
+            return json({ error: 'Missing permission to create services.' }, 403);
+          }
+          const body = await readJsonBody(request);
+          const title = String(body.title ?? '').trim();
+          const category = String(body.category ?? 'General').trim() || 'General';
+          if (!title || title.length > 100) {
+            return json({ error: 'Enter a service name (1–100 characters).' }, 400);
+          }
+          const durationMinutes = Math.max(15, Math.min(720, Math.round(Number(body.durationMinutes) || 60)));
+          const bufferMinutes = Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)));
+          const currencyMode = cleanCurrencyMode(body.currencyMode, 'EGP');
+          const priceEgp = roundMoney(Math.max(0, Number(body.priceEgp) || 0));
+          const priceSdg = roundMoney(Math.max(0, Number(body.priceSdg) || 0));
+          const depositAmount = roundMoney(Math.max(0, Number(body.depositAmount) || 0));
+          const imageUrl = typeof body.imageUrl === 'string' && isValidImageUrlInput(body.imageUrl) ? body.imageUrl.trim() : '';
+          const description = String(body.description ?? '').trim().slice(0, 600);
+          const staffIds = normalizeStaffIdList(body.staffIds);
+          const isActive = body.isActive === false ? 0 : 1;
+          const id = `svc_${crypto.randomUUID().replace(/-/g, '')}`;
+          const createdAt = new Date().toISOString();
+
+          await env.DB.prepare(
+            `INSERT INTO services (
+              id, provider_id, title, category, duration_minutes, buffer_minutes,
+              currency_mode, price_egp, price_sdg, deposit_amount, image_url, description,
+              staff_ids, is_active, sort_order, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          )
+            .bind(
+              id,
+              authedProvider.id,
+              title,
+              category.slice(0, 64),
+              durationMinutes,
+              bufferMinutes,
+              currencyMode,
+              priceEgp,
+              priceSdg,
+              depositAmount,
+              imageUrl,
+              description,
+              JSON.stringify(staffIds),
+              isActive,
+              createdAt,
+            )
+            .run();
+
+          await bumpSyncVersion(env.DB, authedProvider.id);
+
+          const created = await env.DB.prepare('SELECT * FROM services WHERE id = ? LIMIT 1')
+            .bind(id)
+            .first<ServiceRow>();
+          return json({ service: created ? mapServiceRow(created) : null }, 201);
+        }
+
+        const svcMatch = /^\/api\/admin\/services\/([A-Za-z0-9_-]{4,64})$/.exec(path);
+        if (svcMatch) {
+          if (!hasStorePermission(auth, 'manage_services')) {
+            return json({ error: 'Missing permission to modify services.' }, 403);
+          }
+          const existing = await env.DB.prepare('SELECT * FROM services WHERE id = ? AND provider_id = ? LIMIT 1')
+            .bind(svcMatch[1], authedProvider.id)
+            .first<ServiceRow>();
+          if (!existing) return json({ error: 'Service not found.' }, 404);
+
+          if (method === 'DELETE') {
+            await env.DB.prepare('DELETE FROM services WHERE id = ? AND provider_id = ?')
+              .bind(existing.id, authedProvider.id)
+              .run();
+            await bumpSyncVersion(env.DB, authedProvider.id);
+            return json({ ok: true });
+          }
+
+          if (method === 'PATCH') {
+            const body = await readJsonBody(request);
+            const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 100) : existing.title;
+            const category = typeof body.category === 'string' && body.category.trim() ? body.category.trim().slice(0, 64) : existing.category;
+            const durationMinutes =
+              body.durationMinutes !== undefined
+                ? Math.max(15, Math.min(720, Math.round(Number(body.durationMinutes) || 60)))
+                : existing.duration_minutes;
+            const bufferMinutes =
+              body.bufferMinutes !== undefined
+                ? Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)))
+                : existing.buffer_minutes;
+            const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(existing.currency_mode));
+            const priceEgp = body.priceEgp !== undefined ? roundMoney(Math.max(0, Number(body.priceEgp) || 0)) : existing.price_egp;
+            const priceSdg = body.priceSdg !== undefined ? roundMoney(Math.max(0, Number(body.priceSdg) || 0)) : existing.price_sdg;
+            const depositAmount =
+              body.depositAmount !== undefined ? roundMoney(Math.max(0, Number(body.depositAmount) || 0)) : existing.deposit_amount;
+            const imageUrl =
+              typeof body.imageUrl === 'string'
+                ? body.imageUrl.trim() === ''
+                  ? ''
+                  : isValidImageUrlInput(body.imageUrl)
+                    ? body.imageUrl.trim()
+                    : existing.image_url
+                : existing.image_url;
+            const description =
+              typeof body.description === 'string' ? body.description.trim().slice(0, 600) : existing.description;
+            const staffIdsJson =
+              body.staffIds !== undefined ? JSON.stringify(normalizeStaffIdList(body.staffIds)) : (existing.staff_ids || '[]');
+            const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+
+            await env.DB.prepare(
+              `UPDATE services SET
+                title = ?, category = ?, duration_minutes = ?, buffer_minutes = ?,
+                currency_mode = ?, price_egp = ?, price_sdg = ?, deposit_amount = ?,
+                image_url = ?, description = ?, staff_ids = ?, is_active = ?
+               WHERE id = ? AND provider_id = ?`,
+            )
+              .bind(
+                title,
+                category,
+                durationMinutes,
+                bufferMinutes,
+                currencyMode,
+                priceEgp,
+                priceSdg,
+                depositAmount,
+                imageUrl,
+                description,
+                staffIdsJson,
+                isActive,
+                existing.id,
+                authedProvider.id,
+              )
+              .run();
+
+            await bumpSyncVersion(env.DB, authedProvider.id);
+
+            const updated = await env.DB.prepare('SELECT * FROM services WHERE id = ? LIMIT 1')
+              .bind(existing.id)
+              .first<ServiceRow>();
+            return json({ service: updated ? mapServiceRow(updated) : null });
+          }
+        }
+
+        // Portfolio CRUD (with optional multi-service click-to-book linking)
+        if (path === '/api/admin/portfolio' && method === 'POST') {
+          if (!hasStorePermission(auth, 'manage_portfolio')) {
+            return json({ error: 'Missing permission to add photos.' }, 403);
+          }
+          const body = await readJsonBody(request);
+          const title = String(body.title ?? '').trim();
+          const category = String(body.category ?? 'General').trim() || 'General';
+          const imageUrl = String(body.imageUrl ?? '').trim();
+          if (!title || title.length > 120) {
+            return json({ error: 'Enter a photo name (1–120 characters).' }, 400);
+          }
+          if (!isValidImageUrlInput(imageUrl)) {
+            return json({ error: 'Upload a photo or enter a valid image URL.' }, 400);
+          }
+          const rawIds = parseServiceIdList(body.serviceIds ?? body.serviceId);
+          if (rawIds.length > 0) {
+            const owned = await env.DB.prepare('SELECT id FROM services WHERE provider_id = ?')
+              .bind(authedProvider.id)
+              .all<{ id: string }>();
+            const ownedSet = new Set((owned.results ?? []).map((s) => s.id));
+            if (rawIds.some((id) => !ownedSet.has(id))) {
+              return json({ error: 'Choose services that belong to your store.' }, 400);
+            }
+          }
+          const links = serializePortfolioServiceIds(rawIds);
+          const id = `prt_${crypto.randomUUID().replace(/-/g, '')}`;
+          const createdAt = new Date().toISOString();
+
+          await env.DB.prepare(
+            `INSERT INTO portfolio_items (
+              id, provider_id, service_id, service_ids, title, category, image_url, featured, sort_order, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          )
+            .bind(
+              id,
+              authedProvider.id,
+              links.serviceId,
+              links.serviceIds,
+              title,
+              category.slice(0, 64),
+              imageUrl,
+              body.featured ? 1 : 0,
+              createdAt,
+            )
+            .run();
+
+          await bumpSyncVersion(env.DB, authedProvider.id);
+
+          const created = await env.DB.prepare('SELECT * FROM portfolio_items WHERE id = ? LIMIT 1')
+            .bind(id)
+            .first<PortfolioRow>();
+          return json({ portfolioItem: created ? mapPortfolioRow(created) : null }, 201);
+        }
+
+        const prtMatch = /^\/api\/admin\/portfolio\/([A-Za-z0-9_-]{4,64})$/.exec(path);
+        if (prtMatch) {
+          if (!hasStorePermission(auth, 'manage_portfolio')) {
+            return json({ error: 'Missing permission to edit or delete photos.' }, 403);
+          }
+          const existing = await env.DB.prepare('SELECT * FROM portfolio_items WHERE id = ? AND provider_id = ? LIMIT 1')
+            .bind(prtMatch[1], authedProvider.id)
+            .first<PortfolioRow>();
+          if (!existing) return json({ error: 'Photo not found.' }, 404);
+
+          if (method === 'DELETE') {
+            await env.DB.prepare('DELETE FROM portfolio_items WHERE id = ? AND provider_id = ?')
+              .bind(existing.id, authedProvider.id)
+              .run();
+            await bumpSyncVersion(env.DB, authedProvider.id);
+            return json({ ok: true });
+          }
+
+          if (method === 'PATCH') {
+            const body = await readJsonBody(request);
+            const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : existing.title;
+            const category = typeof body.category === 'string' && body.category.trim() ? body.category.trim().slice(0, 64) : existing.category;
+            const imageUrl =
+              typeof body.imageUrl === 'string' && body.imageUrl.trim()
+                ? isValidImageUrlInput(body.imageUrl)
+                  ? body.imageUrl.trim()
+                  : existing.image_url
+                : existing.image_url;
+            const featured = body.featured !== undefined ? (body.featured ? 1 : 0) : existing.featured;
+
+            let nextLinks = { serviceId: existing.service_id, serviceIds: existing.service_ids };
+            if (body.serviceIds !== undefined || body.serviceId !== undefined) {
+              const rawIds = parseServiceIdList(body.serviceIds ?? body.serviceId);
+              if (rawIds.length > 0) {
+                const owned = await env.DB.prepare('SELECT id FROM services WHERE provider_id = ?')
+                  .bind(authedProvider.id)
+                  .all<{ id: string }>();
+                const ownedSet = new Set((owned.results ?? []).map((s) => s.id));
+                if (rawIds.some((id) => !ownedSet.has(id))) {
+                  return json({ error: 'Choose services that belong to your store.' }, 400);
+                }
+              }
+              nextLinks = serializePortfolioServiceIds(rawIds);
+            }
+
+            await env.DB.prepare(
+              `UPDATE portfolio_items SET
+                title = ?, category = ?, image_url = ?, featured = ?, service_id = ?, service_ids = ?
+               WHERE id = ? AND provider_id = ?`,
+            )
+              .bind(
+                title,
+                category,
+                imageUrl,
+                featured,
+                nextLinks.serviceId,
+                nextLinks.serviceIds,
+                existing.id,
+                authedProvider.id,
+              )
+              .run();
+
+            await bumpSyncVersion(env.DB, authedProvider.id);
+
+            const updated = await env.DB.prepare('SELECT * FROM portfolio_items WHERE id = ? LIMIT 1')
+              .bind(existing.id)
+              .first<PortfolioRow>();
+            return json({ portfolioItem: updated ? mapPortfolioRow(updated) : null });
+          }
+        }
+
+        // Bookings status / staff assignment / QR check-in
+        const bkMatch = /^\/api\/admin\/bookings\/([A-Za-z0-9_-]{4,64})$/.exec(path);
+        if (bkMatch && method === 'PATCH') {
+          const existing = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? AND provider_id = ? LIMIT 1')
+            .bind(bkMatch[1], authedProvider.id)
+            .first<BookingRow>();
+          if (!existing) return json({ error: 'Booking not found.' }, 404);
+
+          const body = await readJsonBody(request);
+          const action = String(body.action ?? '');
+
+          if (action === 'assign_staff') {
+            if (!hasStorePermission(auth, 'manage_bookings')) {
+              return json({ error: 'Missing permission to reassign staff.' }, 403);
+            }
+            const nextStaffId = String(body.staffMemberId ?? '').trim();
+            let nextStaffName = '';
+            if (nextStaffId) {
+              const stRow = await env.DB.prepare(
+                'SELECT id, display_name FROM store_team WHERE id = ? AND provider_id = ? AND is_active = 1 LIMIT 1',
+              )
+                .bind(nextStaffId, authedProvider.id)
+                .first<{ id: string; display_name: string }>();
+              if (!stRow) return json({ error: 'Staff member not found.' }, 404);
+              nextStaffName = stRow.display_name;
+            }
+            await env.DB.prepare(
+              'UPDATE bookings SET staff_member_id = ?, staff_member_name = ?, staff_assignment_mode = ? WHERE id = ? AND provider_id = ?',
+            )
+              .bind(nextStaffId, nextStaffName, nextStaffId ? 'preferred' : 'auto', existing.id, authedProvider.id)
+              .run();
+            await bumpSyncVersion(env.DB, authedProvider.id);
+            const updated = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
+              .bind(existing.id)
+              .first<BookingRow>();
+            return json({ booking: updated ? mapBookingRow(updated) : null });
+          }
+
+          if (action === 'check_in') {
+            if (!hasStorePermission(auth, 'view_schedule') && !hasStorePermission(auth, 'manage_bookings')) {
+              return json({ error: 'Missing permission for check-in.' }, 403);
+            }
+          } else if (!hasStorePermission(auth, 'manage_bookings')) {
+            return json({ error: 'Missing permission to manage bookings.' }, 403);
+          }
+
+          if (action === 'cancel') {
+            const outcome = await cancelBookingRecord(
+              env.DB,
+              existing,
+              'admin',
+              String(body.reason ?? ''),
+              bumpSyncVersion,
+            );
+            if (!outcome.ok) return json({ error: outcome.error }, outcome.status);
+            return json({ booking: outcome.booking });
+          }
+
+          if (action === 'reactivate') {
+            const outcome = await reactivateBookingRecord(env.DB, existing, bumpSyncVersion);
+            if (!outcome.ok) return json({ error: outcome.error }, outcome.status);
+            return json({ booking: outcome.booking });
+          }
+
+          if (action === 'delete') {
+            await env.DB.prepare('DELETE FROM bookings WHERE id = ? AND provider_id = ?')
+              .bind(existing.id, authedProvider.id)
+              .run();
+            await bumpSyncVersion(env.DB, authedProvider.id);
+            return json({ deleted: true, id: existing.id });
+          }
+
+          let nextBookingStatus = existing.booking_status;
+          let nextDepositStatus = existing.deposit_status;
+          let nextQrStatus = existing.qr_status;
+
+          if (action === 'confirm') {
+            nextBookingStatus = 'confirmed';
+            nextDepositStatus = 'verified';
+          } else if (action === 'reject_receipt') {
+            nextDepositStatus = 'rejected';
+          } else if (action === 'complete') {
+            nextBookingStatus = 'completed';
+            nextQrStatus = 'used';
+          } else if (action === 'check_in') {
+            nextBookingStatus = 'checked_in';
+            nextQrStatus = 'used';
+          } else {
+            return json({ error: 'Invalid booking action.' }, 400);
+          }
+
+          await env.DB.prepare(
+            'UPDATE bookings SET booking_status = ?, deposit_status = ?, qr_status = ? WHERE id = ? AND provider_id = ?',
+          )
+            .bind(nextBookingStatus, nextDepositStatus, nextQrStatus, existing.id, authedProvider.id)
+            .run();
+
+          await bumpSyncVersion(env.DB, authedProvider.id);
+
+          const updated = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
+            .bind(existing.id)
+            .first<BookingRow>();
+          return json({ booking: updated ? mapBookingRow(updated) : null });
+        }
+
+        if (path === '/api/admin/check-in' && method === 'POST') {
+          if (!hasStorePermission(auth, 'view_schedule') && !hasStorePermission(auth, 'manage_bookings')) {
+            return json({ error: 'Missing permission to redeem QR passes.' }, 403);
+          }
+          const body = await readJsonBody(request);
+          const token = String(body.token ?? '').trim();
+          const bRow = await env.DB.prepare('SELECT * FROM bookings WHERE qr_token = ? AND provider_id = ? LIMIT 1')
+            .bind(token, authedProvider.id)
+            .first<BookingRow>();
+          if (!bRow) return json({ error: 'Invalid or unknown QR pass.' }, 404);
+          if (bRow.booking_status === 'cancelled') {
+            return json({ error: 'This booking was cancelled.', booking: mapBookingRow(bRow) }, 409);
+          }
+          if (bRow.booking_status === 'completed') {
+            return json({ error: 'This appointment has already been completed.', booking: mapBookingRow(bRow) }, 409);
+          }
+          if (bRow.qr_status === 'used') {
+            return json({ error: 'This QR check-in pass was already redeemed.', booking: mapBookingRow(bRow) }, 409);
+          }
+          await env.DB.prepare(
+            "UPDATE bookings SET booking_status = 'checked_in', qr_status = 'used' WHERE id = ? AND provider_id = ?",
+          )
+            .bind(bRow.id, authedProvider.id)
+            .run();
+          await bumpSyncVersion(env.DB, authedProvider.id);
+          const updated = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
+            .bind(bRow.id)
+            .first<BookingRow>();
+          return json({ booking: updated ? mapBookingRow(updated) : null });
+        }
+
+        return json({ error: 'Not found.' }, 404);
+      }
+
+      return json({ error: 'Not found.' }, 404);
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          path,
+          method,
+          error: err instanceof Error ? err.message : 'Unhandled error',
+        }),
+      );
+      return json({ error: 'Internal server error.' }, 500);
+    }
+  },
+  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    await purgeExpiredCancelledBookings(env.DB);
+  },
+};

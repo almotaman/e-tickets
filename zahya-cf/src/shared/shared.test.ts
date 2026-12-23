@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { computeMultiServiceQuote, generateAvailableSlots } from './pricing.ts';
+import { hasDisjointPortfolioCurrencies, parsePortfolioServiceIds, resolveBookablePortfolioServices } from './portfolioLinks.ts';
+import { buildBookingWhatsAppMessage } from './whatsappMessage.ts';
+import type { Booking, Provider, PublicStaffMember, Service } from './types.ts';
+import { getEligibleStaffForServices, pickOptimalStaffMember } from './staffAllocation.ts';
+
+const provider: Provider = {
+  id: 'prov_1',
+  slug: 'saha-demo',
+  name: 'Saha Beauty Studio',
+  tagline: 'Clean bridal & everyday glam.',
+  businessType: 'salon',
+  logoUrl: '',
+  accentColor: '#8b5e68',
+  studioAddress: 'Heliopolis, Cairo',
+  studioMapsUrl: '',
+  whatsappNumber: '01286667988',
+  instagramHandle: 'sahabeauty',
+  instapayHandle: 'sahastudio@instapay',
+  vodafoneCashNumber: '01001234567',
+  bankakAccount: '',
+  currencyMode: 'BOTH',
+  depositPercent: 25,
+  offersHomeService: true,
+  openHour: 10,
+  closeHour: 14,
+  workingDays: ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday'],
+  serviceCategories: ['Makeup', 'Hair'],
+  isActive: true,
+  createdAt: '2026-12-18T00:00:00.000Z',
+};
+
+const svcA: Service = {
+  id: 'svc_a',
+  providerId: 'prov_1',
+  title: 'Soft Glam Makeup',
+  category: 'Makeup',
+  durationMinutes: 60,
+  bufferMinutes: 30,
+  currencyMode: 'EGP',
+  priceEgp: 1600,
+  priceSdg: 0,
+  depositAmount: 400,
+  imageUrl: '',
+  description: '',
+  isActive: true,
+  sortOrder: 0,
+  staffIds: [],
+};
+
+const svcB: Service = {
+  id: 'svc_b',
+  providerId: 'prov_1',
+  title: 'Bridal Hair Styling',
+  category: 'Hair',
+  durationMinutes: 60,
+  bufferMinutes: 0,
+  currencyMode: 'BOTH',
+  priceEgp: 1200,
+  priceSdg: 45000,
+  depositAmount: 0,
+  imageUrl: '',
+  description: '',
+  isActive: true,
+  sortOrder: 1,
+  staffIds: [],
+};
+
+const svcSdgOnly: Service = {
+  id: 'svc_sdg',
+  providerId: 'prov_1',
+  title: 'Traditional Dukkhan',
+  category: 'Packages',
+  durationMinutes: 60,
+  bufferMinutes: 0,
+  currencyMode: 'SDG',
+  priceEgp: 0,
+  priceSdg: 50000,
+  depositAmount: 10000,
+  imageUrl: '',
+  description: '',
+  isActive: true,
+  sortOrder: 2,
+  staffIds: [],
+};
+
+test('calculates multi-service quote in EGP and generates conflict-free slots', () => {
+  const quote = computeMultiServiceQuote(provider, [svcA, svcB]);
+  assert.equal(quote.currency, 'EGP');
+  assert.equal(quote.totalPrice, 2800);
+  // svcA deposit=400, svcB deposit=25% of 1200=300 => 700
+  assert.equal(quote.depositRequired, 700);
+  assert.equal(quote.totalDurationMinutes, 120);
+  assert.equal(quote.combinedBufferMinutes, 30);
+
+  // 2026-12-19 is Saturday (working day); booking from 11:00 to 12:00 with 30m buffer blocks 10:00..12:30
+  const slots = generateAvailableSlots({
+    bookingDate: '2026-12-19',
+    openHour: 10,
+    closeHour: 14,
+    workingDays: provider.workingDays,
+    durationMinutes: 60,
+    bufferMinutes: 30,
+    existingBookings: [
+      { startTime: '11:00', endTime: '12:00', bookingStatus: 'confirmed' },
+      { startTime: '12:30', endTime: '13:30', bookingStatus: 'completed' },
+      { startTime: '13:00', endTime: '14:00', bookingStatus: 'cancelled' },
+    ],
+  });
+  const byTime = Object.fromEntries(slots.map((s) => [s.startTime, s.available]));
+  assert.equal(byTime['10:00'], false);
+  assert.equal(byTime['11:00'], false);
+  assert.equal(byTime['12:30'], true);
+  assert.equal(byTime['13:00'], true);
+
+  // Friday is closed
+  assert.deepEqual(
+    generateAvailableSlots({
+      bookingDate: '2026-12-18',
+      openHour: 10,
+      closeHour: 14,
+      workingDays: provider.workingDays,
+      durationMinutes: 60,
+      bufferMinutes: 0,
+      existingBookings: [],
+    }),
+    [],
+  );
+});
+
+test('formats bilingual WhatsApp message in EGP and resolves photo multi-service links safely', () => {
+  const msg = buildBookingWhatsAppMessage(
+    {
+      clientName: 'Lina',
+      bookingDate: '2026-12-19',
+      startTime: '12:30',
+      endTime: '13:30',
+      totalPrice: 1600,
+      depositRequired: 400,
+      currency: 'EGP',
+      bookingStatus: 'pending',
+      depositStatus: 'unpaid',
+      locationMode: 'studio',
+      clientAddress: '',
+    },
+    'Soft Glam Makeup',
+    provider,
+    'providerToClient',
+  );
+  assert.match(msg, /400 EGP/);
+  assert.doesNotMatch(msg, /SDG/);
+
+  assert.deepEqual(parsePortfolioServiceIds({ serviceId: 'svc_a', serviceIds: 'svc_a,svc_b' }), ['svc_a', 'svc_b']);
+  assert.equal(hasDisjointPortfolioCurrencies(provider, [svcA, svcSdgOnly]), true);
+  const compatible = resolveBookablePortfolioServices(
+    { serviceId: 'svc_a', serviceIds: 'svc_a,svc_sdg,svc_b' },
+    [svcA, svcB, svcSdgOnly],
+    provider,
+  );
+  assert.deepEqual(
+    compatible.map((s) => s.id),
+    ['svc_a', 'svc_b'],
+  );
+});
+
+test('getEligibleStaffForServices intersects specialists across multi-service bookings', () => {
+  const staff: PublicStaffMember[] = [
+    { id: 'st_1', displayName: 'Nadia', roleName: 'Staff', specialty: 'Makeup', avatarUrl: '', sortOrder: 0 },
+    { id: 'st_2', displayName: 'Mona', roleName: 'Staff', specialty: 'Hair', avatarUrl: '', sortOrder: 1 },
+    { id: 'st_3', displayName: 'Heba', roleName: 'Senior', specialty: 'All', avatarUrl: '', sortOrder: 2 },
+  ];
+
+  // Unassigned staffIds -> all active staff eligible
+  assert.equal(getEligibleStaffForServices(staff, [{ id: 's1', staffIds: [] }]).length, 3);
+
+  // Single restricted service -> only matching IDs
+  const restricted = getEligibleStaffForServices(staff, [{ id: 's1', staffIds: ['st_1', 'st_3'] }]);
+  assert.deepEqual(restricted.map((m) => m.id), ['st_1', 'st_3']);
+
+  // Multi-service intersection -> only specialists who perform all selected services
+  const intersection = getEligibleStaffForServices(staff, [
+    { id: 's1', staffIds: ['st_1', 'st_3'] },
+    { id: 's2', staffIds: ['st_2', 'st_3'] },
+  ]);
+  assert.deepEqual(intersection.map((m) => m.id), ['st_3']);
+});
+
+test('pickOptimalStaffMember balances daily load, respects buffers, breaks ties via 7-day load & gaps', () => {
+  const staff = [
+    { id: 'st_1', displayName: 'Nadia', sortOrder: 0 },
+    { id: 'st_2', displayName: 'Mona', sortOrder: 1 },
+    { id: 'st_3', displayName: 'Heba', sortOrder: 2 },
+  ];
+
+  // st_1 has 10:00-11:00 (+30m buffer = busy until 11:30). Asking for 11:00-12:00 excludes st_1.
+  // Between free st_2 and st_3: st_2 already worked 120m earlier today; st_3 worked 0m today -> picks st_3.
+  const pick1 = pickOptimalStaffMember({
+    eligibleStaff: staff,
+    startTime: '11:00',
+    endTime: '12:00',
+    bufferMinutes: 30,
+    dayBookings: [
+      { startTime: '08:00', endTime: '10:00', bookingStatus: 'confirmed', staffMemberId: 'st_2' },
+      { startTime: '10:00', endTime: '11:00', bookingStatus: 'confirmed', staffMemberId: 'st_1' },
+    ],
+  });
+  assert.equal(pick1?.id, 'st_3');
+
+  // Same-day equal load (0m each): rolling 7-day stats breaks the tie to keep weekly fairness
+  const pick2 = pickOptimalStaffMember({
+    eligibleStaff: staff,
+    startTime: '10:00',
+    endTime: '11:00',
+    bufferMinutes: 0,
+    dayBookings: [],
+    rollingStats: {
+      st_1: { todayBookings: 0, todayMinutes: 0, weekBookings: 5, weekMinutes: 300 },
+      st_2: { todayBookings: 0, todayMinutes: 0, weekBookings: 1, weekMinutes: 60 },
+      st_3: { todayBookings: 0, todayMinutes: 0, weekBookings: 3, weekMinutes: 180 },
+    },
+  });
+  assert.equal(pick2?.id, 'st_2');
+
+  // Equal daily + weekly load: prefers compact adjacent gap (<= 60m) over fragmented dead gap
+  const pick3 = pickOptimalStaffMember({
+    eligibleStaff: [
+      { id: 'st_1', displayName: 'Nadia', sortOrder: 0 },
+      { id: 'st_2', displayName: 'Mona', sortOrder: 1 },
+    ],
+    startTime: '12:00',
+    endTime: '13:00',
+    bufferMinutes: 0,
+    dayBookings: [
+      { startTime: '09:00', endTime: '10:00', bookingStatus: 'confirmed', staffMemberId: 'st_1' }, // 120m gap
+      { startTime: '11:00', endTime: '12:00', bookingStatus: 'confirmed', staffMemberId: 'st_2' }, // 0m gap (back-to-back)
+    ],
+  });
+  assert.equal(pick3?.id, 'st_2');
+
+  // All eligible staff overlapping -> returns null
+  const exhausted = pickOptimalStaffMember({
+    eligibleStaff: [{ id: 'st_1', displayName: 'Nadia', sortOrder: 0 }],
+    startTime: '10:30',
+    endTime: '11:30',
+    bufferMinutes: 15,
+    dayBookings: [{ startTime: '10:00', endTime: '11:00', bookingStatus: 'confirmed', staffMemberId: 'st_1' }],
+  });
+  assert.equal(exhausted, null);
+});
+
+test('generateAvailableSlots supports multi-staff parallel capacity and specific specialist filtering', () => {
+  const existingBookings: Array<Pick<Booking, 'startTime' | 'endTime' | 'bookingStatus' | 'staffMemberId'>> = [
+    { startTime: '11:00', endTime: '12:00', bookingStatus: 'confirmed', staffMemberId: 'st_1' },
+  ];
+
+  // With "any" across 2 staff, 11:00 stays open because st_2 is free
+  const slotsAny = generateAvailableSlots({
+    bookingDate: '2026-12-19',
+    openHour: 10,
+    closeHour: 13,
+    workingDays: provider.workingDays,
+    durationMinutes: 60,
+    bufferMinutes: 0,
+    existingBookings,
+    eligibleStaffIds: ['st_1', 'st_2'],
+    requestedStaffId: 'any',
+  });
+  assert.equal(Object.fromEntries(slotsAny.map((s) => [s.startTime, s.available]))['11:00'], true);
+
+  // Choosing st_1 specifically closes 11:00
+  const slotsSt1 = generateAvailableSlots({
+    bookingDate: '2026-12-19',
+    openHour: 10,
+    closeHour: 13,
+    workingDays: provider.workingDays,
+    durationMinutes: 60,
+    bufferMinutes: 0,
+    existingBookings,
+    eligibleStaffIds: ['st_1', 'st_2'],
+    requestedStaffId: 'st_1',
+  });
+  assert.equal(Object.fromEntries(slotsSt1.map((s) => [s.startTime, s.available]))['11:00'], false);
+
+  // Once st_2 also books 11:00, "any" closes 11:00
+  const slotsFull = generateAvailableSlots({
+    bookingDate: '2026-12-19',
+    openHour: 10,
+    closeHour: 13,
+    workingDays: provider.workingDays,
+    durationMinutes: 60,
+    bufferMinutes: 0,
+    existingBookings: [
+      ...existingBookings,
+      { startTime: '11:00', endTime: '12:00', bookingStatus: 'pending', staffMemberId: 'st_2' },
+    ],
+    eligibleStaffIds: ['st_1', 'st_2'],
+    requestedStaffId: 'any',
+  });
+  assert.equal(Object.fromEntries(slotsFull.map((s) => [s.startTime, s.available]))['11:00'], false);
+});

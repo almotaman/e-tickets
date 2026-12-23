@@ -1,0 +1,334 @@
+import type {
+  Booking,
+  BookingStatus,
+  CurrencyCode,
+  CurrencyMode,
+  DepositStatus,
+  LocationMode,
+  PortfolioItem,
+  Provider,
+  PublicStaffMember,
+  Service,
+  StaffAssignmentMode,
+  StorePermission,
+  StoreRole,
+  StoreTeamMember,
+} from '../shared/types.ts';
+import { resolveBuiltinRole, sanitizePermissions } from '../shared/staffAllocation.ts';
+
+export interface ProviderRow {
+  id: string;
+  clerk_user_id?: string | null;
+  slug: string;
+  name: string;
+  email: string;
+  password_hash: string;
+  tagline: string;
+  business_type: string;
+  logo_url: string;
+  accent_color: string;
+  studio_address: string;
+  studio_maps_url: string;
+  whatsapp_number: string;
+  instagram_handle: string;
+  instapay_handle: string;
+  vodafone_cash_number: string;
+  bankak_account: string;
+  currency_mode: string;
+  deposit_percent: number;
+  require_deposit_receipt?: number;
+  dm_menu_mode?: string;
+  offers_home_service: number;
+  open_hour: number;
+  close_hour: number;
+  working_days: string;
+  service_categories: string;
+  is_active: number;
+  sync_version?: number;
+  created_at: string;
+  services_count?: number;
+}
+
+export interface ServiceRow {
+  id: string;
+  provider_id: string;
+  title: string;
+  category: string;
+  duration_minutes: number;
+  buffer_minutes: number;
+  currency_mode: string;
+  price_egp: number;
+  price_sdg: number;
+  deposit_amount: number;
+  image_url: string;
+  description: string;
+  staff_ids?: string;
+  is_active: number;
+  sort_order: number;
+}
+
+export interface PortfolioRow {
+  id: string;
+  provider_id: string;
+  service_id: string;
+  service_ids: string;
+  title: string;
+  category: string;
+  image_url: string;
+  featured: number;
+  sort_order: number;
+}
+
+export interface BookingRow {
+  id: string;
+  provider_id: string;
+  clerk_user_id?: string | null;
+  client_email?: string | null;
+  service_id: string;
+  service_ids: string;
+  service_summary: string;
+  client_name: string;
+  client_whatsapp: string;
+  booking_date: string;
+  start_time: string;
+  end_time: string;
+  location_mode: string;
+  client_address: string;
+  total_price: number;
+  deposit_required: number;
+  currency: string;
+  receipt_url: string;
+  deposit_status: string;
+  booking_status: string;
+  qr_token: string;
+  qr_status: string;
+  notes: string;
+  staff_member_id?: string;
+  staff_member_name?: string;
+  staff_assignment_mode?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
+  cancellation_reason?: string;
+  created_at: string;
+  provider_name?: string;
+  provider_slug?: string;
+}
+
+export interface StoreRoleRow {
+  id: string;
+  provider_id: string;
+  name: string;
+  permissions: string;
+  is_staff_default: number;
+  created_at: string;
+}
+
+export interface StoreTeamRow {
+  id: string;
+  provider_id: string;
+  clerk_user_id: string | null;
+  email: string;
+  display_name: string;
+  role_id: string;
+  role_name: string;
+  permissions: string;
+  specialty: string;
+  avatar_url: string;
+  is_staff: number;
+  service_ids: string;
+  is_active: number;
+  sort_order: number;
+  created_at: string;
+  joined_at: string;
+  invite_token?: string;
+}
+
+function safeJsonArray(raw: string, fallback: string[]): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed.map((v) => String(v).trim()).filter(Boolean);
+    }
+  } catch {
+    // Fallback below.
+  }
+  return fallback;
+}
+
+function cleanCurrencyMode(value: string): CurrencyMode {
+  return value === 'SDG' || value === 'BOTH' ? value : 'EGP';
+}
+
+export function mapProviderRow(row: ProviderRow): Provider {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    tagline: row.tagline,
+    businessType: row.business_type || 'general',
+    logoUrl: row.logo_url || '',
+    accentColor: row.accent_color || '#8b5e68',
+    studioAddress: row.studio_address || '',
+    studioMapsUrl: row.studio_maps_url || '',
+    whatsappNumber: row.whatsapp_number || '',
+    instagramHandle: row.instagram_handle || '',
+    instapayHandle: row.instapay_handle || '',
+    vodafoneCashNumber: row.vodafone_cash_number || '',
+    bankakAccount: row.bankak_account || '',
+    currencyMode: cleanCurrencyMode(row.currency_mode),
+    depositPercent: Number(row.deposit_percent) || 0,
+    requireDepositReceipt: Boolean(row.require_deposit_receipt),
+    dmMenuMode: row.dm_menu_mode === 'paged' ? 'paged' : 'chunked',
+    offersHomeService: Boolean(row.offers_home_service),
+    openHour: Number(row.open_hour) || 10,
+    closeHour: Number(row.close_hour) || 22,
+    workingDays: safeJsonArray(row.working_days, ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday']),
+    serviceCategories: safeJsonArray(row.service_categories, ['Makeup', 'Hair', 'Packages']),
+    isActive: Boolean(row.is_active),
+    createdAt: row.created_at,
+    ...(row.services_count !== undefined ? { servicesCount: Number(row.services_count) || 0 } : {}),
+  };
+}
+
+export function mapServiceRow(row: ServiceRow): Service {
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    title: row.title,
+    category: row.category || 'General',
+    durationMinutes: Number(row.duration_minutes) || 60,
+    bufferMinutes: Number(row.buffer_minutes) || 0,
+    currencyMode: cleanCurrencyMode(row.currency_mode),
+    priceEgp: Number(row.price_egp) || 0,
+    priceSdg: Number(row.price_sdg) || 0,
+    depositAmount: Number(row.deposit_amount) || 0,
+    imageUrl: row.image_url || '',
+    description: row.description || '',
+    staffIds: safeJsonArray(row.staff_ids || '[]', []),
+    isActive: Boolean(row.is_active),
+    sortOrder: Number(row.sort_order) || 0,
+  };
+}
+
+export function mapPortfolioRow(row: PortfolioRow): PortfolioItem {
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    serviceId: row.service_id || '',
+    serviceIds: row.service_ids || '',
+    title: row.title,
+    category: row.category || 'General',
+    imageUrl: row.image_url,
+    featured: Boolean(row.featured),
+    sortOrder: Number(row.sort_order) || 0,
+  };
+}
+
+export function mapBookingRow(row: BookingRow): Booking {
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    serviceId: row.service_id,
+    serviceIds: row.service_ids,
+    serviceSummary: row.service_summary,
+    clientName: row.client_name,
+    clientWhatsapp: row.client_whatsapp,
+    bookingDate: row.booking_date,
+    startTime: row.start_time,
+    endTime: row.end_time,
+    locationMode: (row.location_mode === 'home' ? 'home' : 'studio') as LocationMode,
+    clientAddress: row.client_address || '',
+    totalPrice: Number(row.total_price) || 0,
+    depositRequired: Number(row.deposit_required) || 0,
+    currency: (row.currency === 'SDG' ? 'SDG' : 'EGP') as CurrencyCode,
+    receiptUrl: row.receipt_url || '',
+    depositStatus: (['unpaid', 'pending_review', 'verified', 'rejected'].includes(row.deposit_status)
+      ? row.deposit_status
+      : 'unpaid') as DepositStatus,
+    bookingStatus: (['pending', 'confirmed', 'checked_in', 'completed', 'cancelled'].includes(row.booking_status)
+      ? row.booking_status
+      : 'pending') as BookingStatus,
+    qrToken: row.qr_token,
+    qrStatus: row.qr_status === 'used' ? 'used' : 'active',
+    notes: row.notes || '',
+    staffMemberId: row.staff_member_id || '',
+    staffMemberName: row.staff_member_name || '',
+    staffAssignmentMode: (row.staff_assignment_mode === 'preferred' ? 'preferred' : 'auto') as StaffAssignmentMode,
+    cancelledAt: row.cancelled_at || '',
+    cancelledBy: (row.cancelled_by === 'client' || row.cancelled_by === 'admin' ? row.cancelled_by : '') as
+      | 'client'
+      | 'admin'
+      | '',
+    cancellationReason: row.cancellation_reason || '',
+    createdAt: row.created_at,
+    ...(row.provider_name ? { providerName: row.provider_name } : {}),
+    ...(row.provider_slug ? { providerSlug: row.provider_slug } : {}),
+  };
+}
+
+export function mapStoreRoleRow(row: StoreRoleRow): StoreRole {
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    name: row.name,
+    permissions: sanitizePermissions(safeJsonArray(row.permissions, [])),
+    isStaffDefault: Boolean(row.is_staff_default),
+    isBuiltin: false,
+    createdAt: row.created_at,
+  };
+}
+
+export function resolveMemberEffectivePermissions(
+  row: Pick<StoreTeamRow, 'role_id' | 'permissions'>,
+  customRolesById?: Map<string, StoreRole>,
+): { roleName?: string; permissions: StorePermission[] } {
+  const custom = customRolesById?.get(row.role_id);
+  if (custom) {
+    return { roleName: custom.name, permissions: custom.permissions };
+  }
+  const builtin = resolveBuiltinRole(row.role_id);
+  if (builtin) {
+    return { roleName: builtin.name, permissions: builtin.permissions };
+  }
+  return { permissions: sanitizePermissions(safeJsonArray(row.permissions, [])) };
+}
+
+export function mapStoreTeamRow(
+  row: StoreTeamRow,
+  customRolesById?: Map<string, StoreRole>,
+): StoreTeamMember {
+  const resolved = resolveMemberEffectivePermissions(row, customRolesById);
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    clerkUserId: row.clerk_user_id || '',
+    email: row.email || '',
+    displayName: row.display_name,
+    roleId: row.role_id,
+    roleName: resolved.roleName || row.role_name || 'Staff',
+    permissions: resolved.permissions,
+    specialty: row.specialty || '',
+    avatarUrl: row.avatar_url || '',
+    isStaff: Boolean(row.is_staff),
+    isActive: Boolean(row.is_active),
+    sortOrder: Number(row.sort_order) || 0,
+    createdAt: row.created_at,
+    joinedAt: row.joined_at || '',
+    inviteToken: row.invite_token || '',
+  };
+}
+
+export function mapPublicStaffMember(
+  row: StoreTeamRow,
+  customRolesById?: Map<string, StoreRole>,
+): PublicStaffMember {
+  const resolved = resolveMemberEffectivePermissions(row, customRolesById);
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    roleName: resolved.roleName || row.role_name || 'Staff',
+    specialty: row.specialty || '',
+    avatarUrl: row.avatar_url || '',
+    sortOrder: Number(row.sort_order) || 0,
+  };
+}

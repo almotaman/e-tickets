@@ -1,0 +1,353 @@
+export type CurrencyCode = 'EGP' | 'SDG';
+export type CurrencyMode = 'EGP' | 'SDG' | 'BOTH';
+export type DmMenuMode = 'chunked' | 'paged';
+export type LocationMode = 'studio' | 'home';
+export type DepositStatus = 'unpaid' | 'pending_review' | 'verified' | 'rejected';
+export type BookingStatus = 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled';
+export type StaffAssignmentMode = 'auto' | 'preferred';
+export type StorePermission =
+  | 'view_schedule'
+  | 'manage_bookings'
+  | 'manage_services'
+  | 'manage_portfolio'
+  | 'manage_settings'
+  | 'manage_team';
+
+export interface StoreRole {
+  id: string;
+  providerId: string;
+  name: string;
+  permissions: StorePermission[];
+  isStaffDefault: boolean;
+  isBuiltin?: boolean;
+  createdAt: string;
+}
+
+export interface StaffWorkloadStats {
+  todayBookings: number;
+  todayMinutes: number;
+  weekBookings: number;
+  weekMinutes: number;
+}
+
+export interface StoreTeamMember {
+  id: string;
+  providerId: string;
+  clerkUserId: string;
+  email: string;
+  displayName: string;
+  roleId: string;
+  roleName: string;
+  permissions: StorePermission[];
+  specialty: string;
+  avatarUrl: string;
+  isStaff: boolean;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  joinedAt: string;
+  inviteToken: string;
+  workload?: StaffWorkloadStats;
+}
+
+export interface PublicTeamInvitePreview {
+  storeName: string;
+  storeSlug: string;
+  storeLogoUrl: string;
+  storeAccentColor: string;
+  memberName: string;
+  roleName: string;
+  specialty: string;
+  isStaff: boolean;
+  permissions: StorePermission[];
+  alreadyJoined: boolean;
+  isPaused: boolean;
+}
+
+export interface PublicStaffMember {
+  id: string;
+  displayName: string;
+  roleName: string;
+  specialty: string;
+  avatarUrl: string;
+  sortOrder: number;
+}
+
+export interface StoreAccessInfo {
+  isOwner: boolean;
+  roleName: string;
+  permissions: StorePermission[];
+  memberId: string | null;
+  displayName: string;
+}
+
+export interface Provider {
+  id: string;
+  slug: string;
+  name: string;
+  tagline: string;
+  businessType: string;
+  logoUrl: string;
+  accentColor: string;
+  studioAddress: string;
+  studioMapsUrl: string;
+  whatsappNumber: string;
+  instagramHandle: string;
+  instapayHandle: string;
+  vodafoneCashNumber: string;
+  bankakAccount: string;
+  currencyMode: CurrencyMode;
+  depositPercent: number;
+  requireDepositReceipt?: boolean;
+  dmMenuMode?: DmMenuMode;
+  offersHomeService: boolean;
+  openHour: number;
+  closeHour: number;
+  workingDays: string[];
+  serviceCategories: string[];
+  isActive: boolean;
+  createdAt: string;
+  servicesCount?: number;
+}
+
+export interface Service {
+  id: string;
+  providerId: string;
+  title: string;
+  category: string;
+  durationMinutes: number;
+  bufferMinutes: number;
+  currencyMode: CurrencyMode;
+  priceEgp: number;
+  priceSdg: number;
+  depositAmount: number;
+  imageUrl: string;
+  description: string;
+  staffIds: string[];
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface PortfolioItem {
+  id: string;
+  providerId: string;
+  serviceId: string;
+  serviceIds: string;
+  title: string;
+  category: string;
+  imageUrl: string;
+  featured: boolean;
+  sortOrder: number;
+}
+
+export interface Booking {
+  id: string;
+  providerId: string;
+  serviceId: string;
+  serviceIds: string;
+  serviceSummary: string;
+  clientName: string;
+  clientWhatsapp: string;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  locationMode: LocationMode;
+  clientAddress: string;
+  totalPrice: number;
+  depositRequired: number;
+  currency: CurrencyCode;
+  receiptUrl: string;
+  depositStatus: DepositStatus;
+  bookingStatus: BookingStatus;
+  qrToken: string;
+  qrStatus: 'active' | 'used';
+  notes: string;
+  staffMemberId: string;
+  staffMemberName: string;
+  staffAssignmentMode: StaffAssignmentMode;
+  cancelledAt?: string;
+  cancelledBy?: 'client' | 'admin' | '';
+  cancellationReason?: string;
+  createdAt: string;
+  providerName?: string;
+  providerSlug?: string;
+}
+
+export interface TimeSlotOption {
+  startTime: string;
+  endTime: string;
+  available: boolean;
+}
+
+export interface SuperadminStats {
+  totalStores: number;
+  liveStores: number;
+  pausedStores: number;
+  totalServices: number;
+  totalPhotos: number;
+  totalBookings: number;
+  activeBookings: number;
+  proUpgradesWaiting: number;
+  revenueEgp: number;
+  revenueSdg: number;
+}
+
+export interface SuperadminStoreSummary extends Provider {
+  ownerEmail: string;
+  planTier: 'free' | 'pro';
+  servicesCount: number;
+  photosCount: number;
+  bookingsCount: number;
+  revenueEgp: number;
+  revenueSdg: number;
+  clerkLinked: boolean;
+}
+
+export interface SuperadminTeamMember {
+  id: string;
+  email: string;
+  role: 'owner' | 'team';
+  note: string;
+  addedBy: string;
+  createdAt: string;
+  protected: boolean;
+}
+
+export interface SiteConfig {
+  brandName: string;
+  brandLogoUrl: string;
+  browserTitle: string;
+  accentColor: string;
+  headerCtaLabel: string;
+  heroEyebrow: string;
+  heroTitle: string;
+  heroHighlight: string;
+  heroSubtitle: string;
+  heroPrimaryCta: string;
+  heroSecondaryCta: string;
+  directoryEyebrow: string;
+  directoryTitle: string;
+  feature1Title: string;
+  feature1Desc: string;
+  feature2Title: string;
+  feature2Desc: string;
+  feature3Title: string;
+  feature3Desc: string;
+  footerText: string;
+}
+
+export interface SuperadminOverviewResponse {
+  viewer: {
+    email: string;
+    clerkUserId: string;
+    role: 'owner' | 'team';
+  };
+  stats: SuperadminStats;
+  stores: SuperadminStoreSummary[];
+  team: SuperadminTeamMember[];
+  siteConfig?: SiteConfig;
+}
+
+export interface InstagramConnectionStatus {
+  connected: boolean;
+  status: 'not_connected' | 'connecting' | 'connected' | 'disconnected';
+  igHandle: string;
+  connectedAt: string;
+  updatedAt: string;
+}
+
+export interface DmThreadMessage {
+  id: string;
+  direction: 'inbound' | 'outbound';
+  senderRole: 'client' | 'bot' | 'staff';
+  senderName: string;
+  bodyText: string;
+  createdAt: string;
+}
+
+export interface DmHandoffThread {
+  id: string;
+  storeSlug: string;
+  senderId: string;
+  threadId: string;
+  state: string;
+  senderName: string;
+  senderUsername: string;
+  lastMessageText: string;
+  handoffReason: string;
+  draftServiceId: string;
+  draftDate: string;
+  draftTime: string;
+  handoffPaused: boolean;
+  lastMessageAt: string;
+  recentMessages?: DmThreadMessage[];
+}
+
+export type DmTemplateKey =
+  | 'greeting'
+  | 'ask_date'
+  | 'ask_time'
+  | 'confirm_booking'
+  | 'deposit_instructions'
+  | 'booked_confirmation'
+  | 'closing_thanks'
+  | 'handoff_reply';
+
+export type DmTemplateLang = 'ar' | 'en';
+
+export type DmTemplateToken =
+  | 'client_name'
+  | 'store_name'
+  | 'services_list'
+  | 'dates_list'
+  | 'slots_list'
+  | 'service_name'
+  | 'date'
+  | 'time'
+  | 'total'
+  | 'deposit_amount'
+  | 'payment_handles'
+  | 'check_in_url';
+
+export interface DmTemplateDescriptor {
+  key: DmTemplateKey;
+  labelEn: string;
+  labelAr: string;
+  descriptionEn: string;
+  descriptionAr: string;
+  maxLength: number;
+  allowedTokens: Array<{ token: DmTemplateToken; labelEn: string; labelAr: string }>;
+  criticalTokens: DmTemplateToken[];
+  defaults: { en: string; ar: string };
+  overrides: {
+    en: { bodyText: string; updatedAt: string } | null;
+    ar: { bodyText: string; updatedAt: string } | null;
+  };
+}
+
+export interface DmTemplatePreviewContext {
+  clientName: string;
+  storeName: string;
+  serviceName: string;
+  servicesListEn: string;
+  servicesListAr: string;
+  datesListEn: string;
+  datesListAr: string;
+  slotsList: string;
+  date: string;
+  time: string;
+  total: string;
+  depositAmountEn: string;
+  depositAmountAr: string;
+  depositRequired: boolean;
+  paymentHandlesEn: string;
+  paymentHandlesAr: string;
+  checkInUrl: string;
+}
+
+export interface DmTemplatesApiResponse {
+  storeSlug: string;
+  dmMenuMode?: DmMenuMode;
+  templates: DmTemplateDescriptor[];
+  previewContext: DmTemplatePreviewContext;
+}
