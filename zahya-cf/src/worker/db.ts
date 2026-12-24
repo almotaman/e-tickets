@@ -38,6 +38,8 @@ export interface ProviderRow {
   deposit_percent: number;
   require_deposit_receipt?: number;
   dm_menu_mode?: string;
+  plan_tier?: string;
+  pro_expires_at?: string;
   offers_home_service: number;
   open_hour: number;
   close_hour: number;
@@ -179,6 +181,8 @@ export function mapProviderRow(row: ProviderRow): Provider {
     depositPercent: Number(row.deposit_percent) || 0,
     requireDepositReceipt: Boolean(row.require_deposit_receipt),
     dmMenuMode: row.dm_menu_mode === 'paged' ? 'paged' : 'chunked',
+    planTier: row.plan_tier === 'pro' ? 'pro' : 'free',
+    proExpiresAt: row.pro_expires_at || '',
     offersHomeService: Boolean(row.offers_home_service),
     openHour: Number(row.open_hour) || 10,
     closeHour: Number(row.close_hour) || 22,

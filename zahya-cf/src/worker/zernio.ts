@@ -13,6 +13,7 @@ import {
   validateAndSanitizeDmTemplate,
 } from '../shared/dmTemplates.ts';
 import { computeMultiServiceQuote, formatCurrency } from '../shared/pricing.ts';
+import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../shared/proPlan.ts';
 import type {
   DmHandoffThread,
   DmTemplateDescriptor,
@@ -717,6 +718,19 @@ export async function handleMerchantZernioRoutes(
   }
 
   if (path === '/api/integrations/zernio/connect' && method === 'POST') {
+    const mappedProvider = mapProviderRow(provider);
+    if (!isProviderProActive({ planTier: mappedProvider.planTier, proExpiresAt: mappedProvider.proExpiresAt })) {
+      return json(
+        {
+          error: `Zahya Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) is required to connect Instagram. Submit your transfer receipt to unlock.`,
+          code: 'pro_required',
+          upgradeUrl: '/admin/upgrade',
+          priceEgp: PRO_PLAN_PRICE_EGP,
+        },
+        402,
+      );
+    }
+
     if (!env.ZERNIO_API_KEY) {
       return json({ error: 'Instagram integration is not configured yet on this environment.' }, 503);
     }

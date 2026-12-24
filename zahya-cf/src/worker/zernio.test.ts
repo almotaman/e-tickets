@@ -28,6 +28,11 @@ import {
   type DmAiParseMeta,
   type DmConversationRow,
 } from './dmBookingBot.ts';
+import {
+  handleAdminProUpgradeRoutes,
+  handleSuperadminProRoutes,
+  loadAllProUpgradeRequests,
+} from './proPlanWorker.ts';
 import type { ProviderRow, ServiceRow } from './db.ts';
 import {
   classifyZernioSendFailure,
@@ -147,22 +152,25 @@ function createInMemoryZernioDb(seed: {
   const messageTemplates: Array<Record<string, unknown>> = [];
   const dmMessages: Array<Record<string, unknown>> = [];
   const bookings: Array<Record<string, unknown>> = [];
+  const platformBillingSettings: Array<Record<string, unknown>> = [];
+  const proUpgradeRequests: Array<Record<string, unknown>> = [];
 
   function findTable(name: string): Array<Record<string, unknown>> | null {
+    if (name === 'providers') return providers as unknown as Array<Record<string, unknown>>;
     if (name === 'zernio_connections') return connections as unknown as Array<Record<string, unknown>>;
     if (name === 'dm_conversations') return conversations as unknown as Array<Record<string, unknown>>;
     if (name === 'dm_message_templates') return messageTemplates;
     if (name === 'dm_messages') return dmMessages;
     if (name === 'bookings') return bookings;
+    if (name === 'platform_billing_settings') return platformBillingSettings;
+    if (name === 'pro_upgrade_requests') return proUpgradeRequests;
     return null;
   }
 
   const db = {
     prepare(sql: string) {
       const norm = sql.replace(/\s+/g, ' ').trim();
-      return {
-        bind(...params: unknown[]) {
-          return {
+      const makeRunner = (params: unknown[]) => ({
             async first<T>() {
               if (norm.includes('FROM zernio_connections WHERE store_slug = ?')) {
                 const matching = connections
@@ -192,6 +200,15 @@ function createInMemoryZernioDb(seed: {
               }
               if (norm.includes('FROM providers WHERE slug = ?')) {
                 return (providers.find((p) => p.slug === params[0]) ?? null) as unknown as T;
+              }
+              if (norm.includes('FROM providers WHERE id = ?')) {
+                return (providers.find((p) => p.id === params[0]) ?? null) as unknown as T;
+              }
+              if (norm.includes("FROM platform_billing_settings WHERE id = 'default'")) {
+                return (platformBillingSettings[0] ?? null) as unknown as T;
+              }
+              if (norm.includes('FROM pro_upgrade_requests WHERE id = ?')) {
+                return (proUpgradeRequests.find((r) => r.id === params[0]) ?? null) as unknown as T;
               }
               if (norm.includes('FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND sender_id = ?')) {
                 return (
@@ -281,6 +298,22 @@ function createInMemoryZernioDb(seed: {
                     .filter((m) => m.store_slug === storeSlug && convoIds.has(String(m.conversation_id)))
                     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
                     .slice(0, 300) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM pro_upgrade_requests WHERE provider_id = ?')) {
+                return {
+                  results: proUpgradeRequests
+                    .filter((r) => r.provider_id === params[0])
+                    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM pro_upgrade_requests ORDER BY')) {
+                return {
+                  results: [...proUpgradeRequests].sort((a, b) => {
+                    const ap = a.status === 'pending' ? 0 : 1;
+                    const bp = b.status === 'pending' ? 0 : 1;
+                    return ap - bp || String(b.created_at).localeCompare(String(a.created_at));
+                  }) as unknown as T[],
                 };
               }
               if (norm.includes('FROM bookings WHERE provider_id = ? AND booking_date = ?')) {
@@ -484,13 +517,29 @@ function createInMemoryZernioDb(seed: {
 
               return { success: true, meta: { changes: 0 } };
             },
-          };
+          });
+      return {
+        ...makeRunner([]),
+        bind(...params: unknown[]) {
+          return makeRunner(params);
         },
       };
     },
   } as unknown as D1Database;
 
-  return { db, connections, conversations, bookings, webhookEvents, turnLeases, messageTemplates, dmMessages };
+  return {
+    db,
+    providers,
+    connections,
+    conversations,
+    bookings,
+    webhookEvents,
+    turnLeases,
+    messageTemplates,
+    dmMessages,
+    platformBillingSettings,
+    proUpgradeRequests,
+  };
 }
 
 const SAMPLE_SALON: ProviderRow = {
@@ -3408,4 +3457,251 @@ test('POST /api/admin/dm-handoffs/:id/reply returns clear 4xx/5xx errors without
   assert.equal(disconnRes?.status, 409);
   const disconnJson = (await disconnRes!.json()) as { error: string };
   assert.match(disconnJson.error, /disconnected/i);
+});
+
+test('Zahya Pro tier (1,500 EGP/mo) paywalls Instagram Connect until receipt verified in Superadmin', async () => {
+  const { db, providers, proUpgradeRequests } = createInMemoryZernioDb({
+    providers: [{ ...SAMPLE_SALON, plan_tier: 'free', pro_expires_at: '' }],
+    services: [HAIR_SERVICE],
+  });
+
+  const ownerAuth = {
+    provider: providers[0],
+    clerkUserId: 'user_owner_saha',
+    email: 'owner@saha.test',
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['view_schedule', 'manage_bookings', 'manage_settings'] as const,
+  };
+
+  // 1. Free store attempting Instagram Connect is blocked with HTTP 402 (pro_required)
+  const lockedConnectRes = await handleMerchantZernioRoutes(
+    new Request('https://www.zahya.tech/api/integrations/zernio/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+    { DB: db, ZERNIO_API_KEY: 'zernio_key_present' },
+    { ...ownerAuth, permissions: [...ownerAuth.permissions] },
+    '/api/integrations/zernio/connect',
+    'POST',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(lockedConnectRes?.status, 402);
+  const lockedBody = (await lockedConnectRes!.json()) as { code: string; upgradeUrl: string; priceEgp: number };
+  assert.equal(lockedBody.code, 'pro_required');
+  assert.equal(lockedBody.upgradeUrl, '/admin/upgrade');
+  assert.equal(lockedBody.priceEgp, 1500);
+
+  // 2. Superadmin sets founder InstaPay, Vodafone Cash & Bankak details
+  const saveBillingRes = await handleSuperadminProRoutes(
+    new Request('https://www.zahya.tech/api/superadmin/billing-settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          priceEgp: 1500,
+          instapayHandle: 'almotaman@instapay',
+          vodafoneCashNumber: '01286667988',
+          bankakAccount: '4122522',
+          bankakAccountName: 'Almotaman Abdalbagy',
+          paymentNotes: 'Write your studio name in note.',
+        },
+      }),
+    }),
+    db,
+    'almotamanabdalbagy@gmail.com',
+    '/api/superadmin/billing-settings',
+    'PUT',
+    async () => {},
+    '2026-12-24T01:00:00.000Z',
+  );
+  assert.equal(saveBillingRes?.status, 200);
+
+  // 3. Unauthorized or unpermitted user cannot submit/view upgrade page
+  const forbiddenGet = await handleAdminProUpgradeRoutes(
+    new Request('https://www.zahya.tech/api/admin/pro-upgrade', { method: 'GET' }),
+    db,
+    {
+      ...ownerAuth,
+      accessType: 'team',
+      permissions: ['view_schedule'],
+    },
+    providers[0],
+    '/api/admin/pro-upgrade',
+    'GET',
+    async () => {},
+  );
+  assert.equal(forbiddenGet?.status, 403);
+
+  // 4. Merchant reads payout handles & price on /api/admin/pro-upgrade
+  const planInfoRes = await handleAdminProUpgradeRoutes(
+    new Request('https://www.zahya.tech/api/admin/pro-upgrade', { method: 'GET' }),
+    db,
+    { ...ownerAuth, permissions: [...ownerAuth.permissions] },
+    providers[0],
+    '/api/admin/pro-upgrade',
+    'GET',
+    async () => {},
+    '2026-12-24T02:00:00.000Z',
+  );
+  assert.equal(planInfoRes?.status, 200);
+  const planInfo = (await planInfoRes!.json()) as {
+    isProActive: boolean;
+    priceEgp: number;
+    paymentSettings: { instapayHandle: string; vodafoneCashNumber: string; bankakAccount: string };
+  };
+  assert.equal(planInfo.isProActive, false);
+  assert.equal(planInfo.priceEgp, 1500);
+  assert.equal(planInfo.paymentSettings.instapayHandle, 'almotaman@instapay');
+  assert.equal(planInfo.paymentSettings.vodafoneCashNumber, '01286667988');
+  assert.equal(planInfo.paymentSettings.bankakAccount, '4122522');
+
+  // 5. Submitting receipt without image fails cleanly -> 400
+  const badSubmitRes = await handleAdminProUpgradeRoutes(
+    new Request('https://www.zahya.tech/api/admin/pro-upgrade/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentMethod: 'instapay', receiptUrl: '' }),
+    }),
+    db,
+    { ...ownerAuth, permissions: [...ownerAuth.permissions] },
+    providers[0],
+    '/api/admin/pro-upgrade/submit',
+    'POST',
+    async () => {},
+  );
+  assert.equal(badSubmitRes?.status, 400);
+
+  // 6. Merchant uploads first screenshot -> status='pending', connect STILL blocked (402) until Superadmin approves
+  const firstSubmitRes = await handleAdminProUpgradeRoutes(
+    new Request('https://www.zahya.tech/api/admin/pro-upgrade/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        paymentMethod: 'vodafone_cash',
+        receiptUrl: '/api/media/m_first_receipt_123',
+        senderReference: '01001234567',
+        notes: 'Sent 1500 EGP',
+      }),
+    }),
+    db,
+    { ...ownerAuth, permissions: [...ownerAuth.permissions] },
+    providers[0],
+    '/api/admin/pro-upgrade/submit',
+    'POST',
+    async () => {},
+    '2026-12-24T02:05:00.000Z',
+  );
+  assert.equal(firstSubmitRes?.status, 201);
+  assert.equal(proUpgradeRequests.length, 1);
+
+  const stillLocked = await handleMerchantZernioRoutes(
+    new Request('https://www.zahya.tech/api/integrations/zernio/connect', {
+      method: 'POST',
+      body: '{}',
+    }),
+    { DB: db, ZERNIO_API_KEY: 'zernio_key_present' },
+    { ...ownerAuth, permissions: [...ownerAuth.permissions] },
+    '/api/integrations/zernio/connect',
+    'POST',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(stillLocked?.status, 402);
+
+  // 7. Superadmin rejects blurry screenshot -> store remains free
+  const firstReqId = String(proUpgradeRequests[0].id);
+  const rejectRes = await handleSuperadminProRoutes(
+    new Request(`https://www.zahya.tech/api/superadmin/pro-upgrades/${firstReqId}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reject', reviewNote: 'Blurry screenshot, re-upload full amount.' }),
+    }),
+    db,
+    'almotamanabdalbagy@gmail.com',
+    `/api/superadmin/pro-upgrades/${firstReqId}/review`,
+    'POST',
+    async () => {},
+    '2026-12-24T02:10:00.000Z',
+  );
+  assert.equal(rejectRes?.status, 200);
+  assert.equal(providers[0].plan_tier, 'free');
+
+  // 8. Merchant re-submits clear InstaPay screenshot -> Superadmin approves -> plan_tier flips to 'pro' for 30 days
+  const secondSubmitRes = await handleAdminProUpgradeRoutes(
+    new Request('https://www.zahya.tech/api/admin/pro-upgrade/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        paymentMethod: 'instapay',
+        receiptUrl: '/api/media/m_clear_receipt_456',
+        senderReference: 'melanin@instapay',
+      }),
+    }),
+    db,
+    { ...ownerAuth, permissions: [...ownerAuth.permissions] },
+    providers[0],
+    '/api/admin/pro-upgrade/submit',
+    'POST',
+    async () => {},
+    '2026-12-24T02:15:00.000Z',
+  );
+  assert.equal(secondSubmitRes?.status, 201);
+  const allReqs = await loadAllProUpgradeRequests(db);
+  assert.equal(allReqs[0].status, 'pending');
+  assert.equal(allReqs[0].amountEgp, 1500);
+
+  const approveRes = await handleSuperadminProRoutes(
+    new Request(`https://www.zahya.tech/api/superadmin/pro-upgrades/${allReqs[0].id}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'approve' }),
+    }),
+    db,
+    'almotamanabdalbagy@gmail.com',
+    `/api/superadmin/pro-upgrades/${allReqs[0].id}/review`,
+    'POST',
+    async () => {},
+    '2026-12-24T02:20:00.000Z',
+  );
+  assert.equal(approveRes?.status, 200);
+  const approveJson = (await approveRes!.json()) as { storePlanTier: string; proExpiresAt: string };
+  assert.equal(approveJson.storePlanTier, 'pro');
+  assert.equal(approveJson.proExpiresAt, '2027-01-23T02:20:00.000Z');
+  assert.equal(providers[0].plan_tier, 'pro');
+
+  // 9. Once Pro is active (without ZERNIO_API_KEY configured in test env), paywall lets Connect proceed past 402 to 503 Zernio config check
+  const unlockedConnectRes = await handleMerchantZernioRoutes(
+    new Request('https://www.zahya.tech/api/integrations/zernio/connect', {
+      method: 'POST',
+      body: '{}',
+    }),
+    { DB: db },
+    { ...ownerAuth, provider: providers[0], permissions: [...ownerAuth.permissions] },
+    '/api/integrations/zernio/connect',
+    'POST',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(unlockedConnectRes?.status, 503);
+
+  // 10. Expired Pro plan relocks Instagram Connect -> 402
+  providers[0].pro_expires_at = '2025-01-01T00:00:00.000Z';
+  const expiredConnectRes = await handleMerchantZernioRoutes(
+    new Request('https://www.zahya.tech/api/integrations/zernio/connect', {
+      method: 'POST',
+      body: '{}',
+    }),
+    { DB: db, ZERNIO_API_KEY: 'zernio_key_present' },
+    { ...ownerAuth, provider: providers[0], permissions: [...ownerAuth.permissions] },
+    '/api/integrations/zernio/connect',
+    'POST',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(expiredConnectRes?.status, 402);
 });

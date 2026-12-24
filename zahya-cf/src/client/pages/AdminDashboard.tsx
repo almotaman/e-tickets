@@ -4,6 +4,7 @@ import {
   CalendarDays,
   Check,
   Copy,
+  Crown,
   ExternalLink,
   Images,
   Link2,
@@ -37,6 +38,7 @@ import {
   resolvePortfolioLinkedServices,
 } from '../../shared/portfolioLinks.ts';
 import { formatCurrency, formatDurationLabel, getServicePriceLines } from '../../shared/pricing.ts';
+import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../../shared/proPlan.ts';
 import type {
   Booking,
   CurrencyMode,
@@ -535,13 +537,29 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               </button>
             )}
             {can('manage_settings') && (
-              <button
-                type="button"
-                onClick={() => setTab('settings')}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 text-xs font-medium hover:bg-stone-100"
-              >
-                <Bot size={13} /> Connect AI
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate('/admin/upgrade')}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold ${
+                    isProviderProActive(provider)
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  }`}
+                >
+                  <Crown size={13} />
+                  {isProviderProActive(provider)
+                    ? 'Pro Active'
+                    : `Upgrade Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP)`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('settings')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 text-xs font-medium hover:bg-stone-100"
+                >
+                  <Bot size={13} /> Connect AI
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -668,6 +686,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             provider={provider}
             igCallback={igCallback}
             igSyncQuery={igSyncQuery}
+            onOpenUpgrade={() => navigate('/admin/upgrade?feature=instagram')}
             adminFetch={adminFetch}
             uploadMedia={uploadMediaFile}
             onSaved={async (msg) => {
@@ -1351,6 +1370,7 @@ function SettingsTab({
   provider,
   igCallback = false,
   igSyncQuery = '',
+  onOpenUpgrade,
   adminFetch,
   uploadMedia,
   onSaved,
@@ -1359,6 +1379,7 @@ function SettingsTab({
   provider: Provider;
   igCallback?: boolean;
   igSyncQuery?: string;
+  onOpenUpgrade: () => void;
   adminFetch: AuthedFetcher;
   uploadMedia: (f: File) => Promise<string>;
   onSaved: (msg: string) => Promise<void>;
@@ -1432,6 +1453,9 @@ function SettingsTab({
     <div className="space-y-6">
       <InstagramConnectCard
         storeName={provider.name}
+        isPro={isProviderProActive(provider)}
+        proExpiresAt={provider.proExpiresAt}
+        onOpenUpgrade={onOpenUpgrade}
         adminFetch={adminFetch}
         igCallback={igCallback}
         igSyncQuery={igSyncQuery}

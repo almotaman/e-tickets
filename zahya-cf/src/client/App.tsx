@@ -3,6 +3,7 @@ import { AdminDashboard } from './pages/AdminDashboard.tsx';
 import { CheckInPassPage } from './pages/CheckInPassPage.tsx';
 import { DirectoryHome } from './pages/DirectoryHome.tsx';
 import { MyBookingsPage } from './pages/MyBookingsPage.tsx';
+import { ProUpgradePage } from './pages/ProUpgradePage.tsx';
 import { AiDocsPage, PrivacyPolicyPage, TermsPage } from './pages/PublicInfoPages.tsx';
 import { AdminLoginPage, SignupPage } from './pages/SignupAndLogin.tsx';
 import { StorefrontPage } from './pages/StorefrontPage.tsx';
@@ -68,6 +69,7 @@ export function App() {
     if (clean === '/docs' || clean === '/docs/ai') return <AiDocsPage navigate={navigate} />;
     if (clean === '/signup') return <SignupPage navigate={navigate} />;
     if (clean === '/admin/login' || clean === '/login') return <AdminLoginPage navigate={navigate} />;
+    if (clean === '/admin/upgrade') return <ProUpgradePage navigate={navigate} />;
     if (clean === '/admin') return <AdminDashboard navigate={navigate} />;
     if (clean === '/superadmin') return <SuperadminDashboard navigate={navigate} />;
     if (clean.startsWith('/check-in/')) {

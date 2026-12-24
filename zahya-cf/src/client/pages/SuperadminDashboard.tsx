@@ -2,6 +2,7 @@ import { SignIn, UserButton, useAuth, useUser } from '@clerk/react';
 import {
   AlertCircle,
   ArrowLeft,
+  CheckCircle2,
   Crown,
   ExternalLink,
   Home,
@@ -10,6 +11,7 @@ import {
   PauseCircle,
   PlayCircle,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
   Store,
@@ -17,14 +19,18 @@ import {
   UserPlus,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { SuperadminSiteEditor } from '../components/SuperadminSiteEditor.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
+import { DEFAULT_PRO_BILLING_SETTINGS, proPaymentMethodLabel } from '../../shared/proPlan.ts';
 import { DEFAULT_SITE_CONFIG } from '../../shared/siteConfig.ts';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { formatCurrency } from '../../shared/pricing.ts';
 import type {
+  ProBillingSettings,
+  ProUpgradeRequest,
   SiteConfig,
   SuperadminOverviewResponse,
   SuperadminStoreSummary,
@@ -56,6 +62,15 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
   const [teamEmail, setTeamEmail] = useState('');
   const [teamNote, setTeamNote] = useState('');
   const [addingMember, setAddingMember] = useState(false);
+
+  // Pro billing settings & upgrade receipt review
+  const [billingDraft, setBillingDraft] = useState<ProBillingSettings>(DEFAULT_PRO_BILLING_SETTINGS);
+  const billingDirtyRef = useRef(false);
+  const [savingBilling, setSavingBilling] = useState(false);
+  const [upgradeFilter, setUpgradeFilter] = useState<'pending' | 'all' | 'approved' | 'rejected'>('pending');
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<ProUpgradeRequest | null>(null);
+  const [rejectNote, setRejectNote] = useState('');
 
   const apiFetch = useCallback(
     (input: RequestInfo | URL, init?: RequestInit) => fetchWithClerk(input, getToken, init),
@@ -94,6 +109,9 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
         const overview = (await res.json()) as SuperadminOverviewResponse;
         setAccessDenied(null);
         setData(overview);
+        if (!billingDirtyRef.current && overview.billingSettings) {
+          setBillingDraft(overview.billingSettings);
+        }
       } catch (err) {
         if (!opts?.silent) {
           setError(err instanceof Error ? err.message : 'Failed to load dashboard.');
@@ -126,6 +144,86 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
     const id = window.setTimeout(() => setNotice(''), 4000);
     return () => window.clearTimeout(id);
   }, [notice]);
+
+  async function saveBillingSettings(e: FormEvent) {
+    e.preventDefault();
+    if (savingBilling) return;
+    setSavingBilling(true);
+    setError('');
+    try {
+      const res = await apiFetch('/api/superadmin/billing-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: billingDraft }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        billingSettings?: ProBillingSettings;
+        error?: string;
+      };
+      if (!res.ok || !payload.billingSettings) {
+        throw new Error(payload.error || 'Could not save Pro payment settings.');
+      }
+      billingDirtyRef.current = false;
+      setBillingDraft(payload.billingSettings);
+      setNotice('Zahya Pro payout details saved!');
+      await loadOverview({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Save failed.');
+    } finally {
+      setSavingBilling(false);
+    }
+  }
+
+  async function reviewUpgradeRequest(
+    reqId: string,
+    action: 'approve' | 'reject',
+    reviewNote = '',
+  ) {
+    setBusyId(reqId);
+    setError('');
+    try {
+      const res = await apiFetch(`/api/superadmin/pro-upgrades/${encodeURIComponent(reqId)}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, reviewNote }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(payload.error || 'Could not process upgrade review.');
+      setRejectTarget(null);
+      setRejectNote('');
+      setNotice(
+        action === 'approve'
+          ? 'Payment verified & Zahya Pro unlocked for 30 days!'
+          : 'Upgrade receipt rejected.',
+      );
+      await loadOverview({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Review failed.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function toggleStoreProTier(store: SuperadminStoreSummary) {
+    setBusyId(store.id);
+    setError('');
+    try {
+      const nextTier = store.planTier === 'pro' ? 'free' : 'pro';
+      const res = await apiFetch(`/api/superadmin/stores/${encodeURIComponent(store.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ planTier: nextTier }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(payload.error || 'Could not update store plan tier.');
+      setNotice(nextTier === 'pro' ? `${store.name} upgraded to Zahya Pro.` : `${store.name} moved to Free plan.`);
+      await loadOverview({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Plan update failed.');
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   async function toggleStoreLive(store: SuperadminStoreSummary) {
     setBusyId(store.id);
@@ -222,6 +320,12 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
       );
     });
   }, [data?.stores, storeFilter, storeQuery]);
+
+  const filteredUpgrades = useMemo(() => {
+    const all = data?.proUpgradeRequests ?? [];
+    if (upgradeFilter === 'all') return all;
+    return all.filter((r) => r.status === upgradeFilter);
+  }, [data?.proUpgradeRequests, upgradeFilter]);
 
   if (!isLoaded || loading) {
     return (
@@ -443,8 +547,8 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
                 </p>
                 <p className="mt-1 text-[11px] text-stone-500">
                   {data.stats.proUpgradesWaiting > 0
-                    ? 'Tap to review store upgrade receipts →'
-                    : 'Zahya Pro tier not enabled yet'}
+                    ? 'Tap to review transfer screenshots →'
+                    : '0 pending · Configure InstaPay / Vodafone / Bankak'}
                 </p>
               </button>
 
@@ -476,10 +580,9 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
                   <Crown size={18} />
                 </span>
                 <div>
-                  <h2 className="font-display text-xl font-medium text-ink">Zahya Pro Plan &amp; Receipts</h2>
+                  <h2 className="font-display text-xl font-medium text-ink">Zahya Pro Plan (1,500 EGP/mo) &amp; Receipts</h2>
                   <p className="mt-1 text-xs leading-5 text-stone-600">
-                    When you launch the Zahya Pro subscription, store owners&apos; upgrade payment screenshots will appear in the{' '}
-                    <b>Pro Upgrades</b> tab for your approval. Individual customer booking deposits stay with each store owner.
+                    Set your InstaPay, Vodafone Cash, and Bankak accounts inside <b>Pro Upgrades</b>, and verify store owner transfer screenshots to unlock Instagram Connect. Customer booking deposits stay inside each store&apos;s own dashboard.
                   </p>
                 </div>
               </div>
@@ -671,19 +774,35 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={busyId === store.id}
-                      onClick={() => void toggleStoreLive(store)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                        store.isActive
-                          ? 'border border-stone-300 bg-stone-50 text-ink hover:bg-stone-100'
-                          : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                      }`}
-                    >
-                      {store.isActive ? <PauseCircle size={13} /> : <PlayCircle size={13} />}
-                      {store.isActive ? 'Pause Store' : 'Publish Store'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyId === store.id}
+                        onClick={() => void toggleStoreLive(store)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                          store.isActive
+                            ? 'border border-stone-300 bg-stone-50 text-ink hover:bg-stone-100'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        }`}
+                      >
+                        {store.isActive ? <PauseCircle size={13} /> : <PlayCircle size={13} />}
+                        {store.isActive ? 'Pause Store' : 'Publish Store'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busyId === store.id}
+                        onClick={() => void toggleStoreProTier(store)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                          store.planTier === 'pro'
+                            ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                            : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+                        }`}
+                      >
+                        <Crown size={13} />
+                        {store.planTier === 'pro' ? 'Pro Active (Set Free)' : 'Grant Pro (30d)'}
+                      </button>
+                    </div>
 
                     <button
                       type="button"
@@ -702,18 +821,238 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
 
         {/* PRO UPGRADES TAB */}
         {tab === 'upgrades' && (
-          <section className="rounded-2xl border border-stone-200 bg-white p-6 sm:p-10 text-center space-y-4">
-            <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-amber-50 text-amber-800">
-              <Crown size={26} />
-            </span>
-            <div className="mx-auto max-w-lg space-y-2">
-              <h2 className="font-display text-2xl font-medium text-ink">Zahya Pro Upgrade Receipts</h2>
-              <p className="text-sm leading-6 text-stone-600">
-                No upgrade requests right now — Zahya Pro hasn&apos;t launched yet.
-              </p>
-              <p className="text-xs leading-5 text-stone-500">
-                Once we turn on the Zahya Pro tier, store owners&apos; subscription transfer receipts will appear right here for you to approve in 1 click. Store customer booking receipts always stay inside each owner&apos;s own dashboard.
-              </p>
+          <section className="space-y-6">
+            {/* Founder Payout Details Form */}
+            <form
+              onSubmit={saveBillingSettings}
+              className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5 sm:p-6"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-2xl font-medium text-ink">
+                    Pro Plan Payout Details
+                  </h2>
+                  <p className="mt-0.5 text-xs text-stone-600">
+                    Store owners see these transfer accounts on the Upgrade / Payment page when paying {billingDraft.priceEgp.toLocaleString('en-US')} EGP/month to unlock Zahya Pro features (such as Instagram Connect).
+                  </p>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingBilling}
+                  className="primary-button bg-ink text-xs"
+                >
+                  <Save size={14} /> {savingBilling ? 'Saving…' : 'Save Payment Details'}
+                </button>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label className="field-label">Monthly Pro Price (EGP)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    max={100000}
+                    value={billingDraft.priceEgp}
+                    onChange={(e) => {
+                      billingDirtyRef.current = true;
+                      setBillingDraft((c) => ({ ...c, priceEgp: Number(e.target.value) || 1500 }));
+                    }}
+                    className="field-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">InstaPay Handle / Address</label>
+                  <input
+                    value={billingDraft.instapayHandle}
+                    onChange={(e) => {
+                      billingDirtyRef.current = true;
+                      setBillingDraft((c) => ({ ...c, instapayHandle: e.target.value }));
+                    }}
+                    placeholder="e.g. almotaman@instapay or 012..."
+                    className="field-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Vodafone Cash Number</label>
+                  <input
+                    value={billingDraft.vodafoneCashNumber}
+                    onChange={(e) => {
+                      billingDirtyRef.current = true;
+                      setBillingDraft((c) => ({ ...c, vodafoneCashNumber: e.target.value }));
+                    }}
+                    placeholder="e.g. 010..."
+                    className="field-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Bankak Account Number</label>
+                  <input
+                    value={billingDraft.bankakAccount}
+                    onChange={(e) => {
+                      billingDirtyRef.current = true;
+                      setBillingDraft((c) => ({ ...c, bankakAccount: e.target.value }));
+                    }}
+                    placeholder="e.g. 4122522"
+                    className="field-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Bankak Account Holder Name</label>
+                  <input
+                    value={billingDraft.bankakAccountName}
+                    onChange={(e) => {
+                      billingDirtyRef.current = true;
+                      setBillingDraft((c) => ({ ...c, bankakAccountName: e.target.value }));
+                    }}
+                    placeholder="e.g. Almotaman Abdalbagy"
+                    className="field-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Instructions for Store Owners</label>
+                  <input
+                    value={billingDraft.paymentNotes}
+                    onChange={(e) => {
+                      billingDirtyRef.current = true;
+                      setBillingDraft((c) => ({ ...c, paymentNotes: e.target.value }));
+                    }}
+                    placeholder="Include store name in transfer note"
+                    className="field-input text-xs"
+                  />
+                </div>
+              </div>
+            </form>
+
+            {/* Upgrade Receipts Queue */}
+            <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-2xl font-medium text-ink">
+                    Pro Upgrade Receipts ({data.stats.proUpgradesWaiting} pending)
+                  </h2>
+                  <p className="text-xs text-stone-500">
+                    Inspect transfer screenshots and approve to immediately unlock Pro on that store for 30 days.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['pending', `Pending (${data.stats.proUpgradesWaiting})`],
+                      ['approved', 'Approved'],
+                      ['rejected', 'Rejected'],
+                      ['all', 'All'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setUpgradeFilter(id)}
+                      className={`rounded-full border px-3.5 py-1 text-xs font-semibold ${
+                        upgradeFilter === id
+                          ? 'border-ink bg-ink text-white'
+                          : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredUpgrades.length === 0 ? (
+                <div className="rounded-xl border border-stone-200 bg-stone-50 p-8 text-center text-xs text-stone-500">
+                  No {upgradeFilter === 'all' ? '' : `${upgradeFilter} `}Pro upgrade receipts yet.
+                </div>
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2">
+                  {filteredUpgrades.map((req) => (
+                    <article
+                      key={req.id}
+                      className="flex flex-col justify-between gap-3 rounded-2xl border border-stone-200 bg-stone-50/50 p-4 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="font-display text-lg font-medium text-ink">
+                              {req.storeName}
+                            </h3>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                req.status === 'approved'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : req.status === 'rejected'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {req.status}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-stone-500">
+                            /{req.storeSlug} · {req.submittedByEmail || req.ownerEmail}
+                          </p>
+                          <p className="font-semibold text-ink">
+                            {req.amountEgp.toLocaleString('en-US')} EGP ·{' '}
+                            {proPaymentMethodLabel(req.paymentMethod)}
+                          </p>
+                          {req.senderReference && (
+                            <p className="text-stone-600">Sender ref: {req.senderReference}</p>
+                          )}
+                          {req.notes && (
+                            <p className="text-stone-600">Note: &ldquo;{req.notes}&rdquo;</p>
+                          )}
+                          {req.reviewNote && (
+                            <p className="text-stone-500">Review note: &ldquo;{req.reviewNote}&rdquo;</p>
+                          )}
+                          <p className="text-[10px] text-stone-400">
+                            Submitted {req.createdAt.slice(0, 16).replace('T', ' ')}
+                          </p>
+                        </div>
+
+                        {req.receiptUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewReceiptUrl(req.receiptUrl)}
+                            className="shrink-0 overflow-hidden rounded-xl border border-stone-200 bg-white hover:opacity-90"
+                            title="Zoom receipt screenshot"
+                          >
+                            <img
+                              src={req.receiptUrl}
+                              alt={`Receipt from ${req.storeName}`}
+                              className="h-24 w-20 object-cover"
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      {req.status === 'pending' && (
+                        <div className="flex flex-wrap gap-2 border-t border-stone-200 pt-3">
+                          <button
+                            type="button"
+                            disabled={busyId === req.id}
+                            onClick={() => void reviewUpgradeRequest(req.id, 'approve')}
+                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            <CheckCircle2 size={14} /> Approve &amp; Unlock Pro
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === req.id}
+                            onClick={() => {
+                              setRejectTarget(req);
+                              setRejectNote('');
+                            }}
+                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            <XCircle size={14} /> Reject
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -811,6 +1150,70 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
           </section>
         )}
       </div>
+
+      {/* Receipt Lightbox Modal */}
+      {previewReceiptUrl && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewReceiptUrl(null)}
+        >
+          <div className="relative max-h-[90vh] max-w-xl" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setPreviewReceiptUrl(null)}
+              className="absolute -top-3 -end-3 grid h-8 w-8 place-items-center rounded-full bg-white text-ink shadow"
+              aria-label="Close receipt preview"
+            >
+              <X size={16} />
+            </button>
+            <img
+              src={previewReceiptUrl}
+              alt="Full receipt preview"
+              className="max-h-[85vh] w-auto rounded-2xl border border-stone-200 bg-white object-contain"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Reject Receipt Note Modal */}
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="font-display text-xl font-medium text-ink">
+              Reject receipt from {rejectTarget.storeName}?
+            </h3>
+            <input
+              value={rejectNote}
+              onChange={(e) => setRejectNote(e.target.value)}
+              placeholder="Optional reason (e.g. screenshot cropped or wrong amount)"
+              className="field-input text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="rounded-xl border border-stone-200 px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyId === rejectTarget.id}
+                onClick={() => void reviewUpgradeRequest(rejectTarget.id, 'reject', rejectNote)}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                Reject Receipt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Delete Confirmation Modal */}
       {confirmDeleteStore && (

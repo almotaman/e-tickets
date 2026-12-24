@@ -10,6 +10,7 @@ import {
 } from './clerkAuth.ts';
 import { handleMcpRequest, handleProtectedResourceMetadata } from './mcp.ts';
 import { handleSuperadminRequest, loadSiteConfig, resolveSuperadmin } from './superadmin.ts';
+import { handleAdminProUpgradeRoutes } from './proPlanWorker.ts';
 import {
   addDaysYmd,
   computeStaffWorkloads,
@@ -912,6 +913,19 @@ export default {
 
         if (path.startsWith('/api/admin/dm-handoffs')) {
           const handled = await handleAdminDmHandoffRoutes(request, env, auth, path, method, bumpSyncVersion);
+          if (handled) return handled;
+        }
+
+        if (path.startsWith('/api/admin/pro-upgrade')) {
+          const handled = await handleAdminProUpgradeRoutes(
+            request,
+            env.DB,
+            auth,
+            authedProvider,
+            path,
+            method,
+            bumpSyncVersion,
+          );
           if (handled) return handled;
         }
 

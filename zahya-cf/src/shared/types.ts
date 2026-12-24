@@ -1,6 +1,9 @@
 export type CurrencyCode = 'EGP' | 'SDG';
 export type CurrencyMode = 'EGP' | 'SDG' | 'BOTH';
 export type DmMenuMode = 'chunked' | 'paged';
+export type PlanTier = 'free' | 'pro';
+export type ProPaymentMethod = 'instapay' | 'vodafone_cash' | 'bankak';
+export type ProUpgradeStatus = 'pending' | 'approved' | 'rejected';
 export type LocationMode = 'studio' | 'home';
 export type DepositStatus = 'unpaid' | 'pending_review' | 'verified' | 'rejected';
 export type BookingStatus = 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled';
@@ -100,6 +103,8 @@ export interface Provider {
   depositPercent: number;
   requireDepositReceipt?: boolean;
   dmMenuMode?: DmMenuMode;
+  planTier?: PlanTier;
+  proExpiresAt?: string;
   offersHomeService: boolean;
   openHour: number;
   closeHour: number;
@@ -194,13 +199,45 @@ export interface SuperadminStats {
 
 export interface SuperadminStoreSummary extends Provider {
   ownerEmail: string;
-  planTier: 'free' | 'pro';
+  planTier: PlanTier;
+  proExpiresAt?: string;
   servicesCount: number;
   photosCount: number;
   bookingsCount: number;
   revenueEgp: number;
   revenueSdg: number;
   clerkLinked: boolean;
+}
+
+export interface ProBillingSettings {
+  priceEgp: number;
+  instapayHandle: string;
+  vodafoneCashNumber: string;
+  bankakAccount: string;
+  bankakAccountName: string;
+  paymentNotes: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface ProUpgradeRequest {
+  id: string;
+  providerId: string;
+  storeSlug: string;
+  storeName: string;
+  ownerEmail: string;
+  submittedByEmail: string;
+  planTier: 'pro';
+  amountEgp: number;
+  paymentMethod: ProPaymentMethod;
+  senderReference: string;
+  receiptUrl: string;
+  notes: string;
+  status: ProUpgradeStatus;
+  reviewNote: string;
+  reviewedBy: string;
+  reviewedAt: string;
+  createdAt: string;
 }
 
 export interface SuperadminTeamMember {
@@ -246,6 +283,8 @@ export interface SuperadminOverviewResponse {
   stores: SuperadminStoreSummary[];
   team: SuperadminTeamMember[];
   siteConfig?: SiteConfig;
+  billingSettings?: ProBillingSettings;
+  proUpgradeRequests?: ProUpgradeRequest[];
 }
 
 export interface InstagramConnectionStatus {

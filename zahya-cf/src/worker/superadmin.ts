@@ -2,6 +2,12 @@ import { auditZernioLiveState, disconnectZernioAccountByAdmin, type ZernioEnv } 
 import { mapProviderRow, type ProviderRow } from './db.ts';
 import { verifyClerkRequest } from './clerkAuth.ts';
 import { storeUploadedImageInD1 } from './media.ts';
+import {
+  handleSuperadminProRoutes,
+  loadAllProUpgradeRequests,
+  loadProBillingSettings,
+} from './proPlanWorker.ts';
+import { computeNextProExpiryIso, isProviderProActive } from '../shared/proPlan.ts';
 import { DEFAULT_SITE_CONFIG, normalizeSiteConfig } from '../shared/siteConfig.ts';
 import type { SiteConfig } from '../shared/types.ts';
 
@@ -142,7 +148,7 @@ export async function handleSuperadminRequest(
   }
 
   if (path === '/api/superadmin/overview' && method === 'GET') {
-    const [storesRes, teamRes, siteConfig] = await Promise.all([
+    const [storesRes, teamRes, siteConfig, billingSettings, proUpgradeRequests] = await Promise.all([
       env.DB.prepare(
         `SELECT
           p.*,
@@ -157,21 +163,30 @@ export async function handleSuperadminRequest(
       ).all<ProviderAggRow>(),
       env.DB.prepare('SELECT * FROM superadmin_team ORDER BY created_at ASC').all<SuperadminTeamRow>(),
       loadSiteConfig(env.DB),
+      loadProBillingSettings(env.DB),
+      loadAllProUpgradeRequests(env.DB),
     ]);
 
+    const nowIso = new Date().toISOString();
     const storeRows = storesRes.results ?? [];
-    const stores = storeRows.map((row) => ({
-      ...mapProviderRow(row),
-      ownerEmail: row.email,
-      planTier: 'free' as const,
-      servicesCount: Number(row.services_count ?? 0),
-      photosCount: Number(row.photos_count ?? 0),
-      bookingsCount: Number(row.bookings_count ?? 0),
-      revenueEgp: Number(row.revenue_egp ?? 0),
-      revenueSdg: Number(row.revenue_sdg ?? 0),
-      clerkLinked: Boolean(row.clerk_user_id),
-    }));
+    const stores = storeRows.map((row) => {
+      const mapped = mapProviderRow(row);
+      const activePro = isProviderProActive(mapped, nowIso);
+      return {
+        ...mapped,
+        ownerEmail: row.email,
+        planTier: activePro ? ('pro' as const) : ('free' as const),
+        proExpiresAt: mapped.proExpiresAt || '',
+        servicesCount: Number(row.services_count ?? 0),
+        photosCount: Number(row.photos_count ?? 0),
+        bookingsCount: Number(row.bookings_count ?? 0),
+        revenueEgp: Number(row.revenue_egp ?? 0),
+        revenueSdg: Number(row.revenue_sdg ?? 0),
+        clerkLinked: Boolean(row.clerk_user_id),
+      };
+    });
 
+    const proUpgradesWaiting = proUpgradeRequests.filter((r) => r.status === 'pending').length;
     const liveStores = stores.filter((s) => s.isActive).length;
     const stats = {
       totalStores: stores.length,
@@ -181,7 +196,7 @@ export async function handleSuperadminRequest(
       totalPhotos: stores.reduce((sum, s) => sum + s.photosCount, 0),
       totalBookings: stores.reduce((sum, s) => sum + s.bookingsCount, 0),
       activeBookings: storeRows.reduce((sum, row) => sum + Number(row.active_bookings_count ?? 0), 0),
-      proUpgradesWaiting: 0,
+      proUpgradesWaiting,
       revenueEgp: stores.reduce((sum, s) => sum + s.revenueEgp, 0),
       revenueSdg: stores.reduce((sum, s) => sum + s.revenueSdg, 0),
     };
@@ -212,7 +227,19 @@ export async function handleSuperadminRequest(
           ...teamRows,
         ];
 
-    return json({ viewer, stats, stores, team, siteConfig });
+    return json({ viewer, stats, stores, team, siteConfig, billingSettings, proUpgradeRequests });
+  }
+
+  if (path === '/api/superadmin/billing-settings' || path.startsWith('/api/superadmin/pro-upgrades/')) {
+    const proHandled = await handleSuperadminProRoutes(
+      request,
+      env.DB,
+      viewer.email,
+      path,
+      method,
+      bumpSyncVersion,
+    );
+    if (proHandled) return proHandled;
   }
 
   if (path === '/api/superadmin/site-config' && (method === 'PUT' || method === 'PATCH')) {
@@ -255,14 +282,30 @@ export async function handleSuperadminRequest(
       const body = await readBody(request);
       const isActive =
         body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+      const nextPlanTier =
+        body.planTier === 'pro'
+          ? 'pro'
+          : body.planTier === 'free'
+            ? 'free'
+            : existing.plan_tier === 'pro'
+              ? 'pro'
+              : 'free';
+      const nextExpiry =
+        body.planTier === 'pro'
+          ? computeNextProExpiryIso(existing.pro_expires_at)
+          : body.planTier === 'free'
+            ? ''
+            : existing.pro_expires_at || '';
 
       await env.DB.prepare(
         `UPDATE providers SET
           is_active = ?,
+          plan_tier = ?,
+          pro_expires_at = ?,
           sync_version = COALESCE(sync_version, 1) + 1
          WHERE id = ?`,
       )
-        .bind(isActive, existing.id)
+        .bind(isActive, nextPlanTier, nextExpiry, existing.id)
         .run();
 
       await bumpSyncVersion(env.DB, existing.id);
@@ -273,6 +316,7 @@ export async function handleSuperadminRequest(
     }
 
     if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM pro_upgrade_requests WHERE provider_id = ?').bind(existing.id).run().catch(() => {});
       await env.DB.prepare('DELETE FROM media WHERE provider_id = ?').bind(existing.id).run();
       await env.DB.prepare('DELETE FROM bookings WHERE provider_id = ?').bind(existing.id).run();
       await env.DB.prepare('DELETE FROM portfolio_items WHERE provider_id = ?').bind(existing.id).run();
