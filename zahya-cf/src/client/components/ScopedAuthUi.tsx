@@ -223,7 +223,7 @@ export function ScopedSignInCard({
 
   useEffect(() => {
     if (isLoaded && !isSignedIn && typeof document !== 'undefined' && !document.hidden) {
-      armAuthAttempt();
+      armAuthAttempt(false);
     }
   }, [armAuthAttempt, isLoaded, isSignedIn]);
 
@@ -232,9 +232,9 @@ export function ScopedSignInCard({
       {showExistingAccounts && <OtherBrowserSessionsPicker lang={lang} />}
       <div
         className="flex w-full min-w-0 justify-center"
-        onPointerDownCapture={armAuthAttempt}
-        onFocusCapture={armAuthAttempt}
-        onKeyDownCapture={armAuthAttempt}
+        onPointerDownCapture={() => armAuthAttempt(true)}
+        onFocusCapture={() => armAuthAttempt(true)}
+        onKeyDownCapture={() => armAuthAttempt(true)}
       >
         <SignIn
           routing="hash"
@@ -261,7 +261,7 @@ export function ScopedSignUpCard({
 
   useEffect(() => {
     if (isLoaded && !isSignedIn && typeof document !== 'undefined' && !document.hidden) {
-      armAuthAttempt();
+      armAuthAttempt(false);
     }
   }, [armAuthAttempt, isLoaded, isSignedIn]);
 
@@ -270,9 +270,9 @@ export function ScopedSignUpCard({
       {showExistingAccounts && <OtherBrowserSessionsPicker lang={lang} />}
       <div
         className="flex w-full min-w-0 justify-center"
-        onPointerDownCapture={armAuthAttempt}
-        onFocusCapture={armAuthAttempt}
-        onKeyDownCapture={armAuthAttempt}
+        onPointerDownCapture={() => armAuthAttempt(true)}
+        onFocusCapture={() => armAuthAttempt(true)}
+        onKeyDownCapture={() => armAuthAttempt(true)}
       >
         <SignUp
           routing="hash"

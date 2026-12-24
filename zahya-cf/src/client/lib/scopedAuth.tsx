@@ -14,6 +14,7 @@ import {
   ACTIVE_ATTEMPT_KEY,
   TAB_ATTEMPT_KEY,
   findClaimableSessionFromAuthAttempt,
+  isClerkOAuthCallbackLocation,
   listPinnedSessionIdsByOtherScopes,
   readJwtSubject,
   readPendingAuthAttempt,
@@ -77,6 +78,9 @@ function buildPendingAttempt(
   tabId: string,
   scope: AuthScope,
   sessions: readonly SessionResource[],
+  preClerkSessionId: string | null,
+  interacted: boolean,
+  sawSsoCallback: boolean,
 ): PendingAuthAttempt {
   const active = sessions.filter(isSessionActive);
   const preActiveAtById: Record<string, number> = {};
@@ -91,6 +95,9 @@ function buildPendingAttempt(
     scope,
     knownSessionIds: active.map((s) => s.id),
     preActiveAtById,
+    preClerkSessionId,
+    interacted,
+    sawSsoCallback,
     startedAt: Date.now(),
   };
 }
@@ -107,7 +114,7 @@ export interface ScopedAuthContextValue {
   getToken: (options?: GetTokenOptions) => Promise<string | null>;
   signOutScope: () => Promise<void>;
   selectSessionForScope: (sessionId: string) => void;
-  armAuthAttempt: () => void;
+  armAuthAttempt: (interactive?: boolean) => void;
   openScopedSignIn: (opts?: { fallbackRedirectUrl?: string }) => void;
   openScopedSignUp: (opts?: { fallbackRedirectUrl?: string }) => void;
 }
@@ -132,19 +139,22 @@ export function ScopedAuthProvider({
   const sessionsRef = useRef<SessionResource[]>(sessions ?? []);
   sessionsRef.current = sessions ?? [];
 
-  // Re-evaluate whenever Clerk emits client/session events or another tab updates scope storage.
+  // Re-evaluate whenever Clerk emits client/session events, hash changes, or another tab updates scope storage.
   useEffect(() => {
     const unsub = clerk.addListener(() => {
       setRevision((r) => r + 1);
     });
+    const onHash = () => setRevision((r) => r + 1);
     const onStorage = (e: StorageEvent) => {
       if (!e.key || e.key === scopeStorageKey(scope)) {
         setRevision((r) => r + 1);
       }
     };
+    window.addEventListener('hashchange', onHash);
     window.addEventListener('storage', onStorage);
     return () => {
       if (typeof unsub === 'function') unsub();
+      window.removeEventListener('hashchange', onHash);
       window.removeEventListener('storage', onStorage);
     };
   }, [clerk, scope]);
@@ -178,20 +188,73 @@ export function ScopedAuthProvider({
     }
   }, [isLoaded, pinnedSession, scope, storedRecord]);
 
-  const armAuthAttempt = useCallback(() => {
-    const attempt = buildPendingAttempt(tabIdRef.current, scope, sessionsRef.current);
-    writePendingAuthAttempt(getBrowserSessionStorage(), TAB_ATTEMPT_KEY, attempt);
-    writePendingAuthAttempt(getBrowserLocalStorage(), ACTIVE_ATTEMPT_KEY, attempt);
-  }, [scope]);
+  const armAuthAttempt = useCallback((interactive = true) => {
+    const ss = getBrowserSessionStorage();
+    const ls = getBrowserLocalStorage();
+    const existing = readPendingAuthAttempt(ss, TAB_ATTEMPT_KEY);
+    const hasCallback =
+      typeof window !== 'undefined' &&
+      isClerkOAuthCallbackLocation(
+        window.location.search,
+        window.location.hash,
+        typeof document !== 'undefined' ? document.referrer : '',
+      );
+
+    // On passive mount after returning from Google/Apple OAuth redirect, NEVER overwrite an
+    // existing interactive attempt from before the redirect!
+    if (!interactive && existing && existing.scope === scope && existing.tabId === tabIdRef.current) {
+      if (hasCallback && !existing.sawSsoCallback) {
+        const updated = { ...existing, sawSsoCallback: true };
+        writePendingAuthAttempt(ss, TAB_ATTEMPT_KEY, updated);
+        if (readPendingAuthAttempt(ls, ACTIVE_ATTEMPT_KEY)?.tabId === tabIdRef.current) {
+          writePendingAuthAttempt(ls, ACTIVE_ATTEMPT_KEY, updated);
+        }
+      }
+      return;
+    }
+
+    // Also preserve preClerkSessionId & startedAt if the user already started interacting in this tab/scope
+    // and is now navigating cleanly (or returned to SSO callback hash).
+    const attempt = buildPendingAttempt(
+      tabIdRef.current,
+      scope,
+      sessionsRef.current,
+      clerk.session?.id ?? null,
+      interactive,
+      hasCallback || Boolean(existing?.scope === scope && existing.sawSsoCallback),
+    );
+    writePendingAuthAttempt(ss, TAB_ATTEMPT_KEY, attempt);
+    if (interactive) {
+      writePendingAuthAttempt(ls, ACTIVE_ATTEMPT_KEY, attempt);
+    }
+  }, [clerk.session?.id, scope]);
 
   // Claim a newly completed SignIn / SignUp / OAuth return strictly for the tab & scope that started it.
   useEffect(() => {
     if (!isLoaded) return;
     const ss = getBrowserSessionStorage();
     const ls = getBrowserLocalStorage();
-    const tabAttempt = readPendingAuthAttempt(ss, TAB_ATTEMPT_KEY);
-    const deviceAttempt = readPendingAuthAttempt(ls, ACTIVE_ATTEMPT_KEY);
+    let tabAttempt = readPendingAuthAttempt(ss, TAB_ATTEMPT_KEY);
+    let deviceAttempt = readPendingAuthAttempt(ls, ACTIVE_ATTEMPT_KEY);
     if (!tabAttempt && !deviceAttempt) return;
+
+    const hasCallback =
+      typeof window !== 'undefined' &&
+      (hasClerkAuthCallbackInUrl(window.location.search, window.location.hash) ||
+        isClerkOAuthCallbackLocation(
+          window.location.search,
+          window.location.hash,
+          typeof document !== 'undefined' ? document.referrer : '',
+        ));
+
+    if (hasCallback && tabAttempt && tabAttempt.scope === scope && !tabAttempt.sawSsoCallback) {
+      tabAttempt = { ...tabAttempt, sawSsoCallback: true };
+      writePendingAuthAttempt(ss, TAB_ATTEMPT_KEY, tabAttempt);
+      if (deviceAttempt?.tabId === tabIdRef.current) {
+        deviceAttempt = { ...deviceAttempt, sawSsoCallback: true };
+        writePendingAuthAttempt(ls, ACTIVE_ATTEMPT_KEY, deviceAttempt);
+      }
+    }
 
     const minimalSessions: MinimalSessionInfo[] = activeSessions.map((s) => ({
       id: s.id,
@@ -199,10 +262,6 @@ export function ScopedAuthProvider({
       userId: s.user?.id,
       lastActiveAtMs: s.lastActiveAt ? new Date(s.lastActiveAt).getTime() : 0,
     }));
-
-    const hasCallback =
-      typeof window !== 'undefined' &&
-      hasClerkAuthCallbackInUrl(window.location.search, window.location.hash);
 
     const claimed = findClaimableSessionFromAuthAttempt({
       attempt: tabAttempt,

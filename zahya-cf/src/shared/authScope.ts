@@ -21,6 +21,9 @@ export interface PendingAuthAttempt {
   scope: AuthScope;
   knownSessionIds: string[];
   preActiveAtById: Record<string, number>;
+  preClerkSessionId: string | null;
+  interacted: boolean;
+  sawSsoCallback: boolean;
   startedAt: number;
 }
 
@@ -142,12 +145,51 @@ export function selectInitialSessionForScope<T extends { id: string }>(
   scope: AuthScope,
   signedInSessions: readonly T[],
   storage: Pick<MinimalStorage, 'getItem'> | null | undefined,
+  options?: {
+    tabAttempt?: PendingAuthAttempt | null;
+    lastActiveSessionId?: string | null;
+    hasAuthCallbackInUrl?: boolean;
+  },
 ): T | null {
   const rec = readScopeSession(storage, scope);
-  if (!rec || rec.status !== 'signed_in' || !rec.sessionId) {
-    return null;
+  if (rec?.status === 'signed_in' && rec.sessionId) {
+    return signedInSessions.find((s) => s.id === rec.sessionId) ?? null;
   }
-  return signedInSessions.find((s) => s.id === rec.sessionId) ?? null;
+  // If this tab is actively returning from a Clerk/OAuth flow initiated on this scope,
+  // allow ClerkJS to keep its just-authenticated session active so ScopedAuthProvider can bind it.
+  if (
+    options?.tabAttempt &&
+    options.tabAttempt.scope === scope &&
+    options.tabAttempt.interacted &&
+    (options.lastActiveSessionId || options.hasAuthCallbackInUrl)
+  ) {
+    if (options.lastActiveSessionId) {
+      const matched = signedInSessions.find((s) => s.id === options.lastActiveSessionId);
+      if (matched) return matched;
+    }
+    if (options.hasAuthCallbackInUrl && signedInSessions.length > 0) {
+      return signedInSessions[signedInSessions.length - 1];
+    }
+  }
+  return null;
+}
+
+export function isClerkOAuthCallbackLocation(search: string, hash: string, referrer = ''): boolean {
+  const combined = `${search || ''} ${hash || ''}`.toLowerCase();
+  if (
+    combined.includes('__clerk') ||
+    combined.includes('sso-callback') ||
+    combined.includes('oauth_callback') ||
+    combined.includes('/factor-')
+  ) {
+    return true;
+  }
+  const ref = (referrer || '').toLowerCase();
+  return (
+    ref.includes('.clerk.accounts.') ||
+    ref.includes('accounts.google.') ||
+    ref.includes('appleid.apple.')
+  );
 }
 
 export function readPendingAuthAttempt(
@@ -181,6 +223,9 @@ export function readPendingAuthAttempt(
         parsed.preActiveAtById && typeof parsed.preActiveAtById === 'object'
           ? (parsed.preActiveAtById as Record<string, number>)
           : {},
+      preClerkSessionId: typeof parsed.preClerkSessionId === 'string' ? parsed.preClerkSessionId : null,
+      interacted: Boolean(parsed.interacted),
+      sawSsoCallback: Boolean(parsed.sawSsoCallback),
       startedAt: parsed.startedAt,
     };
   } catch {
@@ -207,7 +252,8 @@ export function writePendingAuthAttempt(
 
 /**
  * Resolves whether a newly updated Clerk session belongs to this tab's pending sign-in/sign-up attempt.
- * Strictly ignores sessions created by another tab or idle Clerk polling.
+ * Strictly ignores passive mounts or sessions created by another tab, while supporting both brand-new
+ * sessions and reusing an existing Google/email account on a new Zahya section via OAuth or inline sign-in.
  */
 export function findClaimableSessionFromAuthAttempt(params: {
   attempt: PendingAuthAttempt | null;
@@ -237,7 +283,7 @@ export function findClaimableSessionFromAuthAttempt(params: {
         ? activeAttemptOnDevice
         : null;
 
-  if (!candidate) return null;
+  if (!candidate || !candidate.interacted) return null;
 
   // Guard against another tab initiating a newer auth flow in the same browser.
   if (
@@ -251,21 +297,22 @@ export function findClaimableSessionFromAuthAttempt(params: {
   const activeSessions = sessions.filter((s) => !s.status || s.status === 'active');
   const knownSet = new Set(candidate.knownSessionIds);
 
-  // Priority 1: brand-new session created while this tab's attempt was armed.
+  // Rule 1: brand-new session created while this tab's attempt was armed.
   const brandNew = activeSessions.filter((s) => !knownSet.has(s.id));
   if (brandNew.length > 0) {
     const activeNew = clerkActiveSessionId ? brandNew.find((s) => s.id === clerkActiveSessionId) : undefined;
     return activeNew ?? brandNew[brandNew.length - 1];
   }
 
-  // Priority 2: re-authenticating into an existing browser account during an active attempt
-  // (e.g. signing in with an email already signed into another Zahya tab).
+  // Rule 2: user signed in (or returned from Google/Apple OAuth) using an account that already had
+  // a session in another Zahya section (so Clerk kept the same session ID).
   if (clerkActiveSessionId) {
     const activeSess = activeSessions.find((s) => s.id === clerkActiveSessionId);
     if (activeSess) {
+      const transitionedFromNull = candidate.preClerkSessionId === null;
       const prevAt = candidate.preActiveAtById[activeSess.id] ?? 0;
       const bumped = typeof activeSess.lastActiveAtMs === 'number' && activeSess.lastActiveAtMs > prevAt;
-      if (bumped || hasAuthCallbackInUrl) {
+      if (transitionedFromNull || bumped || hasAuthCallbackInUrl || candidate.sawSsoCallback) {
         return activeSess;
       }
     }

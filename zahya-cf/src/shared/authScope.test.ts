@@ -120,13 +120,16 @@ test('listPinnedSessionIdsByOtherScopes protects shared Clerk session if user in
   assert.equal(readScopeSession(storage, 'superadmin')?.sessionId, 'sess_shared');
 });
 
-test('findClaimableSessionFromAuthAttempt claims new sessions only for the tab/scope that initiated login', () => {
+test('findClaimableSessionFromAuthAttempt claims new sessions and reused OAuth accounts cleanly without stealing', () => {
   const now = 5000;
   const tab2Attempt = {
     tabId: 'tab_super',
     scope: 'superadmin' as const,
     knownSessionIds: ['sess_money'],
     preActiveAtById: { sess_money: 1000 },
+    preClerkSessionId: null,
+    interacted: true,
+    sawSsoCallback: false,
     startedAt: 4000,
   };
 
@@ -137,6 +140,9 @@ test('findClaimableSessionFromAuthAttempt claims new sessions only for the tab/s
       scope: 'admin',
       knownSessionIds: ['sess_money'],
       preActiveAtById: { sess_money: 1000 },
+      preClerkSessionId: null,
+      interacted: true,
+      sawSsoCallback: false,
       startedAt: 3000,
     },
     activeAttemptOnDevice: tab2Attempt,
@@ -166,23 +172,68 @@ test('findClaimableSessionFromAuthAttempt claims new sessions only for the tab/s
   });
   assert.equal(claimedByTab2?.id, 'sess_almotaman');
 
-  // Re-signing into an already-signed-in account on another scope works when lastActiveAt bumps or OAuth callback returns.
-  const reclaimedExisting = findClaimableSessionFromAuthAttempt({
+  // Re-signing in with the SAME Google account (e.g. moneywizemotaman on Customer after signing in on Admin):
+  // Clerk reuses sess_money, transitioning clerkActiveSessionId from null -> sess_money or via SSO callback.
+  const sameGoogleOnCustomer = findClaimableSessionFromAuthAttempt({
     attempt: {
       tabId: 'tab_cust',
       scope: 'customer',
       knownSessionIds: ['sess_money'],
       preActiveAtById: { sess_money: 1000 },
+      preClerkSessionId: null,
+      interacted: true,
+      sawSsoCallback: true,
       startedAt: now,
     },
     activeAttemptOnDevice: null,
     currentScope: 'customer',
     currentTabId: 'tab_cust',
-    sessions: [{ id: 'sess_money', status: 'active', lastActiveAtMs: now + 500 }],
+    sessions: [{ id: 'sess_money', status: 'active', lastActiveAtMs: 1000 }],
     clerkActiveSessionId: 'sess_money',
     hasAuthCallbackInUrl: false,
   });
-  assert.equal(reclaimedExisting?.id, 'sess_money');
+  assert.equal(sameGoogleOnCustomer?.id, 'sess_money');
+
+  // Idle mount (interacted: false) must NEVER auto-claim an existing session.
+  const idleNoSteal = findClaimableSessionFromAuthAttempt({
+    attempt: {
+      tabId: 'tab_cust',
+      scope: 'customer',
+      knownSessionIds: ['sess_money'],
+      preActiveAtById: { sess_money: 1000 },
+      preClerkSessionId: null,
+      interacted: false,
+      sawSsoCallback: false,
+      startedAt: now,
+    },
+    activeAttemptOnDevice: null,
+    currentScope: 'customer',
+    currentTabId: 'tab_cust',
+    sessions: [{ id: 'sess_money', status: 'active', lastActiveAtMs: 1000 }],
+    clerkActiveSessionId: 'sess_money',
+    hasAuthCallbackInUrl: false,
+  });
+  assert.equal(idleNoSteal, null);
+
+  // selectInitialSessionForScope preserves Clerk's lastActiveSessionId ONLY when returning from interacted attempt.
+  const bootSessions = [{ id: 'sess_money' }];
+  assert.equal(
+    selectInitialSessionForScope('customer', bootSessions, createMemoryStorage(), {
+      tabAttempt: {
+        tabId: 'tab_cust',
+        scope: 'customer',
+        knownSessionIds: ['sess_money'],
+        preActiveAtById: {},
+        preClerkSessionId: null,
+        interacted: true,
+        sawSsoCallback: true,
+        startedAt: now,
+      },
+      lastActiveSessionId: 'sess_money',
+      hasAuthCallbackInUrl: false,
+    })?.id,
+    'sess_money',
+  );
 
   // Expired pending attempts are evicted automatically.
   const deviceStorage = createMemoryStorage();
