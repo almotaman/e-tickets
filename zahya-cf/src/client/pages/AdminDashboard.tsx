@@ -1,4 +1,3 @@
-import { Show, UserButton, useAuth, useUser } from '@clerk/react';
 import {
   Bot,
   CalendarDays,
@@ -28,8 +27,10 @@ import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
 import { DmMessageEditorCard } from '../components/DmMessageEditorCard.tsx';
 import { InstagramConnectCard } from '../components/InstagramConnectCard.tsx';
+import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import { DAYS_OF_WEEK } from '../lib/i18n.ts';
 import { optimizeImageForUpload } from '../lib/optimizeImage.ts';
 import {
@@ -56,8 +57,7 @@ type Tab = 'bookings' | 'services' | 'portfolio' | 'team' | 'settings';
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export function AdminDashboard({ navigate }: { navigate: (to: string) => void }) {
-  const { isLoaded, isSignedIn, getToken, signOut } = useAuth();
-  const { user } = useUser();
+  const { isLoaded, isSignedIn, getToken, signOutScope, user } = useScopedAuth();
   const [provider, setProvider] = useState<Provider | null>(null);
   const [email, setEmail] = useState('');
   const [isSuperadmin, setIsSuperadmin] = useState(false);
@@ -307,7 +307,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
 
   async function logout() {
     if (isSignedIn) {
-      await signOut().catch(() => {});
+      await signOutScope().catch(() => {});
     }
     navigate('/admin/login');
   }
@@ -336,7 +336,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             >
               ← Back to Zahya
             </a>
-            <UserButton />
+            <ScopedUserMenu />
           </div>
           <div>
             <h1 className="font-display text-3xl font-medium">No studio linked yet</h1>
@@ -524,9 +524,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
 
           <div className="flex flex-wrap items-center gap-2">
             <ThemeButton />
-            <Show when="signed-in">
-              <UserButton />
-            </Show>
+            <ScopedUserMenu />
             {isSuperadmin && (
               <button
                 type="button"

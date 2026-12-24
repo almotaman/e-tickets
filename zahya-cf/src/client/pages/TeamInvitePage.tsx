@@ -1,13 +1,13 @@
-import { Show, SignIn, UserButton, useAuth, useUser } from '@clerk/react';
 import { ArrowRight, CheckCircle2, Shield, Sparkles, Users } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { ScopedSignInCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { STORE_PERMISSIONS } from '../../shared/staffAllocation.ts';
 import type { PublicTeamInvitePreview } from '../../shared/types.ts';
 import { fetchWithClerk } from '../lib/clerk.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 
 export function TeamInvitePage({ token, navigate }: { token: string; navigate: (to: string) => void }) {
-  const { isLoaded, isSignedIn, getToken } = useAuth();
-  const { user } = useUser();
+  const { isLoaded, isSignedIn, getToken, user } = useScopedAuth();
 
   const [invite, setInvite] = useState<PublicTeamInvitePreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -80,9 +80,7 @@ export function TeamInvitePage({ token, navigate }: { token: string; navigate: (
           >
             ← Back to Zahya
           </a>
-          <Show when="signed-in">
-            <UserButton />
-          </Show>
+          <ScopedUserMenu />
         </div>
 
         {loading ? (
@@ -191,8 +189,7 @@ export function TeamInvitePage({ token, navigate }: { token: string; navigate: (
                   <span>Sign in with Google or email below to activate your access</span>
                 </div>
                 <div className="flex w-full min-w-0 justify-center">
-                  <SignIn
-                    routing="hash"
+                  <ScopedSignInCard
                     fallbackRedirectUrl={window.location.pathname}
                     appearance={{
                       elements: {

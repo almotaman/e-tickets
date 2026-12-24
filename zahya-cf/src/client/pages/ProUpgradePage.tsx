@@ -1,4 +1,3 @@
-import { UserButton, useAuth } from '@clerk/react';
 import {
   ArrowLeft,
   Check,
@@ -12,9 +11,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { optimizeImageForUpload } from '../lib/optimizeImage.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import {
   DEFAULT_PRO_BILLING_SETTINGS,
   PRO_PAYMENT_METHODS,
@@ -38,7 +39,7 @@ interface ProUpgradeStatusPayload {
 }
 
 export function ProUpgradePage({ navigate }: { navigate: (to: string) => void }) {
-  const { isLoaded, isSignedIn, getToken } = useAuth();
+  const { isLoaded, isSignedIn, getToken } = useScopedAuth();
   const [data, setData] = useState<ProUpgradeStatusPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -203,7 +204,7 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
           </div>
           <div className="flex items-center gap-2">
             <ThemeButton />
-            <UserButton />
+            <ScopedUserMenu />
           </div>
         </div>
       </header>

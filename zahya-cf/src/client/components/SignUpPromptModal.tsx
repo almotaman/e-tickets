@@ -1,7 +1,7 @@
-import { useAuth, useClerk } from '@clerk/react';
 import { ShieldCheck, Sparkles, Ticket, UserPlus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { hasClerkAuthCallbackInUrl, shouldShowSignupPrompt } from '../../shared/passUi.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 
 export function SignUpPromptModal({
   providerName,
@@ -16,8 +16,7 @@ export function SignUpPromptModal({
   ready?: boolean;
   scopeKey: string;
 }) {
-  const { isLoaded, isSignedIn } = useAuth();
-  const clerk = useClerk();
+  const { isLoaded, isSignedIn, openScopedSignUp, openScopedSignIn } = useScopedAuth();
   const [dismissed, setDismissed] = useState(false);
 
   // Reset dismissal when navigating to another page / storefront so signed-out visitors
@@ -57,12 +56,12 @@ export function SignUpPromptModal({
 
   const handleOpenSignUp = () => {
     setDismissed(true);
-    clerk.openSignUp({ fallbackRedirectUrl: redirectUrl });
+    openScopedSignUp({ fallbackRedirectUrl: redirectUrl });
   };
 
   const handleOpenSignIn = () => {
     setDismissed(true);
-    clerk.openSignIn({ fallbackRedirectUrl: redirectUrl });
+    openScopedSignIn({ fallbackRedirectUrl: redirectUrl });
   };
 
   return (

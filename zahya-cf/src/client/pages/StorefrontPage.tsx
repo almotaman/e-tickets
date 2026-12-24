@@ -1,4 +1,3 @@
-import { Show, SignInButton, UserButton, useAuth, useUser } from '@clerk/react';
 import {
   Check,
   Clock3,
@@ -15,12 +14,14 @@ import {
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { MyBookingsPanel } from '../components/MyBookingsPanel.tsx';
 import { DownloadQrButton, GuestQrWarningFlag, QrCodeBox } from '../components/QrCodeBox.tsx';
+import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ServiceDetailView } from '../components/ServiceDetailView.tsx';
 import { SignUpPromptModal } from '../components/SignUpPromptModal.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { getCopy, readSavedLang, saveLang, type UiLang } from '../lib/i18n.ts';
 import { optimizeImageForUpload } from '../lib/optimizeImage.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import { shouldShowGuestQrWarning } from '../../shared/passUi.ts';
 import {
   computeMultiServiceQuote,
@@ -63,6 +64,7 @@ export function StorefrontPage({
   serviceId?: string;
   navigate: (to: string) => void;
 }) {
+  const { isLoaded: authLoaded, isSignedIn, openScopedSignIn } = useScopedAuth();
   const [activeTab, setActiveTab] = useState<'store' | 'bookings'>(() => readStorefrontTabFromUrl());
   const [lang, setLang] = useState<UiLang>(() => readSavedLang());
   const [provider, setProvider] = useState<Provider | null>(null);
@@ -260,19 +262,16 @@ export function StorefrontPage({
             >
               <Globe size={13} /> {t.langBtn}
             </button>
-            <Show when="signed-out">
-              <SignInButton mode="modal">
-                <button
-                  type="button"
-                  className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-stone-700 hover:bg-stone-50 sm:px-3"
-                >
-                  {lang === 'ar' ? 'دخول' : 'Sign in'}
-                </button>
-              </SignInButton>
-            </Show>
-            <Show when="signed-in">
-              <UserButton />
-            </Show>
+            {authLoaded && !isSignedIn && (
+              <button
+                type="button"
+                onClick={() => openScopedSignIn()}
+                className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-stone-700 hover:bg-stone-50 sm:px-3"
+              >
+                {lang === 'ar' ? 'دخول' : 'Sign in'}
+              </button>
+            )}
+            {isSignedIn && <ScopedUserMenu lang={lang} />}
           </div>
         </div>
 
@@ -655,8 +654,7 @@ function BookingModal({
   navigate: (to: string) => void;
 }) {
   const t = getCopy(lang);
-  const { isLoaded: authLoaded, isSignedIn, getToken } = useAuth();
-  const { user } = useUser();
+  const { isLoaded: authLoaded, isSignedIn, getToken, user, openScopedSignIn } = useScopedAuth();
   const isGuest = shouldShowGuestQrWarning({ isLoaded: authLoaded, isSignedIn });
   const currencyLines = useMemo(
     () => resolveAvailableCurrencyLines(provider, services),
@@ -1147,11 +1145,13 @@ function BookingModal({
                       ? 'الحجز كضيف متاح، أو سجل دخولك لحفظ سجل الحجوزات ورموز QR:'
                       : 'Guest booking works without an account, or sign in to save order history:'}
                   </span>
-                  <SignInButton mode="modal">
-                    <button type="button" className="font-semibold text-ink underline underline-offset-2">
-                      {lang === 'ar' ? 'تسجيل الدخول' : 'Sign in (optional)'}
-                    </button>
-                  </SignInButton>
+                  <button
+                    type="button"
+                    onClick={() => openScopedSignIn()}
+                    className="font-semibold text-ink underline underline-offset-2"
+                  >
+                    {lang === 'ar' ? 'تسجيل الدخول' : 'Sign in (optional)'}
+                  </button>
                 </div>
               )}
             </div>

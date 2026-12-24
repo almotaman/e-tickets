@@ -1,9 +1,10 @@
-import { Show, SignInButton, UserButton } from '@clerk/react';
 import { ArrowDown, ArrowRight, CalendarDays, Heart, MapPin, QrCode, Search, Store } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MyBookingsPanel } from '../components/MyBookingsPanel.tsx';
+import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { SignUpPromptModal } from '../components/SignUpPromptModal.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import { BUSINESS_VERTICALS, readSavedLang } from '../lib/i18n.ts';
 import {
   applySiteDocumentMeta,
@@ -18,6 +19,7 @@ function readDirectoryTabFromUrl(): 'explore' | 'bookings' {
 }
 
 export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) {
+  const { isLoaded: authLoaded, isSignedIn, openScopedSignIn } = useScopedAuth();
   const [activeTab, setActiveTab] = useState<'explore' | 'bookings'>(() => readDirectoryTabFromUrl());
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(() => readCachedSiteConfig());
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -113,19 +115,16 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
             </a>
             <nav className="flex items-center gap-1.5 sm:gap-2.5 md:hidden">
               <ThemeButton />
-              <Show when="signed-out">
-                <SignInButton mode="modal" fallbackRedirectUrl="/?tab=bookings">
-                  <button
-                    type="button"
-                    className="whitespace-nowrap rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700"
-                  >
-                    Sign in
-                  </button>
-                </SignInButton>
-              </Show>
-              <Show when="signed-in">
-                <UserButton />
-              </Show>
+              {authLoaded && !isSignedIn && (
+                <button
+                  type="button"
+                  onClick={() => openScopedSignIn({ fallbackRedirectUrl: '/?tab=bookings' })}
+                  className="whitespace-nowrap rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700"
+                >
+                  Sign in
+                </button>
+              )}
+              {isSignedIn && <ScopedUserMenu />}
               <a
                 href="/signup"
                 onClick={(e) => {
@@ -174,19 +173,16 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
 
           <nav className="hidden items-center gap-2.5 md:flex">
             <ThemeButton />
-            <Show when="signed-out">
-              <SignInButton mode="modal" fallbackRedirectUrl="/?tab=bookings">
-                <button
-                  type="button"
-                  className="whitespace-nowrap rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-700 transition-colors hover:border-stone-300 hover:text-ink"
-                >
-                  Sign in
-                </button>
-              </SignInButton>
-            </Show>
-            <Show when="signed-in">
-              <UserButton />
-            </Show>
+            {authLoaded && !isSignedIn && (
+              <button
+                type="button"
+                onClick={() => openScopedSignIn({ fallbackRedirectUrl: '/?tab=bookings' })}
+                className="whitespace-nowrap rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-700 transition-colors hover:border-stone-300 hover:text-ink"
+              >
+                Sign in
+              </button>
+            )}
+            {isSignedIn && <ScopedUserMenu />}
             <a
               href="/signup"
               onClick={(e) => {

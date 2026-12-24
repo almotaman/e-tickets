@@ -1,6 +1,6 @@
-import { Show, UserButton } from '@clerk/react';
 import { ArrowLeft } from 'lucide-react';
 import { MyBookingsPanel } from '../components/MyBookingsPanel.tsx';
+import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 
 export function MyBookingsPage({ navigate }: { navigate: (to: string) => void }) {
@@ -38,9 +38,7 @@ export function MyBookingsPage({ navigate }: { navigate: (to: string) => void })
             </div>
             <div className="flex items-center gap-2 md:hidden">
               <ThemeButton />
-              <Show when="signed-in">
-                <UserButton />
-              </Show>
+              <ScopedUserMenu />
             </div>
           </div>
 
@@ -70,9 +68,7 @@ export function MyBookingsPage({ navigate }: { navigate: (to: string) => void })
 
           <div className="hidden items-center gap-2 md:flex">
             <ThemeButton />
-            <Show when="signed-in">
-              <UserButton />
-            </Show>
+            <ScopedUserMenu />
           </div>
         </div>
       </header>

@@ -1,4 +1,3 @@
-import { SignIn, UserButton, useAuth, useUser } from '@clerk/react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,11 +21,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ScopedSignInCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { SuperadminSiteEditor } from '../components/SuperadminSiteEditor.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { DEFAULT_PRO_BILLING_SETTINGS, proPaymentMethodLabel } from '../../shared/proPlan.ts';
 import { DEFAULT_SITE_CONFIG } from '../../shared/siteConfig.ts';
 import { fetchWithClerk } from '../lib/clerk.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import { formatCurrency } from '../../shared/pricing.ts';
 import type {
   ProBillingSettings,
@@ -39,8 +40,7 @@ import type {
 type SuperTab = 'home' | 'stores' | 'site' | 'upgrades' | 'team';
 
 export function SuperadminDashboard({ navigate }: { navigate: (to: string) => void }) {
-  const { isLoaded, isSignedIn, getToken, signOut } = useAuth();
-  const { user } = useUser();
+  const { isLoaded, isSignedIn, getToken, signOutScope, user } = useScopedAuth();
 
   const [tab, setTab] = useState<SuperTab>('home');
   const [data, setData] = useState<SuperadminOverviewResponse | null>(null);
@@ -365,8 +365,7 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
             Sign in with your founder or invited team account to manage Zahya stores, Pro upgrades, and team access.
           </p>
           <div className="mt-6 flex w-full min-w-0 justify-center">
-            <SignIn
-              routing="hash"
+            <ScopedSignInCard
               fallbackRedirectUrl="/superadmin"
               appearance={{
                 elements: {
@@ -389,7 +388,7 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
             <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800">
               <AlertCircle size={14} /> Superadmin Access Required
             </span>
-            <UserButton />
+            <ScopedUserMenu />
           </div>
           <div>
             <h1 className="font-display text-2xl font-medium">You don&apos;t have team access yet</h1>
@@ -415,7 +414,7 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
             </button>
             <button
               type="button"
-              onClick={() => void signOut()}
+              onClick={() => void signOutScope()}
               className="rounded-xl border border-stone-200 px-4 py-2 text-xs font-medium text-stone-600 hover:bg-stone-50"
             >
               Switch Account
@@ -475,7 +474,7 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
             >
               Public Site <ExternalLink size={12} />
             </a>
-            <UserButton />
+            <ScopedUserMenu />
           </div>
         </div>
 

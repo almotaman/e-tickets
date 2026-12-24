@@ -1,8 +1,9 @@
-import { Show, SignIn, SignUp, UserButton, useAuth, useUser } from '@clerk/react';
 import { ArrowRight, CheckCircle2, Store, Ticket } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { ScopedSignInCard, ScopedSignUpCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { BUSINESS_VERTICALS } from '../lib/i18n.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import type { CurrencyMode, Provider } from '../../shared/types.ts';
 
 interface AuthMeResponse {
@@ -14,7 +15,7 @@ interface AuthMeResponse {
 }
 
 function useAuthMe() {
-  const { isLoaded, isSignedIn, getToken } = useAuth();
+  const { isLoaded, isSignedIn, getToken, sessionId, user } = useScopedAuth();
   const [me, setMe] = useState<AuthMeResponse | null>(null);
   const [checking, setChecking] = useState(true);
 
@@ -34,18 +35,17 @@ function useAuthMe() {
     } finally {
       setChecking(false);
     }
-  }, [getToken, isLoaded]);
+  }, [getToken, isLoaded, sessionId]);
 
   useEffect(() => {
     void refreshMe();
-  }, [refreshMe, isSignedIn]);
+  }, [refreshMe, isSignedIn, sessionId]);
 
-  return { isLoaded, isSignedIn, getToken, me, checking, refreshMe };
+  return { isLoaded, isSignedIn, getToken, user, me, checking, refreshMe };
 }
 
 export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
-  const { isLoaded, isSignedIn, getToken, me, checking } = useAuthMe();
-  const { user } = useUser();
+  const { isLoaded, isSignedIn, getToken, user, me, checking } = useAuthMe();
   const [name, setName] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [businessType, setBusinessType] = useState('salon');
@@ -87,9 +87,7 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
           >
             ← Back to Zahya
           </a>
-          <Show when="signed-in">
-            <UserButton />
-          </Show>
+          <ScopedUserMenu />
         </div>
 
         <h1 className="mt-3 font-display text-3xl font-medium">Create your free booking page</h1>
@@ -136,8 +134,7 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
               Step 1 of 2 · Create or sign in to your verified owner account
             </div>
             <div className="flex w-full min-w-0 justify-center">
-              <SignUp
-                routing="hash"
+              <ScopedSignUpCard
                 fallbackRedirectUrl="/signup"
                 appearance={{
                   elements: {
@@ -268,9 +265,7 @@ export function AdminLoginPage({ navigate }: { navigate: (to: string) => void })
           >
             ← Back to Zahya
           </a>
-          <Show when="signed-in">
-            <UserButton />
-          </Show>
+          <ScopedUserMenu />
         </div>
 
         <h1 className="mt-3 font-display text-3xl font-medium">Business Login</h1>
@@ -309,8 +304,7 @@ export function AdminLoginPage({ navigate }: { navigate: (to: string) => void })
           </div>
         ) : (
           <div className="mt-6 flex w-full min-w-0 justify-center">
-            <SignIn
-              routing="hash"
+            <ScopedSignInCard
               fallbackRedirectUrl="/admin"
               appearance={{
                 elements: {

@@ -1,8 +1,9 @@
-import { Show, SignIn, SignInButton, useAuth, useUser } from '@clerk/react';
 import { CalendarDays, Clock3, ExternalLink, MapPin, RefreshCw, Sparkles, Store, Ticket, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DownloadQrButton, QrCodeBox } from './QrCodeBox.tsx';
+import { ScopedSignInCard } from './ScopedAuthUi.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import {
   CANCELLATION_REASON_CHIPS,
   canClientCancelBookingStatus,
@@ -41,8 +42,7 @@ export function MyBookingsPanel({
   onBackToContext?: () => void;
   signInRedirectUrl?: string;
 }) {
-  const { isLoaded, isSignedIn, getToken } = useAuth();
-  const { user } = useUser();
+  const { isLoaded, isSignedIn, getToken, user, sessionId, openScopedSignIn } = useScopedAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -71,7 +71,7 @@ export function MyBookingsPanel({
     } finally {
       setLoading(false);
     }
-  }, [getToken, isLoaded, isSignedIn]);
+  }, [getToken, isLoaded, isSignedIn, sessionId]);
 
   useEffect(() => {
     void loadBookings();
@@ -141,7 +141,7 @@ export function MyBookingsPanel({
 
   return (
     <>
-      <Show when="signed-out">
+      {!isSignedIn ? (
         <section className="mx-auto grid w-full max-w-4xl grid-cols-1 items-center gap-6 overflow-hidden rounded-2xl border border-stone-200/80 bg-white p-4 sm:gap-8 sm:p-8 lg:grid-cols-[minmax(0,1fr)_auto]">
           <div className="min-w-0">
             <p className="eyebrow">{isAr ? 'سجل الحجوزات ورموز الدخول' : 'Order & QR Pass History'}</p>
@@ -156,11 +156,13 @@ export function MyBookingsPanel({
                 : 'Sign in to view your upcoming appointments, deposit verification status, receipts, and instant check-in QR passes across every Zahya store. Booking as a guest always remains available too.'}
             </p>
             <div className="mt-4 flex flex-wrap gap-2.5 sm:hidden">
-              <SignInButton mode="modal" fallbackRedirectUrl={signInRedirectUrl || '/?tab=bookings'}>
-                <button type="button" className="primary-button w-full bg-ink">
-                  {isAr ? 'تسجيل الدخول لعرض حجوزاتي' : 'Sign in to view bookings'}
-                </button>
-              </SignInButton>
+              <button
+                type="button"
+                onClick={() => openScopedSignIn({ fallbackRedirectUrl: signInRedirectUrl || '/?tab=bookings' })}
+                className="primary-button w-full bg-ink"
+              >
+                {isAr ? 'تسجيل الدخول لعرض حجوزاتي' : 'Sign in to view bookings'}
+              </button>
             </div>
             {onBackToContext && (
               <button
@@ -179,13 +181,15 @@ export function MyBookingsPanel({
               </button>
             )}
           </div>
-          <div className="hidden min-w-0 justify-center sm:flex">
-            <SignIn routing="hash" fallbackRedirectUrl={signInRedirectUrl || '/?tab=bookings'} />
+          <div className="hidden min-w-0 justify-center sm:flex sm:w-full sm:max-w-md">
+            <ScopedSignInCard
+              lang={lang}
+              fallbackRedirectUrl={signInRedirectUrl || '/?tab=bookings'}
+            />
           </div>
         </section>
-      </Show>
-
-      <Show when="signed-in">
+      ) : (
+        <>
         <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:mb-6 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
@@ -486,7 +490,8 @@ export function MyBookingsPanel({
             )}
           </div>
         )}
-      </Show>
+      </>
+      )}
 
       {cancelTarget && (
         <div

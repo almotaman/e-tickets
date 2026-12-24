@@ -1,8 +1,8 @@
-import { useAuth } from '@clerk/react';
 import { CalendarDays, CheckCircle2, Clock3, MapPin, MessageCircle, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { DownloadQrButton, GuestQrWarningFlag, QrCodeBox } from '../components/QrCodeBox.tsx';
 import { readSavedLang } from '../lib/i18n.ts';
+import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import {
   CANCELLATION_REASON_CHIPS,
   canClientCancelBookingStatus,
@@ -20,7 +20,7 @@ export function CheckInPassPage({
   token: string;
   navigate: (to: string) => void;
 }) {
-  const { isLoaded: authLoaded, isSignedIn } = useAuth();
+  const { isLoaded: authLoaded, isSignedIn } = useScopedAuth();
   const [lang] = useState(() => readSavedLang());
   const [booking, setBooking] = useState<Booking | null>(null);
   const [provider, setProvider] = useState<Provider | null>(null);

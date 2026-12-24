@@ -1,4 +1,6 @@
 import { Component, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { resolveAuthScope } from '../shared/authScope.ts';
+import { ScopedAuthProvider } from './lib/scopedAuth.tsx';
 import { AdminDashboard } from './pages/AdminDashboard.tsx';
 import { CheckInPassPage } from './pages/CheckInPassPage.tsx';
 import { DirectoryHome } from './pages/DirectoryHome.tsx';
@@ -60,6 +62,7 @@ export function App() {
   }, []);
 
   const clean = pathname.replace(/\/+$/, '') || '/';
+  const authScope = resolveAuthScope(clean);
 
   const routeView = (() => {
     if (clean === '/') return <DirectoryHome navigate={navigate} />;
@@ -94,5 +97,9 @@ export function App() {
     return <StorefrontPage slug={slug} serviceId={serviceId} navigate={navigate} />;
   })();
 
-  return <AppErrorBoundary>{routeView}</AppErrorBoundary>;
+  return (
+    <ScopedAuthProvider scope={authScope}>
+      <AppErrorBoundary>{routeView}</AppErrorBoundary>
+    </ScopedAuthProvider>
+  );
 }
