@@ -3705,3 +3705,156 @@ test('Zahya Pro tier (1,500 EGP/mo) paywalls Instagram Connect until receipt ver
   );
   assert.equal(expiredConnectRes?.status, 402);
 });
+
+test('Price & catalog inquiries on Instagram return numbered services & prices instead of staff handoff', async () => {
+  const rashmaProvider: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_rashma_p',
+    slug: 'lubna-store',
+    name: 'rashma_piercings',
+    instagram_handle: 'rashma_piercings',
+    deposit_percent: 0,
+    require_deposit_receipt: 0,
+  };
+  const { db, conversations } = createInMemoryZernioDb({
+    providers: [rashmaProvider],
+    services: [
+      {
+        ...HAIR_SERVICE,
+        id: 'svc_p1',
+        provider_id: 'prv_rashma_p',
+        title: 'industrail',
+        category: 'piercings',
+        price_egp: 700,
+        deposit_amount: 0,
+        duration_minutes: 60,
+        sort_order: 1,
+      },
+      {
+        ...HAIR_SERVICE,
+        id: 'svc_p2',
+        provider_id: 'prv_rashma_p',
+        title: 'helix',
+        category: 'piercings',
+        price_egp: 450,
+        deposit_amount: 0,
+        duration_minutes: 60,
+        sort_order: 2,
+      },
+    ],
+    connections: [
+      {
+        id: 'zc_rashma_p',
+        store_slug: 'lubna-store',
+        zernio_profile_id: 'prof_rashma_p',
+        zernio_account_id: 'acc_rashma_p',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const secret = 'price_inquiry_secret';
+  const outbound: Array<{ message: string }> = [];
+  let aiCallCount = 0;
+
+  const mockAi = {
+    async run() {
+      aiCallCount += 1;
+      // Even if an unusual phrasing hits AI and AI returns 'question', bot must still answer with prices!
+      return {
+        response: JSON.stringify({
+          intent: 'question',
+          service_index: null,
+          service_hint: null,
+          date_hint: null,
+          time_hint: null,
+          handoff: false,
+        }),
+      };
+    },
+  };
+
+  async function postDm(id: string, text: string, createdAt: string) {
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: 'acc_rashma_p', accountId: 'acc_rashma_p', platform: 'instagram' },
+      message: {
+        id: `msg_${id}`,
+        conversationId: `thread_${id}`,
+        platform: 'instagram',
+        direction: 'incoming',
+        text,
+        createdAt,
+        sender: { id: `sender_${id}`, name: 'Salma', username: 'salma_ig' },
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, AI: mockAi, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        sendReply: async ({ message }) => {
+          outbound.push({ message });
+          return true;
+        },
+        nowOverride: { cairoDate: '2026-12-25', cairoMinutes: 600, nowIso: createdAt },
+      },
+    );
+  }
+
+  const queries = [
+    ['en_prices', 'what are your prices?', '2026-12-25T10:00:00.000Z'],
+    ['en_how_much', 'how much?', '2026-12-25T10:01:00.000Z'],
+    ['ar_prices', 'الأسعار إيه؟', '2026-12-25T10:02:00.000Z'],
+    ['ar_bkam', 'بكام؟', '2026-12-25T10:03:00.000Z'],
+    ['franco_prices', 'bkm el as3ar?', '2026-12-25T10:04:00.000Z'],
+  ] as const;
+
+  for (const [id, text, ts] of queries) {
+    const res = await postDm(id, text, ts);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { action?: string; handoffPaused?: boolean };
+    assert.equal(body.action, 'replied');
+    assert.equal(body.handoffPaused ?? false, false);
+  }
+
+  assert.equal(aiCallCount, 0);
+  assert.equal(outbound.length, queries.length);
+  for (const reply of outbound) {
+    assert.match(reply.message, /industrail/);
+    assert.match(reply.message, /700/);
+    assert.match(reply.message, /helix/);
+    assert.match(reply.message, /450/);
+  }
+  assert.equal(conversations.every((c) => c.handoff_paused === 0), true);
+
+  // Even an unusual phrasing that falls through to AI returning intent:'question' must reply with prices, not handoff
+  const fallbackRes = await postDm('unusual_q', 'could you tell me about pricing plz?', '2026-12-25T10:05:00.000Z');
+  const fallbackJson = (await fallbackRes.json()) as { action?: string; handoffPaused?: boolean };
+  assert.equal(fallbackJson.action, 'replied');
+  assert.equal(fallbackJson.handoffPaused ?? false, false);
+  assert.match(outbound[outbound.length - 1].message, /industrail/);
+
+  // Specific service price inquiry resolves that service directly with its real price instead of handoff
+  const specRes = await postDm('spec_q', 'how much is helix?', '2026-12-25T10:06:00.000Z');
+  const specJson = (await specRes.json()) as { action?: string; handoffPaused?: boolean };
+  assert.equal(specJson.action, 'replied');
+  assert.equal(specJson.handoffPaused ?? false, false);
+  assert.match(outbound[outbound.length - 1].message, /helix.*450/i);
+
+  // Legitimate unrelated question still goes to handoff when AI says intent:'question'
+  const unrelatedRes = await postDm('unrelated_q', 'Do you offer home visits in Alexandria?', '2026-12-25T10:07:00.000Z');
+  const unrelatedJson = (await unrelatedRes.json()) as { action?: string; handoffPaused?: boolean };
+  assert.equal(unrelatedJson.action, 'handoff_flagged');
+  assert.equal(unrelatedJson.handoffPaused, true);
+});

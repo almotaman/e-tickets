@@ -278,7 +278,7 @@ function detectReplyLanguage(
   const cleanLower = text.trim().toLowerCase();
   // Explicit English switch / full English sentence
   if (
-    /\b(hi|hello|hey|good morning|good evening|please|book|which|when|what|manager|human|english|thursday|wednesday|tomorrow|today|thanks|thank you|thank u|thx|perfect|great|awesome|cool|got it|change|cancel)\b/i.test(
+    /\b(hi|hello|hey|good morning|good evening|please|book|which|when|what|price|prices|pricing|how much|cost|rate|rates|fee|fees|menu|catalog|list|services|manager|human|english|thursday|wednesday|tomorrow|today|thanks|thank you|thank u|thx|perfect|great|awesome|cool|got it|change|cancel)\b/i.test(
       cleanLower,
     )
   ) {
@@ -439,6 +439,60 @@ export function isNextMenuPageRequest(text: string): boolean {
   return (
     /^(more|next|next page|show more|more services)$/.test(clean) ||
     /^(التالي|المزيد|باقي|باقي الخدمات|الخدمات الباقيه|كمل|عرض المزيد|صفحه تاليه|الصفحه التاليه)$/.test(clean)
+  );
+}
+
+/**
+ * Detects EN / AR / Franco-Arab inquiries about service prices, pricing lists, or offered services
+ * so the DM bot replies directly with the store's real numbered service & price menu instead of handing off.
+ */
+export function isPriceOrMenuInquiry(text: string): boolean {
+  const norm = normalizeArabicText(text)
+    .replace(/(?:اهلا|مرحبا)\s+(?:بكم|بيكم)/g, ' ')
+    .replace(/[!.؟?,،"'():-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return false;
+
+  if (
+    /\b(price|prices|pricing|price\s*list|rate|rates|fee|fees|cost|how\s+much|menu|catalog|catalogue|service\s*list|services\s*list)\b/i.test(
+      norm,
+    ) ||
+    /\bwhat\s+(?:are\s+(?:the\s+|your\s+|ur\s+)?(?:prices|services|rates)|services\s+do\s+(?:you|u)\s+(?:have|offer))\b/i.test(
+      norm,
+    ) ||
+    /^(?:services|list|offers|packages)\s*$/i.test(norm) ||
+    /\b(bkm|bkam|bekam|bikam|as3ar|as3r|el\s*as3ar|se3r|se3rak|el\s*se3r)\b/i.test(norm)
+  ) {
+    return true;
+  }
+
+  if (
+    /(الاسعار|اسعاركم|اسعارك|اسعار|قائمه الاسعار|قائمه الخدمات|التسعيره|تسعيره|التكلفه|المنيو|بكام|كم السعر|كم سعر|الخدمات المتاحه|ايه الخدمات|ايه اسعار|شو الاسعار|شنو الاسعار|عايز الاسعار|عايزه الاسعار|ابعت الاسعار|ارسل الاسعار)/.test(
+      norm,
+    )
+  ) {
+    return true;
+  }
+
+  return /(?:^|\s)(بكم|سعر|السعر|سعره|سعرها|تكلفه|ثمن|تمن|تمنها|خدمات|الخدمات|خدماتكم|خدماتك)(?=$|\s)/.test(
+    norm,
+  );
+}
+
+export function isGeneralCatalogPriceRequest(text: string): boolean {
+  if (!isPriceOrMenuInquiry(text)) return false;
+  const norm = normalizeArabicText(text)
+    .replace(/[!.؟?,،"'():-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (
+    /\b(prices|pricing|price\s*list|rates|fees|menu|catalog|catalogue|service\s*list|services\s*list|services|offers|packages|as3ar|el\s*as3ar)\b/i.test(
+      norm,
+    ) ||
+    /(الاسعار|اسعاركم|اسعارك|اسعار|قائمه الاسعار|قائمه الخدمات|التسعيره|المنيو|الخدمات المتاحه|ايه الخدمات|الخدمات|خدماتكم|خدماتك)/.test(
+      norm,
+    )
   );
 }
 
@@ -894,12 +948,14 @@ function heuristicFallbackExtraction(text: string, activeServices: Service[], no
   const parsedDate = resolveDateHintToYmd(text, nowCairoDate);
   const parsedTime = resolveTimeHintToHHMM(text);
 
+  const priceInquiry = isPriceOrMenuInquiry(text);
   const isBookingIntent = Boolean(
     matchedServiceHint ||
       parsedDate ||
       parsedTime ||
       isPureGreeting(text) ||
-      /\b(book|appointment|slot|available|services|menu|prices|bokra|sa3a|حجز|احجز|موعد|مواعيد|خدمات|الخدمات|اسعار|الأسعار)\b/i.test(
+      priceInquiry ||
+      /\b(book|appointment|slot|available|services|menu|prices|bokra|sa3a|حجز|احجز|موعد|مواعيد)\b/i.test(
         clean,
       ),
   );
@@ -935,6 +991,19 @@ function tryDeterministicFastPath(
   }
   if (isNextMenuPageRequest(messageText) || isPureGreeting(messageText)) {
     return { intent: 'book', service_index: null, service_hint: null, date_hint: null, time_hint: null, handoff: false };
+  }
+  if (isPriceOrMenuInquiry(messageText)) {
+    const matches = matchServicesByHint(messageText, activeServices);
+    const matchedSvc = matches.length === 1 ? matches[0] : null;
+    const idx0 = matchedSvc ? activeServices.findIndex((s) => s.id === matchedSvc.id) : -1;
+    return {
+      intent: 'book',
+      service_index: idx0 >= 0 ? idx0 + 1 : null,
+      service_hint: matchedSvc ? matchedSvc.title : null,
+      date_hint: resolveDateHintToYmd(messageText, nowCairoDate),
+      time_hint: resolveTimeHintToHHMM(messageText),
+      handoff: false,
+    };
   }
 
   const menuIdx = parseNumericMenuSelection(messageText, activeServices.length);
@@ -1054,9 +1123,11 @@ export async function extractDmIntentWithAi(
     'Extract booking intent & entities from salon Instagram DMs (English, Egyptian Arabic, Franco-Arab). Return JSON ONLY.',
     'Do NOT generate replies, prices, available slots, or payment handles.',
     `If a service matches the catalog, set service_index to its 1-based number (1..${activeServices.length || 1}); otherwise null.`,
+    'Any inquiry asking about prices, price list, cost, menu, or available services MUST return "intent":"book","handoff":false (NEVER "question" or "handoff").',
     'Few-shot examples:',
     'User: "bokra silk press 2pm" -> {"intent":"book","service_index":1,"service_hint":"Silk Press","date_hint":"tomorrow","time_hint":"2pm","handoff":false}',
     'User: "عايز اخرم ودني ودنسدي الساعة 3" -> {"intent":"book","service_index":1,"service_hint":"piercings","date_hint":"wednesday","time_hint":"3pm","handoff":false}',
+    'User: "الاسعار ايه؟ / what are your prices?" -> {"intent":"book","service_index":null,"service_hint":null,"date_hint":null,"time_hint":null,"handoff":false}',
     'User: "el arb3a forword helix?" -> {"intent":"availability","service_index":4,"service_hint":"forword helix","date_hint":"wednesday","time_hint":null,"handoff":false}',
     'User: "شكرا تمام" -> {"intent":"other","service_index":null,"service_hint":null,"date_hint":null,"time_hint":null,"handoff":false}',
   ].join('\n');
@@ -2111,6 +2182,9 @@ async function processIncomingDmBookingCore(
   let ambiguousServices: Service[] = [];
   let draftChangedThisTurn = false;
 
+  const priceOrMenuInquiry = isPriceOrMenuInquiry(cleanText);
+  const generalPriceCatalogInquiry = isGeneralCatalogPriceRequest(cleanText);
+
   const menuEntries = activeServices.map((service, idx) => ({ index1Based: idx + 1, service }));
   const isNextPageCmd =
     !selectedService && convo.state === 'awaiting_service' && isNextMenuPageRequest(cleanText);
@@ -2153,7 +2227,12 @@ async function processIncomingDmBookingCore(
         ambiguousServices = matches;
         selectedService = null;
         draftChangedThisTurn = true;
-      } else if (!extraction.date_hint && !extraction.time_hint && extraction.intent === 'question') {
+      } else if (
+        !priceOrMenuInquiry &&
+        !extraction.date_hint &&
+        !extraction.time_hint &&
+        extraction.intent === 'question'
+      ) {
         const replyText = renderDmTemplateSafely({
           key: 'handoff_reply',
           lang,
@@ -2190,6 +2269,14 @@ async function processIncomingDmBookingCore(
       selectedService = activeServices[extraction.service_index - 1] ?? null;
       draftChangedThisTurn = Boolean(selectedService);
     }
+  }
+
+  // If the client asked for general prices / service menu while a prior service draft existed without
+  // naming a specific service, show the full numbered service & price list instead of keeping an old draft.
+  if (generalPriceCatalogInquiry && !extraction.service_index && !extraction.service_hint) {
+    selectedService = null;
+    ambiguousServices = [];
+    draftChangedThisTurn = false;
   }
 
   // Resolve Date (extracted date_hint -> direct scan of message -> active draft)
@@ -2273,6 +2360,7 @@ async function processIncomingDmBookingCore(
 
   // Unanswerable question with zero booking entities -> Step 5 Handoff cleanly
   if (
+    !priceOrMenuInquiry &&
     extraction.intent === 'question' &&
     !selectedService &&
     ambiguousServices.length === 0 &&

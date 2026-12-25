@@ -857,3 +857,54 @@ assert.equal(typeof aiTimingLogs[0].ai_parse_ms, 'number');
 assert.equal(aiTimingLogs[0].ai_fallback_reason, 'timeout');
 assert.equal(JSON.stringify(aiTimingLogs[0]).includes(TEST_SECRET), false);
 console.log('[PASS] 19. Configured DM_INTENT_MODEL clamping and timeout fallback telemetry verified');
+
+// 20. Asking about prices in EN or AR returns the service & price menu (never escalates to handoff)
+const priceRepliesByTurn = [];
+for (const [idx, msg] of [
+  ['evt_harness_price_ar', 'msg_harness_price_ar', 'الاسعار ايه؟'],
+  ['evt_harness_price_en', 'msg_harness_price_en', 'what are your prices?'],
+].entries()) {
+  const turnChunks = [];
+  const rawPricePayload = JSON.stringify({
+    id: msg[0],
+    event: 'message.received',
+    account: { accountId: ACCOUNT_ID, platform: 'instagram' },
+    message: {
+      id: msg[1],
+      conversationId: `thread_price_${idx}`,
+      platform: 'instagram',
+      direction: 'incoming',
+      text: msg[2],
+      sender: { id: `sender_price_${idx}`, name: 'Yara' },
+    },
+  });
+  const priceSig = await computeZernioSignature(rawPricePayload, TEST_SECRET);
+  const priceRes = await handleZernioWebhook(
+    new Request('https://www.zahya.tech/api/webhooks/zernio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': priceSig },
+      body: rawPricePayload,
+    }),
+    aiHangEnv,
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      nowOverride,
+      sendReply: async ({ message }) => {
+        turnChunks.push(message);
+        return true;
+      },
+    },
+  );
+  assert.equal(priceRes.status, 200);
+  const priceBody = await priceRes.json();
+  assert.equal(priceBody.action, 'replied');
+  assert.equal(priceBody.handoffPaused ?? false, false);
+  assert.ok(turnChunks.length >= 1);
+  assert.ok(turnChunks.every((c) => c.length <= 900));
+  priceRepliesByTurn.push(turnChunks.join('\n'));
+}
+assert.equal(priceRepliesByTurn.length, 2);
+assert.match(priceRepliesByTurn[0], /800/);
+assert.match(priceRepliesByTurn[1], /800/);
+console.log('[PASS] 20. Price inquiries (AR & EN) returned real service price list without handoff');
