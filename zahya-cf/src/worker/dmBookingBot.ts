@@ -36,6 +36,7 @@ import {
   IG_IB_PREFIX,
   isOfferExpired,
   normalizeIgMatchText,
+  parseKeywordList,
   renderIgRuleDmText,
   selectBestIgRule,
 } from '../shared/igGrowth.ts';
@@ -99,6 +100,7 @@ export interface DmAiParseOptions {
   igTokenSecret?: string;
   fetchAttachmentBytes?: (url: string) => Promise<Uint8Array | null>;
   resolveFallbackAttachmentUrl?: () => Promise<string | null>;
+  resolveFallbackStoryReply?: () => Promise<IncomingDmInput['storyReply'] | null>;
 }
 
 export interface DmConversationRow {
@@ -1029,10 +1031,34 @@ const ALLOWED_DM_INTENTS: readonly DmIntent[] = [
 
 const EXPLICIT_NUMERIC_DATE_RE = /(?:^|[^\d])(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]20\d{2})(?:$|[^\d])/;
 
+/**
+ * Prevents small Workers AI models from inventing "today" or arbitrary dates when the
+ * user's message contains no date, weekday, month, or relative-day expression at all.
+ */
+export function hasExplicitDateCueInMessage(text: string, nowCairoDate: string): boolean {
+  if (!text) return false;
+  if (resolveDateHintToYmd(text, nowCairoDate) !== null) return true;
+  const clean = normalizeArabicText(normalizeArabicDigits(text)).toLowerCase();
+  if (!clean) return false;
+  if (/\d{1,2}\s*[-/]\s*\d{1,2}/.test(clean)) return true;
+  if (
+    /(?:^|[\s،,!.؟?])(?:today|tdy|tonight|tomorrow|tomorow|tommorow|tmrw|tmr|tmmrw|tmmw|yesterday|next\s+week|this\s+week|weekend|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|wensday|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|bokra|bukra|naharda|nharda|ba3d|b3d|baad|arb3a|arba3|khamis|khamees|gom3a|goma|sabt|etnein|etnen|talat|tlat|january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)(?=$|[\s،,!.؟?])/.test(
+      clean,
+    ) ||
+    /(?:^|[\s،,!.؟?])(?:\d{1,2}\s+may|may\s+\d{1,2})(?=$|[\s،,!.؟?])/.test(clean)
+  ) {
+    return true;
+  }
+  return /(?:النهارده|النهاردة|اليوم|بكرة|بكره|غدا|غداً|توداي|تومورو|الاسبوع|بتاريخ|الجاي|الجاية|القادم|القادمة|الاحد|الاثنين|الاتنين|الثلاثاء|التلات|الاربعاء|الاربع|الخميس|الجمعة|السبت|ودنس|توزد|ماندي|ثورز|فراي|ساتر|صاند|يناير|فبراير|مارس|ابريل|مايو|يونيو|يوليو|اغسطس|سبتمبر|اكتوبر|نوفمبر|ديسمبر|(?:^|\s)يوم\s*\d{1,2}(?=$|\s))/.test(
+    clean,
+  );
+}
+
 export function sanitizeParsedAiExtraction(
   parsed: Record<string, unknown>,
   activeServices: Service[],
   nowCairoDate: string,
+  sourceMessageText?: string,
 ): DmEntityExtraction {
   const intentRaw = String(parsed.intent ?? '').trim().toLowerCase() as DmIntent;
   const handoffFlag =
@@ -1070,7 +1096,10 @@ export function sanitizeParsedAiExtraction(
     typeof parsed.date_hint === 'string' && parsed.date_hint.trim()
       ? parsed.date_hint.trim().slice(0, 40)
       : null;
-  const validDateHint = rawDateHint ? resolveDateHintToYmd(rawDateHint, nowCairoDate) : null;
+  let validDateHint = rawDateHint ? resolveDateHintToYmd(rawDateHint, nowCairoDate) : null;
+  if (validDateHint && sourceMessageText && !hasExplicitDateCueInMessage(sourceMessageText, nowCairoDate)) {
+    validDateHint = null;
+  }
 
   const rawTimeHint =
     typeof parsed.time_hint === 'string' && parsed.time_hint.trim()
@@ -1321,6 +1350,7 @@ export async function extractDmIntentWithAi(
     'Extract booking intent & entities from salon Instagram DMs (English, Egyptian Arabic, Franco-Arab). Return JSON ONLY.',
     'Do NOT generate replies, prices, available slots, or payment handles.',
     `If a service matches the catalog, set service_index to its 1-based number (1..${activeServices.length || 1}); otherwise null.`,
+    'Set date_hint to null unless the user explicitly mentions a day, weekday, or date (NEVER default to Today).',
     'Any inquiry asking about prices, price list, cost, menu, or available services MUST return "intent":"book","handoff":false (NEVER "question" or "handoff").',
     'Few-shot examples:',
     'User: "bokra silk press 2pm" -> {"intent":"book","service_index":1,"service_hint":"Silk Press","date_hint":"tomorrow","time_hint":"2pm","handoff":false}',
@@ -1386,7 +1416,7 @@ export async function extractDmIntentWithAi(
         ai_parse_ms: parseMs,
         ai_fallback_reason: null,
       });
-      return sanitizeParsedAiExtraction(parsed, activeServices, nowCairoDate);
+      return sanitizeParsedAiExtraction(parsed, activeServices, nowCairoDate, messageText);
     }
     fallbackReason = 'invalid_json';
   } catch (err) {
@@ -4001,44 +4031,109 @@ async function processIncomingDmBookingCore(
   };
 
   // 1. Story Reply Auto-DM Rule (Pro feature: replies to IG Stories trigger custom/offer DM + direct book link)
-  if (input.storyReply && isProviderProActive(provider)) {
-    const storyRulesRes = await db
-      .prepare(
-        "SELECT * FROM ig_automation_rules WHERE store_slug = ? AND trigger_type = 'story_reply' AND is_active = 1 ORDER BY priority DESC, updated_at DESC",
-      )
-      .bind(provider.slug)
-      .all<IgAutomationRuleRow>()
-      .catch(() => ({ results: [] as IgAutomationRuleRow[] }));
-    const storyRules = (storyRulesRes.results ?? []).map(mapIgAutomationRuleRow);
-    const matchedStoryRule = selectBestIgRule(storyRules, {
-      triggerType: 'story_reply',
-      text: cleanText,
-      targetPostIds: input.storyReply.storyId ? [input.storyReply.storyId] : [],
-    });
-    if (matchedStoryRule) {
-      const linkedOffer = matchedStoryRule.linkedOfferId
-        ? activeServices.find((s) => s.id === matchedStoryRule.linkedOfferId) ?? null
-        : null;
-      const renderedDm = renderIgRuleDmText({
-        rule: matchedStoryRule,
-        provider,
-        clientName: senderName,
-        linkedOffer,
-        lang,
-      });
-      await db
+  if (isProviderProActive(provider) && !cleanPayload && (!hasImageAttachment || Boolean(input.storyReply))) {
+    const canTryStoryFallback = !explicitHandoff && !explicitChangeOrCancel && !pureGreeting;
+    if (input.storyReply || canTryStoryFallback) {
+      const storyRulesRes = await db
         .prepare(
-          'UPDATE ig_automation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered_at = ? WHERE id = ? AND store_slug = ?',
+          "SELECT * FROM ig_automation_rules WHERE store_slug = ? AND trigger_type = 'story_reply' AND is_active = 1 ORDER BY priority DESC, updated_at DESC",
         )
-        .bind(nowIso, matchedStoryRule.id, provider.slug)
-        .run()
-        .catch(() => {});
-      return sendPromoOfferOrBookingDm({
-        messageText: renderedDm,
-        linkedOffer,
-        ctaLabel: matchedStoryRule.ctaButtonLabel,
-        nextState: linkedOffer ? 'awaiting_service' : 'awaiting_menu',
-      });
+        .bind(provider.slug)
+        .all<IgAutomationRuleRow>()
+        .catch(() => ({ results: [] as IgAutomationRuleRow[] }));
+      const storyRules = (storyRulesRes.results ?? []).map(mapIgAutomationRuleRow);
+
+      if (storyRules.length > 0) {
+        let effectiveStoryReply = input.storyReply;
+        if (!effectiveStoryReply && canTryStoryFallback && aiOptions?.resolveFallbackStoryReply) {
+          effectiveStoryReply = (await aiOptions.resolveFallbackStoryReply().catch(() => null)) ?? undefined;
+        }
+
+        let matchedStoryRule = effectiveStoryReply
+          ? selectBestIgRule(storyRules, {
+              triggerType: 'story_reply',
+              text: cleanText,
+              targetPostIds: effectiveStoryReply.storyId ? [effectiveStoryReply.storyId] : [],
+            })
+          : null;
+
+        // Defense-in-depth: if Zernio v1 omitted storyReply metadata on both webhook and Inbox API,
+        // still match explicit promo/offer keywords (e.g. "عرض", "🔥") linked to an Offer/Service when
+        // the user is not mid-booking and sent no date/time or general price-menu query.
+        const isMidFlowPrompt =
+          convo.state === 'awaiting_date' ||
+          convo.state === 'awaiting_time' ||
+          convo.state === 'awaiting_name' ||
+          convo.state === 'awaiting_phone' ||
+          convo.state === 'awaiting_confirm' ||
+          convo.state === 'awaiting_deposit_receipt' ||
+          convo.state === 'awaiting_cancel_choice' ||
+          convo.state === 'awaiting_cancel_confirm_single' ||
+          convo.state === 'awaiting_cancel_confirm_multi';
+        if (
+          !matchedStoryRule &&
+          !effectiveStoryReply &&
+          canTryStoryFallback &&
+          !isMidFlowPrompt &&
+          cleanText &&
+          !isGeneralCatalogPriceRequest(cleanText) &&
+          !isPriceOrMenuInquiry(cleanText) &&
+          !isAffirmativeConfirmation(cleanText) &&
+          !isRejectionOrCancel(cleanText) &&
+          !hasExplicitDateCueInMessage(cleanText, nowCairoDate) &&
+          resolveTimeHintToHHMM(cleanText) === null &&
+          parseNumericMenuSelection(cleanText, activeServices.length) === null
+        ) {
+          const genericDmWords = new Set(['book', 'booking', 'price', 'prices', 'حجز', 'احجز', 'سعر', 'السعر', 'الاسعار']);
+          const normInbound = normalizeIgMatchText(cleanText);
+          const candidatePromoRules = storyRules.filter((rule) => {
+            if (rule.matchMode === 'any' || !rule.linkedOfferId) return false;
+            const linked = activeServices.find((s) => s.id === rule.linkedOfferId);
+            if (!linked) return false;
+            const kws = parseKeywordList(rule.keywords)
+              .map((k) => normalizeIgMatchText(k))
+              .filter((k) => Boolean(k) && !genericDmWords.has(k));
+            if (kws.length === 0) return false;
+            if (rule.matchMode === 'exact') {
+              return kws.some((k) => normInbound === k);
+            }
+            return kws.some((k) => normInbound === k || (k.length >= 2 && normInbound.includes(k)));
+          });
+          if (candidatePromoRules.length > 0) {
+            matchedStoryRule = selectBestIgRule(candidatePromoRules, {
+              triggerType: 'story_reply',
+              text: cleanText,
+              targetPostIds: [],
+            });
+          }
+        }
+
+        if (matchedStoryRule) {
+          const linkedOffer = matchedStoryRule.linkedOfferId
+            ? activeServices.find((s) => s.id === matchedStoryRule.linkedOfferId) ?? null
+            : null;
+          const renderedDm = renderIgRuleDmText({
+            rule: matchedStoryRule,
+            provider,
+            clientName: senderName,
+            linkedOffer,
+            lang,
+          });
+          await db
+            .prepare(
+              'UPDATE ig_automation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered_at = ? WHERE id = ? AND store_slug = ?',
+            )
+            .bind(nowIso, matchedStoryRule.id, provider.slug)
+            .run()
+            .catch(() => {});
+          return sendPromoOfferOrBookingDm({
+            messageText: renderedDm,
+            linkedOffer,
+            ctaLabel: matchedStoryRule.ctaButtonLabel,
+            nextState: linkedOffer ? 'awaiting_service' : 'awaiting_menu',
+          });
+        }
+      }
     }
   }
 

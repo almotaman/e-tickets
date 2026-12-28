@@ -24,6 +24,7 @@ import {
   buildDmDepositSummary,
   buildServiceMenuMessages,
   extractDmIntentWithAi,
+  hasExplicitDateCueInMessage,
   matchServicesByHint,
   processDueGreetingFollowups,
   resolveDateHintToYmd,
@@ -46,8 +47,10 @@ import {
   verifyIgBookingContextToken,
 } from './igLinkToken.ts';
 import {
+  checkAndSyncZernioCommentWebhook,
   classifyZernioSendFailure,
   computeZernioSignature,
+  extractStoryReplyFromObjects,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
   handleAdminIgGrowthRoutes,
@@ -57,6 +60,7 @@ import {
   sendInstagramBookingSubmittedAckIfLinked,
   sendInstagramQrPassOnConfirmIfLinked,
   sendZernioStructuredMessage,
+  syncZernioInstagramIceBreakers,
   verifyZernioSignature,
   type ZernioConnectionRow,
 } from './zernio.ts';
@@ -7633,6 +7637,429 @@ test('Pro-gated Comment-to-DM, Story Reply Auto-DM, and Instagram Ice Breakers i
   );
   assert.doesNotMatch(dmSent.map((d) => d.text).join('\n'), /Old Expired Deal/);
 });
+
+test('syncZernioInstagramIceBreakers sends snake_case ice_breakers payload to v1 endpoint and DELETE when empty', async () => {
+  const calls: Array<{ url: string; method: string; body: string | null }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      method: String(init?.method ?? 'GET'),
+      body: typeof init?.body === 'string' ? init.body : null,
+    });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const putRes = await syncZernioInstagramIceBreakers('test_key', 'acc_ig_123', [
+      { question: '✨ Prices & Instant Booking', payload: 'ZAHYA_IB_BOOK' },
+      { question: '🎁 Grab full offer test Offer', payload: 'ZAHYA_IB_OFFER:ofr_1' },
+    ]);
+    assert.equal(putRes.ok, true);
+    assert.equal(calls[0]?.method, 'PUT');
+    assert.match(calls[0]?.url || '', /\/api\/v1\/accounts\/acc_ig_123\/instagram-ice-breakers$/);
+    const parsedBody = JSON.parse(calls[0]?.body || '{}') as {
+      ice_breakers?: Array<{ question: string; payload: string }>;
+      iceBreakers?: unknown;
+    };
+    assert.equal(Array.isArray(parsedBody.ice_breakers), true);
+    assert.equal(parsedBody.ice_breakers?.length, 2);
+    assert.equal(parsedBody.iceBreakers, undefined);
+
+    const delRes = await syncZernioInstagramIceBreakers('test_key', 'acc_ig_123', []);
+    assert.equal(delRes.ok, true);
+    assert.equal(calls[1]?.method, 'DELETE');
+    assert.match(calls[1]?.url || '', /\/api\/v1\/accounts\/acc_ig_123\/instagram-ice-breakers$/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Story Reply detection covers v1 attachments, reply_to.story, Inbox API fallback, and never confuses story thumbnails for receipts', async () => {
+  const extractedFromAtt = extractStoryReplyFromObjects({
+    attachments: [{ type: 'image', originalType: 'story_reply', url: 'https://cdn.fbsbx.com/story.jpg' }],
+  });
+  assert.ok(extractedFromAtt);
+
+  const extractedFromReplyTo = extractStoryReplyFromObjects({
+    msgObj: { reply_to: { story: { id: 'st_991', url: 'https://cdn.fbsbx.com/st_991.jpg' } } },
+  });
+  assert.equal(extractedFromReplyTo?.storyId, 'st_991');
+
+  const proStore: ProviderRow = {
+    ...RASHMA_SALON,
+    id: 'prv_story_fallback',
+    slug: 'lubna-test',
+    name: 'rashma_piercings',
+    plan_tier: 'pro',
+    pro_expires_at: '2027-01-01T00:00:00.000Z',
+  };
+  const { db, igAutomationRules, conversations } = createInMemoryZernioDb({
+    providers: [proStore],
+    services: [
+      {
+        ...HAIR_SERVICE,
+        id: 'svc_flat',
+        provider_id: 'prv_story_fallback',
+        title: 'flat',
+        price_egp: 450,
+        prices_json: '{"EGP":450}',
+        duration_minutes: 60,
+      },
+      {
+        ...HAIR_SERVICE,
+        id: 'ofr_full',
+        provider_id: 'prv_story_fallback',
+        title: 'full offer test',
+        category: 'Offers',
+        item_type: 'offer',
+        badge_label: 'عرض خاص',
+        price_egp: 999,
+        prices_json: '{"EGP":999}',
+        original_prices_json: '{"EGP":1500}',
+        duration_minutes: 45,
+      },
+    ],
+    connections: [
+      {
+        id: 'zc_story_fallback',
+        store_slug: 'lubna-test',
+        zernio_profile_id: 'prof_sf',
+        zernio_account_id: 'acc_sf',
+        ig_handle: 'rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  igAutomationRules.push({
+    id: 'igr_story_fallback',
+    provider_id: 'prv_story_fallback',
+    store_slug: 'lubna-test',
+    rule_name: 'full offer test (Story)',
+    trigger_type: 'story_reply',
+    target_post_id: '',
+    target_post_label: '',
+    match_mode: 'contains',
+    keywords: 'عرض, حجز, سعر, 🔥, 😍, book',
+    linked_offer_id: 'ofr_full',
+    reply_dm_text: 'Hi {name} ✨\nHere is our offer: {offer_title} — {offer_price}\nTap below 👇',
+    public_comment_reply: '',
+    cta_button_label: 'احجزي العرض الان',
+    is_active: 1,
+    priority: 10,
+    trigger_count: 0,
+    last_triggered_at: '',
+    created_at: '2026-12-28T10:00:00.000Z',
+    updated_at: '2026-12-28T10:00:00.000Z',
+  });
+
+  const makeSignedReq = async (bodyObj: Record<string, unknown>) => {
+    const raw = JSON.stringify(bodyObj);
+    const sig = await computeZernioSignature(raw, 'sec_test');
+    return new Request('https://www.zahya.tech/api/webhooks/zernio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+      body: raw,
+    });
+  };
+
+  // Case A: Zernio v1 webhook delivers attachment with originalType=story_reply & CDN URL (no storyReply field)
+  const sentA: Array<{ text: string; buttons?: Array<{ type: string; title: string; url?: string }> }> = [];
+  const resA = await handleZernioWebhook(
+    await makeSignedReq({
+      id: 'evt_story_att_1',
+      event: 'message.received',
+      account: { id: 'acc_sf', platform: 'instagram' },
+      message: {
+        id: 'm_story_att_1',
+        conversationId: 'thr_story_fallback_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: 'u_sf_1', name: 'Almotaman', username: 'sd_saas' },
+        text: 'عرض',
+        attachments: [{ type: 'image', originalType: 'story_reply', url: 'https://cdn.fbsbx.com/story_thumb.jpg' }],
+      },
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: 'sec_test', AUTH_SECRET: 'auth_sec' },
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      sendStructuredReply: async ({ payload }) => {
+        sentA.push(payload);
+        return true;
+      },
+    },
+  );
+  assert.equal(resA.status, 200);
+  assert.equal(sentA.length, 1);
+  assert.match(sentA[0].text, /full offer test/);
+  assert.equal(sentA[0].buttons?.[0]?.title, 'احجزي العرض الان');
+  assert.match(sentA[0].buttons?.[0]?.url || '', /svc=ofr_full&open=1&ig_t=/);
+  assert.equal(igAutomationRules[0].trigger_count, 1);
+
+  // Case B: Webhook omitted storyReply completely, Inbox API lookup finds story_reply context
+  const sentB: Array<{ text: string; buttons?: Array<{ type: string; title: string; url?: string }> }> = [];
+  await handleZernioWebhook(
+    await makeSignedReq({
+      id: 'evt_story_inbox_2',
+      event: 'message.received',
+      account: { id: 'acc_sf', platform: 'instagram' },
+      message: {
+        id: 'm_story_inbox_2',
+        conversationId: 'thr_story_fallback_2',
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: 'u_sf_2', name: 'Nour' },
+        text: 'عرض',
+      },
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: 'sec_test', AUTH_SECRET: 'auth_sec', ZERNIO_API_KEY: 'z_live' },
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      resolveFallbackStoryReply: async () => ({ storyId: 'story_inbox_99' }),
+      sendStructuredReply: async ({ payload }) => {
+        sentB.push(payload);
+        return true;
+      },
+    },
+  );
+  assert.equal(sentB.length, 1);
+  assert.match(sentB[0].buttons?.[0]?.url || '', /svc=ofr_full/);
+  assert.equal(igAutomationRules[0].trigger_count, 2);
+  assert.equal(conversations.find((c) => c.sender_id === 'u_sf_2')?.state, 'awaiting_service');
+});
+
+test('Promo word "عرض" rejects AI hallucinated today date_hint and matches linked Story Offer DM safely without hijacking normal bookings', async () => {
+  assert.equal(hasExplicitDateCueInMessage('عرض', '2026-12-28'), false);
+  assert.equal(hasExplicitDateCueInMessage('عايز احجز عرض وبكره', '2026-12-28'), true);
+
+  const offerRow: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'ofr_1',
+    provider_id: 'prv_no_hallucinate',
+    title: 'full offer test',
+    category: 'Offers',
+    item_type: 'offer',
+    badge_label: 'عرض خاص',
+    price_egp: 999,
+    prices_json: '{"EGP":999}',
+    original_prices_json: '{"EGP":1500}',
+    duration_minutes: 45,
+  };
+  const services: Service[] = [mapServiceRow(offerRow)];
+  const guarded = sanitizeParsedAiExtraction(
+    { intent: 'book', service_index: 1, service_hint: 'full offer test', date_hint: '2026-12-28', time_hint: null, handoff: false },
+    services,
+    '2026-12-28',
+    'عرض',
+  );
+  assert.equal(guarded.date_hint, null);
+
+  const nhProvider: ProviderRow = {
+    ...RASHMA_SALON,
+    id: 'prv_no_hallucinate',
+    slug: 'lubna-promo',
+    name: 'rashma_piercings',
+    plan_tier: 'pro',
+    pro_expires_at: '2027-01-01T00:00:00.000Z',
+  };
+  const { db, igAutomationRules, conversations } = createInMemoryZernioDb({
+    providers: [nhProvider],
+    services: [offerRow],
+    connections: [
+      {
+        id: 'zc_nh',
+        store_slug: 'lubna-promo',
+        zernio_profile_id: 'prof_nh',
+        zernio_account_id: 'acc_nh',
+        ig_handle: 'rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  // Seed prior booked state (matching screenshot!)
+  conversations.push({
+    id: 'dm_prev_booked',
+    store_slug: 'lubna-promo',
+    zernio_account_id: 'acc_nh',
+    sender_id: 'u_nh_1',
+    thread_id: 'thr_nh_1',
+    state: 'booked',
+    draft_service_id: '',
+    draft_date: '',
+    draft_time: '',
+    handoff_paused: 0,
+    last_message_at: '2026-12-28T20:00:00.000Z',
+    last_inbound_message_id: '',
+    last_reply_text: 'booked',
+    last_reply_at: '2026-12-28T20:00:00.000Z',
+    preferred_lang: 'ar',
+    menu_page: 0,
+    sender_name: 'Almotaman',
+    sender_username: 'sd_saas',
+    last_message_text: 'ok',
+    handoff_reason: '',
+    last_booking_id: 'bk_old',
+  });
+
+  igAutomationRules.push({
+    id: 'igr_nh_1',
+    provider_id: 'prv_no_hallucinate',
+    store_slug: 'lubna-promo',
+    rule_name: 'full offer test (Story)',
+    trigger_type: 'story_reply',
+    target_post_id: '',
+    target_post_label: '',
+    match_mode: 'contains',
+    keywords: 'عرض, حجز, سعر, 🔥, 😍, book',
+    linked_offer_id: 'ofr_1',
+    reply_dm_text: 'Hi {name} ✨\n{offer_title} — {offer_price}\nTap below 👇',
+    public_comment_reply: '',
+    cta_button_label: 'احجزي العرض الان',
+    is_active: 1,
+    priority: 10,
+    trigger_count: 0,
+    last_triggered_at: '',
+    created_at: '2026-12-28T10:00:00.000Z',
+    updated_at: '2026-12-28T10:00:00.000Z',
+  });
+
+  const makeSignedNh = async (bodyObj: Record<string, unknown>) => {
+    const raw = JSON.stringify(bodyObj);
+    const sig = await computeZernioSignature(raw, 'sec_test');
+    return new Request('https://www.zahya.tech/api/webhooks/zernio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+      body: raw,
+    });
+  };
+
+  const sentDms: Array<{ text: string; buttons?: Array<{ type: string; title: string; url?: string }> }> = [];
+  const fakeAi = {
+    run: async () => ({
+      response: JSON.stringify({
+        intent: 'book',
+        service_index: 1,
+        service_hint: 'full offer test',
+        date_hint: '2026-12-28',
+        time_hint: null,
+        handoff: false,
+      }),
+    }),
+  };
+
+  // Even when webhook AND Inbox return NO storyReply, "عرض" sends Offer DM + booking URL button instead of fake "2026-12-28" slots!
+  await handleZernioWebhook(
+    await makeSignedNh({
+      id: 'evt_nh_1',
+      event: 'message.received',
+      account: { id: 'acc_nh', platform: 'instagram' },
+      message: {
+        id: 'm_nh_1',
+        conversationId: 'thr_nh_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: 'u_nh_1', name: 'Almotaman' },
+        text: 'عرض',
+      },
+    }),
+    { DB: db, AI: fakeAi, ZERNIO_WEBHOOK_SECRET: 'sec_test', AUTH_SECRET: 'auth_sec' },
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      nowOverride: { cairoDate: '2026-12-28', cairoMinutes: 1350, nowIso: '2026-12-28T20:33:18.772Z' },
+      sendStructuredReply: async ({ payload }) => {
+        sentDms.push(payload);
+        return true;
+      },
+    },
+  );
+  assert.equal(sentDms.length, 1);
+  assert.doesNotMatch(sentDms[0].text, /للأسف مفيش مواعيد|28-12-2026|2026-12-28/);
+  assert.match(sentDms[0].buttons?.[0]?.url || '', /svc=ofr_1&open=1&ig_t=/);
+  assert.equal(sentDms[0].buttons?.[0]?.title, 'احجزي العرض الان');
+});
+
+test('Comment auto-reply status notes never mention Zernio or technical webhook jargon to merchants', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        webhooks: [{ id: 'wh_1', url: 'https://www.zahya.tech/api/webhooks/zernio', events: ['message.received'], isActive: true }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )) as typeof fetch;
+
+  try {
+    const res = await checkAndSyncZernioCommentWebhook('test_key', { syncIfMissing: true });
+    assert.equal(res.commentEnabled, true);
+    assert.doesNotMatch(res.statusNote, /zernio|webhook|comment\.received/i);
+    assert.match(res.statusNote, /Zahya/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  let receivedSyncFlag: boolean | undefined;
+  const uiCleanProv: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_ui_1',
+    slug: 'ui-clean',
+    name: 'UI Clean',
+    plan_tier: 'pro',
+    pro_expires_at: '2027-01-01T00:00:00.000Z',
+  };
+  const { db } = createInMemoryZernioDb({
+    providers: [uiCleanProv],
+    services: [HAIR_SERVICE],
+    connections: [
+      {
+        id: 'zc_ui_1',
+        store_slug: 'ui-clean',
+        zernio_profile_id: 'p_1',
+        zernio_account_id: 'a_1',
+        ig_handle: 'uiclean',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+  await handleAdminIgGrowthRoutes(
+    new Request('https://zahya.tech/api/admin/ig-growth', { method: 'GET' }),
+    { DB: db, ZERNIO_API_KEY: 'live_key' },
+    {
+      clerkUserId: 'user_ui_1',
+      email: uiCleanProv.email,
+      provider: uiCleanProv,
+      authSource: 'clerk',
+      accessType: 'owner',
+      roleName: 'Owner',
+      permissions: ['manage_settings'],
+      teamMember: null,
+    },
+    '/api/admin/ig-growth',
+    'GET',
+    async () => {},
+    {
+      checkWebhook: async (_key: string, opts?: { syncIfMissing?: boolean }) => {
+        receivedSyncFlag = opts?.syncIfMissing;
+        return { commentEnabled: true, statusNote: 'Automatic comment replies are active on Zahya.' };
+      },
+    },
+  );
+  assert.equal(receivedSyncFlag, true);
+});
+
 
 
 

@@ -19,18 +19,22 @@ import {
 import {
   DEFAULT_DM_INTENT_MODEL,
   extractDmIntentWithAi,
+  hasExplicitDateCueInMessage,
   processDueGreetingFollowups,
   sanitizeParsedAiExtraction,
 } from '../src/worker/dmBookingBot.ts';
 import { handleAdminCreateManualBookingRoute } from '../src/worker/index.ts';
 import {
+  checkAndSyncZernioCommentWebhook,
   computeZernioSignature,
+  extractStoryReplyFromObjects,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
   sendInstagramBookingSubmittedAckIfLinked,
   sendInstagramQrPassOnConfirmIfLinked,
+  syncZernioInstagramIceBreakers,
 } from '../src/worker/zernio.ts';
 import { signIgBookingContextToken, verifyIgBookingContextToken } from '../src/worker/igLinkToken.ts';
 
@@ -1941,3 +1945,73 @@ await sendSigned(
 assert.equal(storyPayloads.length, 2);
 assert.match(storyPayloads[1].buttons?.[0]?.url || '', /svc=ofr_verify_1/);
 console.log('[PASS] 30. Story Reply Auto-DM & Instagram Ice Breaker Offer routing verified');
+
+// 31. Verify syncZernioInstagramIceBreakers uses snake_case `ice_breakers` on Zernio v1 & checkAndSyncZernioCommentWebhook hides Zernio/webhook jargon
+let ibRequestPayload = null;
+const origFetchVerify = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  if (String(url).includes('instagram-ice-breakers')) {
+    ibRequestPayload = JSON.parse(String(init?.body || '{}'));
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  return new Response(
+    JSON.stringify({ webhooks: [{ id: 'w1', url: 'https://www.zahya.tech/api/webhooks/zernio', events: ['comment.received'], isActive: true }] }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+};
+try {
+  const ibSyncOut = await syncZernioInstagramIceBreakers('k_v', ACCOUNT_ID, [
+    { question: '✨ Prices & Instant Booking', payload: 'ZAHYA_IB_BOOK' },
+  ]);
+  assert.equal(ibSyncOut.ok, true);
+  assert.equal(Array.isArray(ibRequestPayload?.ice_breakers), true);
+  assert.equal(ibRequestPayload?.iceBreakers, undefined);
+
+  const whFriendly = await checkAndSyncZernioCommentWebhook('k_v', { syncIfMissing: false });
+  assert.equal(whFriendly.commentEnabled, true);
+  assert.equal(/zernio|webhook|comment\.received/i.test(whFriendly.statusNote), false);
+} finally {
+  globalThis.fetch = origFetchVerify;
+}
+console.log('[PASS] 31. Ice Breakers snake_case payload & Zahya-only comment status verified');
+
+// 32. Verify v1 Story Reply fallback, "عرض" promo keyword safety, and no hallucinated today date
+assert.equal(hasExplicitDateCueInMessage('عرض', '2026-12-28'), false);
+assert.ok(extractStoryReplyFromObjects({ attachments: [{ type: 'image', originalType: 'story_reply', url: 'https://cdn.example/s.jpg' }] }));
+const promoReplyPayloads = [];
+const promoRes = await sendSigned(
+  {
+    id: 'evt_v_story_promo_32',
+    event: 'message.received',
+    account: { id: ACCOUNT_ID, platform: 'instagram' },
+    message: {
+      id: 'm_v_story_promo_32',
+      conversationId: 'thr_v_story_promo_32',
+      platform: 'instagram',
+      direction: 'incoming',
+      sender: { id: 'u_promo_32', name: 'Mona' },
+      text: 'عرض',
+    },
+  },
+  undefined,
+  {
+    nowOverride: { cairoDate: '2026-12-28', cairoMinutes: 1350, nowIso: '2026-12-28T20:40:00.000Z' },
+    resolveFallbackStoryReply: async () => ({ storyId: 'story_v_9' }),
+    sendStructuredReply: async ({ payload }) => {
+      promoReplyPayloads.push(payload);
+      return true;
+    },
+  },
+);
+assert.equal(promoRes.status, 200);
+assert.equal(promoReplyPayloads.length, 1);
+assert.match(promoReplyPayloads[0].buttons?.[0]?.url || '', /svc=ofr_verify_1&open=1/);
+const guardedVerify = sanitizeParsedAiExtraction(
+  { intent: 'book', service_index: 1, service_hint: 'Summer Glow Package', date_hint: '2026-12-28', time_hint: null, handoff: false },
+  [],
+  '2026-12-28',
+  'عرض',
+);
+assert.equal(guardedVerify.date_hint, null);
+console.log('[PASS] 32. Story Reply fallback & zero today-date hallucination on "عرض" verified');
+

@@ -242,7 +242,7 @@ export function IgGrowthPanel({
     });
   }
 
-  async function loadPostsFromZernio() {
+  async function loadRecentInstagramPosts() {
     setLoadingPosts(true);
     onError('');
     try {
@@ -335,15 +335,15 @@ export function IgGrowthPanel({
         statusNote?: string;
         error?: string;
       };
-      if (!res.ok) throw new Error(data.error || 'Failed to sync comment webhook.');
+      if (!res.ok) throw new Error(data.error || 'Could not enable automatic comment replies right now.');
       await loadGrowthState();
       if (data.commentEnabled) {
-        await onSaved('Comment-to-DM webhook verified & enabled!');
+        await onSaved('Automatic comment replies are now active on Zahya!');
       } else {
-        onError(data.statusNote || 'Enable comment.received in Zernio Webhooks settings.');
+        onError(data.statusNote || 'Could not enable automatic comment replies on Zahya yet. Please try again.');
       }
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Webhook sync failed.');
+      onError(err instanceof Error ? err.message : 'Could not enable automatic comment replies.');
     } finally {
       setSyncingWebhook(false);
     }
@@ -600,8 +600,8 @@ export function IgGrowthPanel({
               <span className="flex items-center gap-1.5 font-medium">
                 {state.webhookCommentEnabled ? <CheckCircle2 size={14} /> : <Sparkles size={14} />}
                 {state.webhookCommentEnabled
-                  ? 'Comment webhook (`comment.received`) is active on Zernio ✅'
-                  : state.webhookStatusNote || 'Click Sync Webhook to enable `comment.received` events on Zernio.'}
+                  ? 'Automatic comment replies are active on Zahya ✅'
+                  : state.webhookStatusNote || 'Turn on automatic comment replies so Zahya messages followers as soon as they comment.'}
               </span>
               {!state.webhookCommentEnabled && (
                 <button
@@ -611,7 +611,7 @@ export function IgGrowthPanel({
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-amber-100"
                 >
                   <RefreshCw size={11} className={syncingWebhook ? 'animate-spin' : ''} />
-                  {syncingWebhook ? 'Syncing…' : 'Enable Comment Webhook'}
+                  {syncingWebhook ? 'Turning On…' : 'Turn On Comment Replies'}
                 </button>
               )}
             </div>
@@ -1074,7 +1074,7 @@ export function IgGrowthPanel({
                     <label className="field-label mb-0">2. Which Post or Reel?</label>
                     <button
                       type="button"
-                      onClick={() => void loadPostsFromZernio()}
+                      onClick={() => void loadRecentInstagramPosts()}
                       disabled={loadingPosts || !state?.isConnected}
                       className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-stone-50 disabled:opacity-50"
                     >

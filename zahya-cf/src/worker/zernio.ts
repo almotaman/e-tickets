@@ -755,49 +755,53 @@ export async function syncZernioInstagramIceBreakers(
   accountId: string,
   iceBreakers: Array<{ question: string; payload: string }>,
 ): Promise<{ ok: boolean; error?: string }> {
-  const cleanItems = iceBreakers.slice(0, 4).map((item) => ({
-    question: sliceSafeUnicode(item.question.trim(), 80),
-    payload: item.payload.trim(),
-  }));
+  const cleanItems = iceBreakers
+    .slice(0, 4)
+    .map((item) => ({
+      question: sliceSafeUnicode(item.question.trim(), 80),
+      payload: item.payload.trim(),
+    }))
+    .filter((item) => item.question && item.payload);
 
-  const v2Res = await zernioFetchJson(
-    apiKey,
-    `/accounts/${encodeURIComponent(accountId)}/messaging-profile`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ iceBreakers: cleanItems }),
-    },
-    ZERNIO_API_V2_BASE,
-  ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }));
+  // Zernio v1 /accounts/{accountId}/instagram-ice-breakers validates snake_case `ice_breakers` (DELETE when cleared)
+  const v1Res =
+    cleanItems.length === 0
+      ? await zernioFetchJson(
+          apiKey,
+          `/accounts/${encodeURIComponent(accountId)}/instagram-ice-breakers`,
+          { method: 'DELETE' },
+        ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }))
+      : await zernioFetchJson(
+          apiKey,
+          `/accounts/${encodeURIComponent(accountId)}/instagram-ice-breakers`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ ice_breakers: cleanItems }),
+          },
+        ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }));
 
-  if (v2Res.ok) return { ok: true };
+  if (v1Res.ok) return { ok: true };
 
-  if (v2Res.status === 404 || v2Res.status === 405 || v2Res.status === 0) {
-    const v1Res =
-      cleanItems.length === 0
-        ? await zernioFetchJson(
-            apiKey,
-            `/accounts/${encodeURIComponent(accountId)}/instagram-ice-breakers`,
-            { method: 'DELETE' },
-          ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }))
-        : await zernioFetchJson(
-            apiKey,
-            `/accounts/${encodeURIComponent(accountId)}/instagram-ice-breakers`,
-            {
-              method: 'PUT',
-              body: JSON.stringify({ iceBreakers: cleanItems }),
-            },
-          ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }));
-    if (v1Res.ok) return { ok: true };
+  if (v1Res.status === 404 || v1Res.status === 405 || v1Res.status === 0) {
+    const v2Res = await zernioFetchJson(
+      apiKey,
+      `/accounts/${encodeURIComponent(accountId)}/messaging-profile`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ iceBreakers: cleanItems }),
+      },
+      ZERNIO_API_V2_BASE,
+    ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }));
+    if (v2Res.ok) return { ok: true };
     return {
       ok: false,
-      error: extractZernioErrorMessage(v1Res.data) || `Instagram Ice Breakers sync failed (${v1Res.status || 'network'}).`,
+      error: extractZernioErrorMessage(v2Res.data) || `Instagram Ice Breakers sync failed (${v2Res.status || 'network'}).`,
     };
   }
 
   return {
     ok: false,
-    error: extractZernioErrorMessage(v2Res.data) || `Instagram Ice Breakers sync failed (${v2Res.status}).`,
+    error: extractZernioErrorMessage(v1Res.data) || `Instagram Ice Breakers sync failed (${v1Res.status}).`,
   };
 }
 
@@ -897,7 +901,7 @@ export async function checkAndSyncZernioCommentWebhook(
   if (hooks.length === 0) {
     return {
       commentEnabled: false,
-      statusNote: 'No active webhook configuration returned by Zernio.',
+      statusNote: 'Automatic comment replies are not active yet. Click "Turn On Comment Replies" to enable them on Zahya.',
     };
   }
   const zahyaHook =
@@ -907,7 +911,7 @@ export async function checkAndSyncZernioCommentWebhook(
     ? zahyaHook.events.map((e) => String(e).trim())
     : [];
   if (isEnabled && rawEvents.includes('comment.received')) {
-    return { commentEnabled: true, statusNote: 'Comment webhook is active.' };
+    return { commentEnabled: true, statusNote: 'Automatic comment replies are active on Zahya.' };
   }
 
   if (opts?.syncIfMissing) {
@@ -925,7 +929,7 @@ export async function checkAndSyncZernioCommentWebhook(
       body: JSON.stringify(updateBody),
     }).catch(() => emptyRes);
     if (put1.ok) {
-      return { commentEnabled: true, statusNote: 'Added comment.received to Zernio webhook.' };
+      return { commentEnabled: true, statusNote: 'Automatic comment replies are now active on Zahya.' };
     }
     if (hookId) {
       const put2 = await zernioFetchJson(apiKey, `/webhooks/${encodeURIComponent(hookId)}`, {
@@ -933,19 +937,18 @@ export async function checkAndSyncZernioCommentWebhook(
         body: JSON.stringify(updateBody),
       }).catch(() => emptyRes);
       if (put2.ok) {
-        return { commentEnabled: true, statusNote: 'Added comment.received to Zernio webhook.' };
+        return { commentEnabled: true, statusNote: 'Automatic comment replies are now active on Zahya.' };
       }
     }
     return {
       commentEnabled: false,
-      statusNote:
-        'Webhook exists in Zernio without comment.received selected; enable comment.received in Zernio Dashboard Webhooks.',
+      statusNote: 'Could not enable automatic comment replies on Zahya yet. Please try again in a moment.',
     };
   }
 
   return {
     commentEnabled: false,
-    statusNote: 'comment.received webhook event is not enabled yet.',
+    statusNote: 'Automatic comment replies are not turned on yet.',
   };
 }
 
@@ -2518,7 +2521,7 @@ export async function handleAdminIgGrowthRoutes(
     let webhookStatusNote = '';
     if (isProActive && conn?.zernio_account_id && env.ZERNIO_API_KEY) {
       const checkFn = deps.checkWebhook ?? checkAndSyncZernioCommentWebhook;
-      const whStatus = await checkFn(env.ZERNIO_API_KEY, { syncIfMissing: false });
+      const whStatus = await checkFn(env.ZERNIO_API_KEY, { syncIfMissing: true });
       webhookCommentEnabled = whStatus.commentEnabled;
       webhookStatusNote = whStatus.statusNote;
     }
@@ -3281,6 +3284,167 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
   return { sent: true, checkInUrl, threadId };
 }
 
+export type ExtractedStoryReply = {
+  storyId: string;
+  storyUrl?: string;
+  linkStickerUrl?: string;
+};
+
+function asRecordObj(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+}
+
+export function extractStoryReplyFromObjects(sources: {
+  msgObj?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  msgMeta?: Record<string, unknown>;
+  attachments?: Array<Record<string, unknown> | null>;
+}): ExtractedStoryReply | undefined {
+  const { msgObj, payload, msgMeta, attachments } = sources;
+  const payloadData = asRecordObj(payload?.data);
+  const msgPlatformSpec = asRecordObj(msgObj?.platformSpecific);
+  const metaPlatformSpec = asRecordObj(msgMeta?.platformSpecific);
+  const msgReplyTo = asRecordObj(msgObj?.replyTo) ?? asRecordObj(msgObj?.reply_to);
+  const metaReplyTo = asRecordObj(msgMeta?.replyTo) ?? asRecordObj(msgMeta?.reply_to);
+  const specReplyTo =
+    asRecordObj(msgPlatformSpec?.replyTo) ??
+    asRecordObj(msgPlatformSpec?.reply_to) ??
+    asRecordObj(metaPlatformSpec?.replyTo) ??
+    asRecordObj(metaPlatformSpec?.reply_to);
+
+  const candidateObj =
+    asRecordObj(msgObj?.storyReply) ??
+    asRecordObj(msgObj?.story_reply) ??
+    asRecordObj(payload?.storyReply) ??
+    asRecordObj(payload?.story_reply) ??
+    asRecordObj(payloadData?.storyReply) ??
+    asRecordObj(msgMeta?.storyReply) ??
+    asRecordObj(msgMeta?.story_reply) ??
+    asRecordObj(msgMeta?.story) ??
+    asRecordObj(msgObj?.story) ??
+    asRecordObj(msgReplyTo?.story) ??
+    asRecordObj(metaReplyTo?.story) ??
+    asRecordObj(specReplyTo?.story);
+
+  if (candidateObj) {
+    const storyId = String(candidateObj.storyId ?? candidateObj.story_id ?? candidateObj.id ?? '').trim();
+    const storyUrl = String(
+      candidateObj.storyUrl ?? candidateObj.story_url ?? candidateObj.url ?? candidateObj.cdn_url ?? '',
+    ).trim();
+    const linkStickerUrl = String(
+      candidateObj.linkStickerUrl ?? candidateObj.link_sticker_url ?? candidateObj.link ?? '',
+    ).trim();
+    return {
+      storyId,
+      ...(storyUrl ? { storyUrl } : {}),
+      ...(linkStickerUrl ? { linkStickerUrl } : {}),
+    };
+  }
+
+  if (Array.isArray(attachments)) {
+    for (const att of attachments) {
+      if (!att) continue;
+      const aType = String(att.type ?? att.originalType ?? '').trim().toLowerCase();
+      const origType = String(att.originalType ?? '').trim().toLowerCase();
+      const attPayload = asRecordObj(att.payload);
+      const attStoryId = String(
+        att.storyId ?? att.story_id ?? attPayload?.storyId ?? attPayload?.story_id ?? '',
+      ).trim();
+      const attUrl = String(
+        att.storyUrl ?? att.url ?? attPayload?.url ?? attPayload?.storyUrl ?? '',
+      ).trim();
+      const attLink = String(att.linkStickerUrl ?? attPayload?.linkStickerUrl ?? '').trim();
+      if (
+        aType === 'story_reply' ||
+        aType === 'story_mention' ||
+        aType === 'story' ||
+        origType === 'story_reply' ||
+        origType === 'story_mention' ||
+        origType === 'story' ||
+        Boolean(attStoryId) ||
+        Boolean(attPayload?.story)
+      ) {
+        return {
+          storyId: attStoryId,
+          ...(attUrl ? { storyUrl: attUrl } : {}),
+          ...(attLink ? { linkStickerUrl: attLink } : {}),
+        };
+      }
+    }
+  }
+
+  if (
+    msgMeta?.isStoryReply === true ||
+    msgObj?.isStoryReply === true ||
+    msgMeta?.replyType === 'story_reply' ||
+    String(msgObj?.messageType ?? msgMeta?.messageType ?? '').trim().toLowerCase() === 'story_reply'
+  ) {
+    return { storyId: '' };
+  }
+
+  return undefined;
+}
+
+async function resolveZernioStoryReplyContext(
+  apiKey: string,
+  params: {
+    conversationId: string;
+    platformMessageId?: string;
+    messageId?: string;
+    accountId: string;
+    text?: string;
+  },
+): Promise<ExtractedStoryReply | null> {
+  if (!apiKey || !params.conversationId || !params.accountId) return null;
+  try {
+    const listRes = await zernioFetchJson(
+      apiKey,
+      `/inbox/conversations/${encodeURIComponent(params.conversationId)}/messages?accountId=${encodeURIComponent(params.accountId)}&limit=5`,
+      { method: 'GET', signal: AbortSignal.timeout(2000) },
+    );
+    if (!listRes.ok) return null;
+    const dataObj = asRecordObj(listRes.data);
+    const nestedData = asRecordObj(dataObj?.data);
+    const rawMessages = Array.isArray(dataObj?.messages)
+      ? dataObj.messages
+      : Array.isArray(nestedData?.messages)
+        ? nestedData.messages
+        : Array.isArray(listRes.data)
+          ? listRes.data
+          : [];
+    const msgs = rawMessages
+      .map((m) => asRecordObj(m))
+      .filter((m): m is Record<string, unknown> => Boolean(m));
+    const wantIds = [params.platformMessageId, params.messageId]
+      .map((x) => (x || '').trim())
+      .filter(Boolean);
+    const wantText = (params.text || '').trim();
+
+    let matchedMsg = msgs.find((m) => {
+      const ids = [m.platformMessageId, m.messageId, m.id, m._id, m.mid]
+        .map((x) => String(x ?? '').trim())
+        .filter(Boolean);
+      return wantIds.some((w) => ids.includes(w));
+    });
+    if (!matchedMsg && wantText) {
+      matchedMsg = msgs.find((m) => {
+        const dir = String(m.direction ?? '').trim().toLowerCase();
+        if (dir === 'outgoing') return false;
+        return String(m.text ?? m.body ?? '').trim() === wantText;
+      });
+    }
+    if (!matchedMsg) return null;
+
+    const meta = { ...(asRecordObj(matchedMsg.metadata) ?? {}) };
+    const atts = Array.isArray(matchedMsg.attachments)
+      ? matchedMsg.attachments.map((a) => asRecordObj(a))
+      : [];
+    return extractStoryReplyFromObjects({ msgObj: matchedMsg, msgMeta: meta, attachments: atts }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export interface WebhookDeps {
   sendReply?: (input: { conversationId: string; accountId: string; message: string }) => Promise<boolean>;
   sendStructuredReply?: (input: {
@@ -3307,6 +3471,14 @@ export interface WebhookDeps {
   onTimingLog?: (entry: Record<string, unknown>) => void;
   aiTimeoutMs?: number;
   fetchAttachmentBytes?: (url: string) => Promise<Uint8Array | null>;
+  resolveFallbackStoryReply?: (params: {
+    conversationId: string;
+    accountId: string;
+    storeSlug: string;
+    platformMessageId: string;
+    messageId: string;
+    text: string;
+  }) => Promise<ExtractedStoryReply | null>;
 }
 
 function parseTimestampIso(raw: unknown): string | null {
@@ -3930,6 +4102,17 @@ export async function handleZernioWebhook(
       const url = String(att.url ?? '').trim();
       if (!/^https?:\/\//i.test(url)) return false;
       const aType = String(att.type ?? att.originalType ?? '').trim().toLowerCase();
+      const origType = String(att.originalType ?? '').trim().toLowerCase();
+      if (
+        aType === 'story_reply' ||
+        aType === 'story_mention' ||
+        aType === 'story' ||
+        origType === 'story_reply' ||
+        origType === 'story_mention' ||
+        origType === 'story'
+      ) {
+        return false;
+      }
       const mime = String(att.mimeType ?? '').trim().toLowerCase();
       if (aType === 'image' || aType === 'photo' || mime.startsWith('image/')) return true;
       if ((!aType || aType === 'file') && /\.(jpe?g|png|webp|gif|heic|heif|avif)(?:\?|$)/i.test(url)) return true;
@@ -3942,23 +4125,12 @@ export async function handleZernioWebhook(
       : '';
     const platformMessageId = String(msgObj.platformMessageId ?? msgObj.mid ?? '').trim();
     const rawMsgText = String(msgObj.text ?? msgObj.body ?? '').trim();
-    const rawStoryReply =
-      msgObj.storyReply && typeof msgObj.storyReply === 'object' && !Array.isArray(msgObj.storyReply)
-        ? (msgObj.storyReply as Record<string, unknown>)
-        : payload.storyReply && typeof payload.storyReply === 'object' && !Array.isArray(payload.storyReply)
-          ? (payload.storyReply as Record<string, unknown>)
-          : null;
-    const storyReply = rawStoryReply
-      ? {
-          storyId: String(rawStoryReply.storyId ?? '').trim(),
-          ...(typeof rawStoryReply.storyUrl === 'string' && rawStoryReply.storyUrl.trim()
-            ? { storyUrl: rawStoryReply.storyUrl.trim() }
-            : {}),
-          ...(typeof rawStoryReply.linkStickerUrl === 'string' && rawStoryReply.linkStickerUrl.trim()
-            ? { linkStickerUrl: rawStoryReply.linkStickerUrl.trim() }
-            : {}),
-        }
-      : undefined;
+    const storyReply = extractStoryReplyFromObjects({
+      msgObj,
+      payload,
+      msgMeta,
+      attachments: normalizedAttachments,
+    });
     const text = rawMsgText || postbackTitle || postbackPayload;
     if (!text && !postbackPayload && !attachmentUrl && !storyReply) return json({ ok: true, ignored: 'empty_text' });
 
@@ -4076,6 +4248,26 @@ export async function handleZernioWebhook(
                     attachmentIndex: imageAttachmentIndex,
                   })
               : undefined,
+          resolveFallbackStoryReply:
+            !storyReply && !postbackPayload && !attachmentUrl && threadId && (deps.resolveFallbackStoryReply || env.ZERNIO_API_KEY)
+              ? () =>
+                  deps.resolveFallbackStoryReply
+                    ? deps.resolveFallbackStoryReply({
+                        conversationId: threadId,
+                        accountId,
+                        storeSlug: conn.store_slug,
+                        platformMessageId,
+                        messageId: inboundMsgId,
+                        text,
+                      })
+                    : resolveZernioStoryReplyContext(env.ZERNIO_API_KEY!, {
+                        conversationId: threadId,
+                        platformMessageId,
+                        messageId: inboundMsgId,
+                        accountId,
+                        text,
+                      })
+              : undefined,
         },
       );
 
@@ -4175,6 +4367,7 @@ export async function handleZernioWebhook(
         zernio_send_ms: zernioSendMs,
         total_turn_ms: Math.max(0, Date.now() - turnStartMs),
         action: outcome.action,
+        has_story_reply: Boolean(storyReply),
         coalesced: Boolean(outcome.coalesced || mergedDuringTurn),
         skipped: outcome.action === 'skipped' || outcome.action === 'suppressed_paused',
       });
