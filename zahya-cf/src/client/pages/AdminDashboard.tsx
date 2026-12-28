@@ -35,7 +35,6 @@ import { AdminOffersTab } from '../components/AdminOffersTab.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
 import { CurrencyPicker } from '../components/CurrencyControls.tsx';
-import { DmMessageEditorCard } from '../components/DmMessageEditorCard.tsx';
 import { IgGrowthPanel } from '../components/IgGrowthPanel.tsx';
 import { InstagramConnectCard } from '../components/InstagramConnectCard.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
@@ -1559,33 +1558,32 @@ function InstagramTab({
         adminFetch={adminFetch}
         onSaved={onSaved}
         onError={onError}
+        autoMessagesExtra={
+          <form onSubmit={saveDelay} className="border-t border-stone-200 pt-5 space-y-3 text-xs">
+            <div>
+              <label className="block text-sm font-semibold text-ink">
+                Instagram DM no-reply handoff alert delay (minutes)
+              </label>
+              <p className="mt-1 text-xs leading-5 text-stone-600">
+                When a client receives the greeting menu on Instagram DM and does not pick a service within this many minutes, Zahya alerts you in Schedule (set to 0 to turn off).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="number"
+                min={0}
+                max={1440}
+                value={greetingFollowupMinutes}
+                onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
+                className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-2 text-ink"
+              />
+              <button type="submit" disabled={savingDelay} className="primary-button bg-ink text-xs">
+                {savingDelay ? 'Saving…' : 'Save Alert Delay'}
+              </button>
+            </div>
+          </form>
+        }
       />
-
-      <DmMessageEditorCard adminFetch={adminFetch} onSaved={onSaved} onError={onError} />
-
-      <form onSubmit={saveDelay} className="rounded-2xl border border-stone-200 bg-white p-6 space-y-3 text-xs">
-        <div>
-          <label className="block text-sm font-semibold text-ink">
-            Instagram DM no-reply handoff alert delay (minutes)
-          </label>
-          <p className="mt-1 text-xs leading-5 text-stone-600">
-            When a client receives the greeting menu on Instagram DM and does not pick a service within this many minutes, Zahya alerts you in Schedule (set to 0 to turn off).
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <input
-            type="number"
-            min={0}
-            max={1440}
-            value={greetingFollowupMinutes}
-            onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-            className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-2 text-ink"
-          />
-          <button type="submit" disabled={savingDelay} className="primary-button bg-ink text-xs">
-            {savingDelay ? 'Saving…' : 'Save Alert Delay'}
-          </button>
-        </div>
-      </form>
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   Instagram,
   Lock,
   MessageCircle,
+  MessageSquareText,
   Pencil,
   Plus,
   RefreshCw,
@@ -16,7 +17,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DmMessageEditorCard } from './DmMessageEditorCard.tsx';
 import {
   buildDefaultIgRuleDmText,
   IG_RULE_PRESETS,
@@ -40,7 +42,7 @@ import type {
 } from '../../shared/types.ts';
 
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-type GrowthSubTab = 'comment' | 'story_reply' | 'ice_breakers';
+type GrowthSubTab = 'comment' | 'story_reply' | 'ice_breakers' | 'auto_messages';
 
 const RULE_TOKENS = [
   { token: '{name}', label: 'Client Name' },
@@ -61,6 +63,7 @@ export function IgGrowthPanel({
   adminFetch,
   onSaved,
   onError,
+  autoMessagesExtra,
 }: {
   provider: Provider;
   offers: Service[];
@@ -72,8 +75,9 @@ export function IgGrowthPanel({
   adminFetch: AuthedFetcher;
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
+  autoMessagesExtra?: ReactNode;
 }) {
-  const [subTab, setSubTab] = useState<GrowthSubTab>('comment');
+  const [subTab, setSubTab] = useState<GrowthSubTab>(isPro ? 'comment' : 'auto_messages');
   const [state, setState] = useState<IgGrowthStateResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncingWebhook, setSyncingWebhook] = useState(false);
@@ -475,53 +479,29 @@ export function IgGrowthPanel({
     lang: defaultLang,
   });
 
-  if (!isPro) {
-    return (
-      <section className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-white p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-900">
-              <Zap size={18} />
-            </span>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-display text-xl font-medium">
-                  Comment-to-DM, Story Replies &amp; Ice Breakers
-                </h2>
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
-                  <Lock size={10} /> Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
-                </span>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-stone-600">
-                Turn every Reel, Post comment, and Instagram Story reply into instant Offer DMs with one-tap booking buttons — plus 4 tap-to-start DM Ice Breakers.
-              </p>
-            </div>
-          </div>
-          <button type="button" onClick={onOpenUpgrade} className="primary-button bg-ink text-xs">
-            <Crown size={14} /> Unlock with Zahya Pro
-          </button>
-        </div>
-      </section>
-    );
-  }
-
   return (
     <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-xl font-medium">Instagram Growth Automations</h2>
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-              <Crown size={11} /> Pro Unlocked
-            </span>
+            <h2 className="font-display text-xl font-medium">Instagram DM &amp; Growth Automations</h2>
+            {isPro ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                <Crown size={11} /> Pro Unlocked
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                <Lock size={10} /> Pro: {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs leading-5 text-stone-600">
-            Automate Reels/Post comments, Story offer replies, and instant Ice Breaker buttons — each connected directly to your Offers &amp; Services booking links.
+            Manage your Auto Messages, Reels/Post comments, Story offer replies, and Ice Breaker buttons all in one place.
           </p>
         </div>
       </div>
 
-      {!loading && state && !state.isConnected && (
+      {!loading && state && !state.isConnected && subTab !== 'auto_messages' && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
           Connect your Instagram account above when you&apos;re ready to go live. Rules &amp; Ice Breakers you save below will activate as soon as Instagram is connected.
         </div>
@@ -539,6 +519,7 @@ export function IgGrowthPanel({
           }`}
         >
           <MessageCircle size={13} /> Comment-to-DM ({commentRules.length})
+          {!isPro && <Lock size={10} className="opacity-70" />}
         </button>
         <button
           type="button"
@@ -550,6 +531,7 @@ export function IgGrowthPanel({
           }`}
         >
           <Instagram size={13} /> Story Reply Auto-DM ({storyRules.length})
+          {!isPro && <Lock size={10} className="opacity-70" />}
         </button>
         <button
           type="button"
@@ -561,11 +543,52 @@ export function IgGrowthPanel({
           }`}
         >
           <Zap size={13} /> Ice Breakers ({iceBreakers.filter((i) => i.isActive).length}/4)
+          {!isPro && <Lock size={10} className="opacity-70" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('auto_messages')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            subTab === 'auto_messages'
+              ? 'bg-ink text-white'
+              : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+          }`}
+        >
+          <MessageSquareText size={13} /> Auto Messages
         </button>
       </div>
 
+      {/* Pro lock banner for Pro-only tabs */}
+      {!isPro && subTab !== 'auto_messages' && (
+        <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-white p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-900">
+                <Zap size={18} />
+              </span>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-semibold text-ink">
+                    Comment-to-DM, Story Replies &amp; Ice Breakers
+                  </h3>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                    <Lock size={10} /> Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
+                  </span>
+                </div>
+                <p className="mt-1 text-xs leading-5 text-stone-600">
+                  Turn every Reel, Post comment, and Instagram Story reply into instant Offer DMs with one-tap booking buttons — plus 4 tap-to-start DM Ice Breakers.
+                </p>
+              </div>
+            </div>
+            <button type="button" onClick={onOpenUpgrade} className="primary-button bg-ink text-xs">
+              <Crown size={14} /> Unlock with Zahya Pro
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* SubTab 1 & 2: Comment-to-DM & Story Reply Rules */}
-      {(subTab === 'comment' || subTab === 'story_reply') && (
+      {isPro && (subTab === 'comment' || subTab === 'story_reply') && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
@@ -731,7 +754,7 @@ export function IgGrowthPanel({
       )}
 
       {/* SubTab 3: Instagram Ice Breakers */}
-      {subTab === 'ice_breakers' && (
+      {isPro && subTab === 'ice_breakers' && (
         <div className="grid gap-5 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -990,6 +1013,14 @@ export function IgGrowthPanel({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* SubTab 4: DM Auto-Reply Messages */}
+      {subTab === 'auto_messages' && (
+        <div className="space-y-6">
+          <DmMessageEditorCard embedded adminFetch={adminFetch} onSaved={onSaved} onError={onError} />
+          {autoMessagesExtra}
         </div>
       )}
 

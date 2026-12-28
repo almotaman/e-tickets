@@ -65,10 +65,12 @@ export function DmMessageEditorCard({
   adminFetch,
   onSaved,
   onError,
+  embedded = false,
 }: {
   adminFetch: AuthedFetcher;
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
+  embedded?: boolean;
 }) {
   const [data, setData] = useState<DmTemplatesApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -628,17 +630,30 @@ export function DmMessageEditorCard({
     }
   }
 
+  const WrapperTag = embedded ? 'div' : 'section';
+  const wrapperClass = embedded
+    ? 'space-y-5'
+    : 'rounded-2xl border border-stone-200 bg-white p-6 space-y-5';
+
   return (
-    <section className="rounded-2xl border border-stone-200 bg-white p-6 space-y-5">
+    <WrapperTag className={wrapperClass}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-stone-200 bg-stone-50 text-ink">
-            <MessageSquareText size={18} />
-          </span>
+          {!embedded && (
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-stone-200 bg-stone-50 text-ink">
+              <MessageSquareText size={18} />
+            </span>
+          )}
           <div>
-            <h2 className="font-display text-xl font-medium">
-              {editLang === 'ar' ? 'تخصيص رسائل الرد التلقائي على إنستغرام' : 'Instagram DM Auto-Reply Messages'}
-            </h2>
+            {embedded ? (
+              <h3 className="text-sm font-semibold text-ink">
+                {editLang === 'ar' ? 'تخصيص رسائل الرد التلقائي على إنستغرام' : 'Instagram DM Auto-Reply Messages'}
+              </h3>
+            ) : (
+              <h2 className="font-display text-xl font-medium">
+                {editLang === 'ar' ? 'تخصيص رسائل الرد التلقائي على إنستغرام' : 'Instagram DM Auto-Reply Messages'}
+              </h2>
+            )}
             <p className="mt-1 text-xs leading-5 text-stone-600">
               {editLang === 'ar'
                 ? 'عدّل نصوص الرد التلقائي من المحرر أو مباشرة داخل معاينة الموبايل — الحقول المقفولة (🔒) تتغير تلقائياً لكل حجز.'
@@ -1475,6 +1490,6 @@ export function DmMessageEditorCard({
           </div>
         </div>
       ) : null}
-    </section>
+    </WrapperTag>
   );
 }
