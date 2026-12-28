@@ -4,7 +4,6 @@ import {
   Clock3,
   Eye,
   Globe,
-  Instagram,
   Search,
   Sparkles,
   Ticket,
@@ -751,10 +750,6 @@ function BookingModal({
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState<Booking | null>(null);
   const [igAutoQrQueued, setIgAutoQrQueued] = useState(false);
-  const [igReturnHandle, setIgReturnHandle] = useState(() =>
-    (provider.instagramHandle || '').trim().replace(/^@+/, ''),
-  );
-  const [returningToIg, setReturningToIg] = useState(false);
 
   useEffect(() => {
     const fullName = user?.fullName?.trim();
@@ -853,8 +848,6 @@ function BookingModal({
       }
       if (data.igLinked) {
         setIgAutoQrQueued(true);
-        const resolvedHandle = (data.igHandle || provider.instagramHandle || '').trim().replace(/^@+/, '');
-        if (resolvedHandle) setIgReturnHandle(resolvedHandle);
         try {
           sessionStorage.removeItem(`zahya_ig_t:${provider.slug}`);
         } catch {
@@ -878,36 +871,8 @@ function BookingModal({
     }
   }
 
-  const cleanIgReturnHandle = (igReturnHandle || provider.instagramHandle || '').trim().replace(/^@+/, '');
-  const igDmChatUrl = cleanIgReturnHandle
-    ? `https://ig.me/m/${encodeURIComponent(cleanIgReturnHandle)}`
-    : '';
   const shouldHideQrUntilApproved =
     Boolean(confirmed) && igAutoQrQueued && confirmed?.bookingStatus !== 'confirmed';
-
-  useEffect(() => {
-    if (!shouldHideQrUntilApproved) return;
-    setReturningToIg(true);
-    const closeTimer = window.setTimeout(() => {
-      try {
-        window.close();
-      } catch {
-        // Browsers/in-app WebViews often ignore script close; fallback deep link below runs next.
-      }
-      if (igDmChatUrl) {
-        try {
-          window.location.href = igDmChatUrl;
-        } catch {
-          // Keep manual Open Instagram Chat button available on screen.
-        }
-      }
-    }, 350);
-    const settleTimer = window.setTimeout(() => setReturningToIg(false), 1800);
-    return () => {
-      window.clearTimeout(closeTimer);
-      window.clearTimeout(settleTimer);
-    };
-  }, [shouldHideQrUntilApproved, igDmChatUrl]);
 
   return (
     <div className="fixed inset-0 z-50">
@@ -971,51 +936,20 @@ function BookingModal({
                 </p>
               </div>
 
-              <div className="grid gap-2.5 pt-1">
-                {igDmChatUrl ? (
-                  <a
-                    href={igDmChatUrl}
-                    onClick={() => {
-                      try {
-                        window.close();
-                      } catch {
-                        // Continue navigating to ig.me/m/ handle.
-                      }
-                    }}
-                    className="primary-button w-full bg-ink"
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-center space-y-1.5">
+                <p className="inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-emerald-950">
+                  <span>{lang === 'ar' ? 'يمكنك إغلاق هذه الصفحة الآن' : 'You can close this page now'}</span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-emerald-300 bg-white text-emerald-900"
                   >
-                    <Instagram size={16} />
-                    <span>
-                      {returningToIg
-                        ? lang === 'ar'
-                          ? 'جارٍ الرجوع لمحادثة إنستغرام…'
-                          : 'Returning to Instagram chat…'
-                        : lang === 'ar'
-                          ? 'فتح محادثة إنستغرام الآن'
-                          : 'Open Instagram Chat'}
-                    </span>
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        window.close();
-                      } catch {
-                        // Ignore browser close restriction.
-                      }
-                    }}
-                    className="primary-button w-full bg-ink"
-                  >
-                    <Instagram size={16} />
-                    <span>{lang === 'ar' ? 'الرجوع لمحادثة إنستغرام' : 'Return to Instagram Chat'}</span>
-                  </button>
-                )}
-
-                <p className="text-[11px] leading-4 text-stone-500">
+                    <X size={12} />
+                  </span>
+                </p>
+                <p className="text-xs leading-5 text-emerald-900">
                   {lang === 'ar'
-                    ? 'لو الصفحة ما قفلتش تلقائياً، اضغط زر «✕» بالأعلى للرجوع فوراً إلى شات إنستغرام ومشاهدة الرسالة.'
-                    : 'If this in-app browser stays open, tap the (✕) button at the top to return straight to your DM chat.'}
+                    ? 'اضغط على علامة ✕ في أعلى الشاشة لإغلاق هذه الصفحة والعودة مباشرة إلى محادثة إنستغرام.'
+                    : 'Tap the ✕ at the top of your screen to close this page and go straight back to your Instagram chat.'}
                 </p>
               </div>
             </div>
