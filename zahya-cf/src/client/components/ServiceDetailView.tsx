@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { getCopy, type UiLang } from '../lib/i18n.ts';
+import { computeOfferSavingsPercent, getOfferOriginalPriceForCurrency } from '../../shared/igGrowth.ts';
 import {
   formatCurrency,
   formatDurationLabel,
@@ -59,6 +60,8 @@ export function ServiceDetailView({
 
   const lines = getServicePriceLines(provider, service);
   const mainLine = lines[0];
+  const origMain = mainLine && service.itemType === 'offer' ? getOfferOriginalPriceForCurrency(service, mainLine.currency) : 0;
+  const offerSavings = mainLine ? computeOfferSavingsPercent(mainLine.amount, origMain) : null;
   const depositAmount = mainLine
     ? resolveDepositForService(provider, service, mainLine.amount, mainLine.currency)
     : 0;
@@ -142,9 +145,21 @@ export function ServiceDetailView({
         <div className="space-y-4 lg:col-span-5">
           <div className="rounded-3xl border border-stone-200 bg-white p-5 sm:p-6 space-y-5">
             <div>
-              <span className="inline-block rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700">
-                {service.category}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-block rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700">
+                  {service.badgeLabel || service.category}
+                </span>
+                {offerSavings !== null && (
+                  <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                    -{offerSavings}%
+                  </span>
+                )}
+                {service.itemType === 'offer' && service.validUntil && (
+                  <span className="text-xs font-medium text-amber-800">
+                    {lang === 'ar' ? `ساري حتى ${service.validUntil}` : `Valid until ${service.validUntil}`}
+                  </span>
+                )}
+              </div>
               <h1 className="mt-3 font-display text-3xl font-medium tracking-tight text-ink sm:text-4xl">
                 {service.title}
               </h1>
@@ -154,9 +169,16 @@ export function ServiceDetailView({
             <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-2.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="text-xs font-semibold text-stone-500">{t.total}</span>
-                <span className="font-display text-2xl font-medium text-ink tabular-nums">
-                  {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
-                </span>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="font-display text-2xl font-medium text-ink tabular-nums">
+                    {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
+                  </span>
+                  {origMain > 0 && mainLine && origMain > mainLine.amount && (
+                    <span className="text-sm text-stone-400 line-through tabular-nums">
+                      {formatCurrency(origMain, mainLine.currency)}
+                    </span>
+                  )}
+                </div>
               </div>
               {mainLine && (
                 <div className="grid grid-cols-2 gap-2 border-t border-stone-200/80 pt-2.5 text-xs">

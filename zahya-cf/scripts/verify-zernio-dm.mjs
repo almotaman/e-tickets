@@ -107,6 +107,8 @@ const conversations = [];
 const bookings = [];
 const media = [];
 const messageTemplates = [];
+const igAutomationRules = [];
+const igIceBreakers = [];
 const webhookEvents = new Set();
 const turnLeases = new Map();
 const outboundReplies = [];
@@ -174,6 +176,10 @@ function evalSimpleSqlExpr(expr, consumed, currentRow) {
     const left = evalSimpleSqlExpr(coalMatch[1], consumed, currentRow);
     const right = evalSimpleSqlExpr(coalMatch[2], [], currentRow);
     return left !== null && left !== undefined && left !== '' ? left : right;
+  }
+  const incMatch = e.match(/^COALESCE\s*\(\s*(\w+)\s*,\s*0\s*\)\s*\+\s*1$/i);
+  if (incMatch && currentRow) {
+    return (Number(currentRow[incMatch[1]] ?? 0) || 0) + 1;
   }
   if (/^\w+$/.test(e) && currentRow && e in currentRow) return currentRow[e];
   return consumed[0];
@@ -250,6 +256,9 @@ const db = {
             if (norm.includes('FROM bookings WHERE id = ?')) {
               return bookings.find((b) => b.id === params[0]) ?? null;
             }
+            if (norm.includes('FROM services WHERE id = ? AND provider_id = ?')) {
+              return services.find((s) => s.id === params[0] && s.provider_id === params[1]) ?? null;
+            }
             if (norm.includes('FROM dm_turn_leases WHERE lease_key = ? AND inbound_message_id = ?')) {
               const row = turnLeases.get(String(params[0]));
               if (row && row.inbound_message_id === String(params[1])) {
@@ -304,6 +313,24 @@ const db = {
             }
             if (norm.includes('FROM services WHERE provider_id = ?')) {
               return { results: services.filter((s) => s.provider_id === params[0] && s.is_active === 1) };
+            }
+            if (norm.includes('FROM ig_automation_rules WHERE store_slug = ?')) {
+              return {
+                results: igAutomationRules.filter((r) => {
+                  if (r.store_slug !== params[0]) return false;
+                  if (norm.includes("trigger_type = 'comment'") && r.trigger_type !== 'comment') return false;
+                  if (norm.includes("trigger_type = 'story_reply'") && r.trigger_type !== 'story_reply') return false;
+                  if (norm.includes('is_active = 1') && Number(r.is_active ?? 1) !== 1) return false;
+                  return true;
+                }),
+              };
+            }
+            if (norm.includes('FROM ig_ice_breakers WHERE store_slug = ?')) {
+              return {
+                results: igIceBreakers
+                  .filter((ib) => ib.store_slug === params[0] && (!norm.includes('is_active = 1') || Number(ib.is_active ?? 1) === 1))
+                  .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0)),
+              };
             }
             if (norm.includes('FROM bookings WHERE provider_id = ? AND booking_date = ?')) {
               return {
@@ -423,7 +450,11 @@ const db = {
                     ? bookings
                     : tableName === 'media'
                       ? media
-                      : null;
+                      : tableName === 'ig_automation_rules'
+                        ? igAutomationRules
+                        : tableName === 'ig_ice_breakers'
+                          ? igIceBreakers
+                          : null;
               if (targetList) {
                 const { inner: colsInner, endIdx: colsEnd } = extractParenBlock(norm, insertMatch[0].length - 1);
                 const cols = splitTopLevel(colsInner, ',');
@@ -449,8 +480,18 @@ const db = {
               return { success: true, meta: { changes: 1 } };
             }
             const updateMatch = norm.match(/^UPDATE\s+(\w+)\s+SET\s+([\s\S]+?)\s+WHERE\s+([\s\S]+)$/i);
-            if (updateMatch && (updateMatch[1] === 'dm_conversations' || updateMatch[1] === 'bookings')) {
-              const targetRows = updateMatch[1] === 'bookings' ? bookings : conversations;
+            if (
+              updateMatch &&
+              (updateMatch[1] === 'dm_conversations' ||
+                updateMatch[1] === 'bookings' ||
+                updateMatch[1] === 'ig_automation_rules')
+            ) {
+              const targetRows =
+                updateMatch[1] === 'bookings'
+                  ? bookings
+                  : updateMatch[1] === 'ig_automation_rules'
+                    ? igAutomationRules
+                    : conversations;
               const assigns = splitTopLevel(updateMatch[2], ',').map((a) => {
                 const eqIdx = a.indexOf('=');
                 return { col: a.slice(0, eqIdx).trim(), expr: a.slice(eqIdx + 1).trim() };
@@ -1730,3 +1771,173 @@ assert.match(qrCustomH[0]?.text || '', /Confirmed for Laila at MELANIN/);
 assert.match(qrCustomH[0]?.text || '', /Silk Press & Waves/);
 assert.equal(qrCustomH[0]?.buttons?.[0].title, 'My QR Pass 🎟️');
 console.log('[PASS] 28. Option B custom welcome_menu, 20-char button caps & custom QR confirm verified');
+
+// 29. Offers & Packages + Pro Comment-to-DM + Story Reply Auto-DM + Ice Breakers verification
+providers[0].plan_tier = 'pro';
+providers[0].pro_expires_at = '2027-02-01T00:00:00.000Z';
+services.push({
+  id: 'ofr_verify_1',
+  provider_id: providers[0].id,
+  title: 'VIP Glow Package',
+  category: 'Offers',
+  item_type: 'offer',
+  badge_label: 'خصم 30%',
+  duration_minutes: 90,
+  buffer_minutes: 0,
+  currency_mode: 'EGP',
+  price_egp: 1400,
+  price_sdg: 0,
+  prices_json: '{"EGP":1400}',
+  original_prices_json: '{"EGP":2000}',
+  deposit_amount: 350,
+  image_url: '',
+  description: 'Silk press + spa mask offer.',
+  staff_ids: '[]',
+  is_active: 1,
+  sort_order: 0,
+});
+igAutomationRules.push(
+  {
+    id: 'igr_v_cmt',
+    provider_id: providers[0].id,
+    store_slug: providers[0].slug,
+    trigger_type: 'comment',
+    rule_name: 'Offer Reel',
+    target_post_id: '',
+    target_post_label: '',
+    match_mode: 'contains',
+    keywords: 'عرض, offer',
+    linked_offer_id: 'ofr_verify_1',
+    reply_dm_text: 'أهلاً {name}! تفاصيل {offer_title} بـ {offer_price} بدلاً من {original_price}',
+    public_comment_reply: 'بعتنالك العرض في الخاص 💌',
+    cta_button_label: 'احجز العرض',
+    priority: 1,
+    is_active: 1,
+    trigger_count: 0,
+    last_triggered_at: '',
+    created_at: '2026-12-28T00:00:00.000Z',
+    updated_at: '2026-12-28T00:00:00.000Z',
+  },
+  {
+    id: 'igr_v_story',
+    provider_id: providers[0].id,
+    store_slug: providers[0].slug,
+    trigger_type: 'story_reply',
+    rule_name: 'Story Promo',
+    target_post_id: '',
+    target_post_label: '',
+    match_mode: 'any',
+    keywords: '',
+    linked_offer_id: 'ofr_verify_1',
+    reply_dm_text: 'شكراً لتفاعلك {name}! عرض {offer_title} متاح الآن بـ {offer_price}',
+    public_comment_reply: '',
+    cta_button_label: 'احجز الآن',
+    priority: 1,
+    is_active: 1,
+    trigger_count: 0,
+    last_triggered_at: '',
+    created_at: '2026-12-28T00:00:00.000Z',
+    updated_at: '2026-12-28T00:00:00.000Z',
+  },
+);
+igIceBreakers.push({
+  id: 'ib_v_1',
+  provider_id: providers[0].id,
+  store_slug: providers[0].slug,
+  sort_order: 0,
+  question: '🎁 عرض VIP',
+  action_type: 'offer',
+  linked_offer_id: 'ofr_verify_1',
+  custom_reply_text: '',
+  payload_key: 'ZAHYA_IB_OFFER:ofr_verify_1',
+  is_active: 1,
+  updated_at: '2026-12-28T00:00:00.000Z',
+});
+
+const cmtPriv = [];
+const cmtPub = [];
+const cmtWhRes = await sendSigned(
+  {
+    id: 'evt_v_cmt_1',
+    event: 'comment.received',
+    account: { id: ACCOUNT_ID, platform: 'instagram' },
+    comment: {
+      id: 'cmt_v_1',
+      platformPostId: 'ig_p_1',
+      platform: 'instagram',
+      text: 'ممكن العرض؟',
+      isReply: false,
+      author: { id: 'u_cmt_v_1', username: 'maya', name: 'Maya' },
+    },
+  },
+  undefined,
+  {
+    nowOverride: { cairoDate: '2026-12-28', cairoMinutes: 540, nowIso: '2026-12-28T10:00:00.000Z' },
+    sendCommentPrivateReply: async (p) => {
+      cmtPriv.push(p);
+      return { ok: true, httpStatus: 200, upstreamStatus: 200, externalMessageId: 'pm_v1', error: '', code: '', windowExpired: false };
+    },
+    sendPublicCommentReply: async (p) => {
+      cmtPub.push(p);
+      return true;
+    },
+  },
+);
+assert.equal(cmtWhRes.status, 200);
+assert.equal(cmtPriv.length, 1);
+assert.equal(cmtPub.length, 1);
+assert.match(cmtPriv[0].message, /VIP Glow Package/);
+assert.match(cmtPriv[0].buttons?.[0]?.url || '', /svc=ofr_verify_1/);
+console.log('[PASS] 29. Comment-to-DM webhook sent Offer Private Reply + Public Comment Reply');
+
+const storyPayloads = [];
+await sendSigned(
+  {
+    id: 'evt_v_story_1',
+    event: 'message.received',
+    account: { id: ACCOUNT_ID, platform: 'instagram' },
+    message: {
+      id: 'm_v_story_1',
+      conversationId: 'thr_v_story_1',
+      sender: { id: 'u_story_v_1', name: 'Dina' },
+      text: '🔥',
+      storyReply: { storyId: 'story_v_9' },
+    },
+  },
+  undefined,
+  {
+    nowOverride: { cairoDate: '2026-12-28', cairoMinutes: 540, nowIso: '2026-12-28T10:05:00.000Z' },
+    sendStructuredReply: async ({ payload }) => {
+      storyPayloads.push(payload);
+      return true;
+    },
+  },
+);
+assert.equal(storyPayloads.length, 1);
+assert.match(storyPayloads[0].text, /Dina/);
+assert.match(storyPayloads[0].buttons?.[0]?.url || '', /svc=ofr_verify_1/);
+
+await sendSigned(
+  {
+    id: 'evt_v_ib_1',
+    event: 'message.received',
+    account: { id: ACCOUNT_ID, platform: 'instagram' },
+    message: {
+      id: 'm_v_ib_1',
+      conversationId: 'thr_v_ib_1',
+      sender: { id: 'u_ib_v_1', name: 'Heba' },
+      text: '🎁 عرض VIP',
+    },
+  },
+  undefined,
+  {
+    nowOverride: { cairoDate: '2026-12-28', cairoMinutes: 540, nowIso: '2026-12-28T10:06:00.000Z' },
+    sendStructuredReply: async ({ payload }) => {
+      storyPayloads.push(payload);
+      return true;
+    },
+  },
+);
+assert.equal(storyPayloads.length, 2);
+assert.match(storyPayloads[1].buttons?.[0]?.url || '', /svc=ofr_verify_1/);
+console.log('[PASS] 30. Story Reply Auto-DM & Instagram Ice Breaker Offer routing verified');

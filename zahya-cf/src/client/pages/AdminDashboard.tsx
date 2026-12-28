@@ -5,6 +5,7 @@ import {
   Copy,
   Crown,
   ExternalLink,
+  Gift,
   Images,
   Instagram,
   Link2,
@@ -30,10 +31,12 @@ import {
   type ManualBookingInput,
   type ManualBookingResult,
 } from '../components/AdminScheduleCalendar.tsx';
+import { AdminOffersTab } from '../components/AdminOffersTab.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
 import { CurrencyPicker } from '../components/CurrencyControls.tsx';
 import { DmMessageEditorCard } from '../components/DmMessageEditorCard.tsx';
+import { IgGrowthPanel } from '../components/IgGrowthPanel.tsx';
 import { InstagramConnectCard } from '../components/InstagramConnectCard.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
@@ -52,6 +55,7 @@ import type {
   Booking,
   CurrencyMode,
   DmHandoffThread,
+  IgAutomationTriggerType,
   PortfolioItem,
   Provider,
   Service,
@@ -61,7 +65,7 @@ import type {
   StoreTeamMember,
 } from '../../shared/types.ts';
 
-type Tab = 'bookings' | 'services' | 'portfolio' | 'team' | 'instagram' | 'ai' | 'settings';
+type Tab = 'bookings' | 'services' | 'offers' | 'portfolio' | 'team' | 'instagram' | 'ai' | 'settings';
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export function AdminDashboard({ navigate }: { navigate: (to: string) => void }) {
@@ -74,6 +78,12 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   const [team, setTeam] = useState<StoreTeamMember[]>([]);
   const [dmHandoffs, setDmHandoffs] = useState<DmHandoffThread[]>([]);
   const [services, setServices] = useState<Service[]>([]);
+  const [offers, setOffers] = useState<Service[]>([]);
+  const [igRuleDraft, setIgRuleDraft] = useState<{
+    offer: Service;
+    triggerType: IgAutomationTriggerType;
+    nonce: number;
+  } | null>(null);
   const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [igCallback, setIgCallback] = useState(() => {
@@ -95,6 +105,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     const t = q.get('tab');
     if (
       t === 'services' ||
+      t === 'offers' ||
       t === 'portfolio' ||
       t === 'team' ||
       t === 'instagram' ||
@@ -152,6 +163,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           dmHandoffs?: DmHandoffThread[];
           syncVersion?: number;
           services: Service[];
+          offers?: Service[];
           portfolio: PortfolioItem[];
           bookings: Booking[];
         };
@@ -163,6 +175,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
         setTeam(data.team ?? []);
         setDmHandoffs(data.dmHandoffs ?? []);
         setServices(data.services);
+        setOffers(data.offers ?? []);
         setPortfolio(data.portfolio);
         setBookings(data.bookings);
         syncVersionRef.current = typeof data.syncVersion === 'number' ? data.syncVersion : syncVersionRef.current;
@@ -285,6 +298,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     }
     if (can('manage_services')) {
       items.push(['services', `Services (${services.length})`, Scissors]);
+      items.push(['offers', `Offers (${offers.length})`, Gift]);
     }
     if (can('manage_portfolio')) {
       items.push(['portfolio', `Photos (${portfolio.length})`, Images]);
@@ -298,7 +312,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       items.push(['settings', 'Settings', Settings]);
     }
     return items;
-  }, [activeBookingsCount, can, portfolio.length, services.length, team.length]);
+  }, [activeBookingsCount, can, offers.length, portfolio.length, services.length, team.length]);
 
   useEffect(() => {
     if (availableTabs.length > 0 && !availableTabs.some(([id]) => id === tab)) {
@@ -678,7 +692,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           <AdminScheduleCalendar
             provider={provider}
             bookings={bookings}
-            services={services}
+            services={[...offers, ...services]}
             staffMembers={team}
             dmHandoffs={dmHandoffs}
             canManageBookings={can('manage_bookings')}
@@ -709,10 +723,31 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           />
         )}
 
+        {tab === 'offers' && can('manage_services') && (
+          <AdminOffersTab
+            provider={provider}
+            offers={offers}
+            services={services}
+            staffMembers={team.filter((m) => m.isStaff && m.isActive)}
+            adminFetch={adminFetch}
+            uploadMedia={uploadMediaFile}
+            onSaved={async (msg) => {
+              setNotice(msg);
+              broadcastLiveChange();
+              await load({ silent: true });
+            }}
+            onError={setError}
+            onLaunchIgPromo={(offer, triggerType) => {
+              setIgRuleDraft({ offer, triggerType, nonce: Date.now() });
+              setTab('instagram');
+            }}
+          />
+        )}
+
         {tab === 'portfolio' && can('manage_portfolio') && (
           <PortfolioTab
             provider={provider}
-            services={services}
+            services={[...services, ...offers]}
             portfolio={portfolio}
             adminFetch={adminFetch}
             uploadMedia={uploadMediaFile}
@@ -744,6 +779,10 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
         {tab === 'instagram' && can('manage_settings') && (
           <InstagramTab
             provider={provider}
+            offers={offers}
+            services={services}
+            igRuleDraft={igRuleDraft}
+            onClearIgRuleDraft={() => setIgRuleDraft(null)}
             igCallback={igCallback}
             igSyncQuery={igSyncQuery}
             onOpenUpgrade={() => navigate('/admin/upgrade?feature=instagram')}
@@ -1445,6 +1484,10 @@ function PortfolioTab({
 
 function InstagramTab({
   provider,
+  offers,
+  services,
+  igRuleDraft,
+  onClearIgRuleDraft,
   igCallback,
   igSyncQuery,
   onOpenUpgrade,
@@ -1453,6 +1496,10 @@ function InstagramTab({
   onError,
 }: {
   provider: Provider;
+  offers: Service[];
+  services: Service[];
+  igRuleDraft: { offer: Service; triggerType: IgAutomationTriggerType; nonce: number } | null;
+  onClearIgRuleDraft: () => void;
   igCallback: boolean;
   igSyncQuery: string;
   onOpenUpgrade: () => void;
@@ -1498,6 +1545,19 @@ function InstagramTab({
         igCallback={igCallback}
         igSyncQuery={igSyncQuery}
         onStatusChanged={onSaved}
+        onError={onError}
+      />
+
+      <IgGrowthPanel
+        provider={provider}
+        offers={offers}
+        services={services}
+        isPro={isProviderProActive(provider)}
+        initialRuleDraft={igRuleDraft}
+        onClearInitialRuleDraft={onClearIgRuleDraft}
+        onOpenUpgrade={onOpenUpgrade}
+        adminFetch={adminFetch}
+        onSaved={onSaved}
         onError={onError}
       />
 

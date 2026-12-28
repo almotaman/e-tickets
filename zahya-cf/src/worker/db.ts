@@ -1,3 +1,4 @@
+import { isOfferExpired, validateMatchMode, validateTriggerType } from '../shared/igGrowth.ts';
 import {
   cleanCurrencyCode,
   normalizeCurrencyModeInput,
@@ -9,6 +10,9 @@ import type {
   CurrencyCode,
   CurrencyMode,
   DepositStatus,
+  IgAutomationRule,
+  IgIceBreakerActionType,
+  IgIceBreakerItem,
   LocationMode,
   PortfolioItem,
   Provider,
@@ -68,6 +72,11 @@ export interface ServiceRow {
   price_egp: number;
   price_sdg: number;
   prices_json?: string;
+  original_prices_json?: string;
+  item_type?: string;
+  badge_label?: string;
+  included_service_ids?: string;
+  valid_until?: string;
   deposit_amount: number;
   image_url: string;
   description: string;
@@ -235,17 +244,39 @@ export function mapServiceRow(row: ServiceRow): Service {
     priceEgp: !hasEgpInJson && (legacyEgp > 0 || modeCodes.has('EGP')) ? legacyEgp : undefined,
     priceSdg: !hasSdgInJson && (legacySdg > 0 || modeCodes.has('SDG')) ? legacySdg : undefined,
   });
+  let rawOriginalPrices: Record<string, unknown> | undefined;
+  if (typeof row.original_prices_json === 'string' && row.original_prices_json.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(row.original_prices_json) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        rawOriginalPrices = parsed as Record<string, unknown>;
+      }
+    } catch {
+      rawOriginalPrices = undefined;
+    }
+  }
+  const normalizedOriginal = rawOriginalPrices
+    ? normalizeServicePricesInput({ prices: rawOriginalPrices }).prices
+    : {};
+  const itemType = row.item_type === 'offer' ? 'offer' : 'service';
   return {
     id: row.id,
     providerId: row.provider_id,
     title: row.title,
-    category: row.category || 'General',
+    category: row.category || (itemType === 'offer' ? 'Offers' : 'General'),
     durationMinutes: Number(row.duration_minutes) || 60,
     bufferMinutes: Number(row.buffer_minutes) || 0,
     currencyMode: mode,
     priceEgp: normalized.priceEgp,
     priceSdg: normalized.priceSdg,
     prices: normalized.prices,
+    ...(itemType === 'offer' || Object.keys(normalizedOriginal).length > 0
+      ? { originalPrices: normalizedOriginal }
+      : {}),
+    itemType,
+    badgeLabel: row.badge_label || '',
+    includedServiceIds: safeJsonArray(row.included_service_ids || '[]', []),
+    validUntil: row.valid_until || '',
     depositAmount: Number(row.deposit_amount) || 0,
     imageUrl: row.image_url || '',
     description: row.description || '',
@@ -253,6 +284,26 @@ export function mapServiceRow(row: ServiceRow): Service {
     isActive: Boolean(row.is_active),
     sortOrder: Number(row.sort_order) || 0,
   };
+}
+
+export function splitServicesAndOffers(
+  rows: readonly ServiceRow[],
+  opts?: { todayYmd?: string; excludeExpiredOffers?: boolean },
+): { services: Service[]; offers: Service[]; allItems: Service[] } {
+  const mapped = rows.map(mapServiceRow);
+  const services: Service[] = [];
+  const offers: Service[] = [];
+  for (const item of mapped) {
+    if (item.itemType === 'offer') {
+      if (opts?.excludeExpiredOffers && opts.todayYmd && isOfferExpired(item, opts.todayYmd)) {
+        continue;
+      }
+      offers.push(item);
+    } else {
+      services.push(item);
+    }
+  }
+  return { services, offers, allItems: mapped };
 }
 
 export function mapPortfolioRow(row: PortfolioRow): PortfolioItem {
@@ -378,5 +429,90 @@ export function mapPublicStaffMember(
     specialty: row.specialty || '',
     avatarUrl: row.avatar_url || '',
     sortOrder: Number(row.sort_order) || 0,
+  };
+}
+
+export interface IgAutomationRuleRow {
+  id: string;
+  provider_id: string;
+  store_slug: string;
+  trigger_type: string;
+  rule_name: string;
+  target_post_id: string;
+  target_post_label: string;
+  match_mode: string;
+  keywords: string;
+  linked_offer_id: string;
+  reply_dm_text: string;
+  public_comment_reply: string;
+  cta_button_label: string;
+  priority: number;
+  is_active: number;
+  trigger_count: number;
+  last_triggered_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function mapIgAutomationRuleRow(row: IgAutomationRuleRow): IgAutomationRule {
+  return {
+    id: row.id,
+    providerId: row.provider_id,
+    storeSlug: row.store_slug,
+    triggerType: validateTriggerType(row.trigger_type),
+    ruleName: row.rule_name || '',
+    targetPostId: row.target_post_id || '',
+    targetPostLabel: row.target_post_label || '',
+    matchMode: validateMatchMode(row.match_mode),
+    keywords: row.keywords || '',
+    linkedOfferId: row.linked_offer_id || '',
+    replyDmText: row.reply_dm_text || '',
+    publicCommentReply: row.public_comment_reply || '',
+    ctaButtonLabel: row.cta_button_label || '',
+    priority: Number(row.priority) || 0,
+    isActive: Boolean(row.is_active),
+    triggerCount: Number(row.trigger_count) || 0,
+    lastTriggeredAt: row.last_triggered_at || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export interface IgIceBreakerRow {
+  id: string;
+  provider_id: string;
+  store_slug: string;
+  sort_order: number;
+  question: string;
+  action_type: string;
+  linked_offer_id: string;
+  custom_reply_text: string;
+  payload_key: string;
+  is_active: number;
+  updated_at: string;
+}
+
+export function mapIgIceBreakerRow(row: IgIceBreakerRow): IgIceBreakerItem {
+  const validActions: readonly IgIceBreakerActionType[] = [
+    'open_menu',
+    'show_catalog',
+    'offer',
+    'inquiry',
+    'cancel',
+    'custom_reply',
+  ];
+  const actionType: IgIceBreakerActionType = validActions.includes(row.action_type as IgIceBreakerActionType)
+    ? (row.action_type as IgIceBreakerActionType)
+    : 'open_menu';
+  return {
+    id: row.id,
+    sortOrder: Number(row.sort_order) || 0,
+    question: row.question || '',
+    actionType,
+    linkedOfferId: row.linked_offer_id || '',
+    customReplyText: row.custom_reply_text || '',
+    payloadKey: row.payload_key || '',
+    isActive: Boolean(row.is_active),
+    updatedAt: row.updated_at || '',
   };
 }

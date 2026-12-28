@@ -19,6 +19,18 @@ import {
   sliceSafeUnicode,
   validateAndSanitizeDmTemplate,
 } from '../shared/dmTemplates.ts';
+import {
+  cleanIgSafeText,
+  isOfferExpired,
+  MAX_IG_PUBLIC_COMMENT_LEN,
+  MAX_IG_RULE_DM_LEN,
+  parseKeywordList,
+  renderIgRuleDmText,
+  sanitizeIceBreakersList,
+  selectBestIgRule,
+  validateMatchMode,
+  validateTriggerType,
+} from '../shared/igGrowth.ts';
 import { computeMultiServiceQuote, formatCurrency, parseCurrencyMode } from '../shared/pricing.ts';
 import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../shared/proPlan.ts';
 import type {
@@ -28,11 +40,23 @@ import type {
   DmTemplatePreviewContext,
   DmTemplatesApiResponse,
   DmThreadMessage,
+  IgRecentPostSummary,
   InstagramConnectionStatus,
 } from '../shared/types.ts';
 import type { AuthedProviderResult } from './clerkAuth.ts';
 import { hasStorePermission } from './clerkAuth.ts';
-import { mapBookingRow, mapProviderRow, mapServiceRow, type BookingRow, type ProviderRow, type ServiceRow } from './db.ts';
+import {
+  mapBookingRow,
+  mapIgAutomationRuleRow,
+  mapIgIceBreakerRow,
+  mapProviderRow,
+  mapServiceRow,
+  type BookingRow,
+  type IgAutomationRuleRow,
+  type IgIceBreakerRow,
+  type ProviderRow,
+  type ServiceRow,
+} from './db.ts';
 import {
   loadDmTemplatesForStoreLang,
   processDueGreetingFollowups,
@@ -41,12 +65,19 @@ import {
   splitTextToMaxChars,
   type DmBotOutcome,
   type DmConversationRow,
+  type DmInteractiveButton,
   type DmStructuredReply,
 } from './dmBookingBot.ts';
-import { pickIgTokenSecrets, type IgBookingTokenPayload } from './igLinkToken.ts';
+import {
+  buildStorefrontIgBookingUrl,
+  pickIgTokenSecrets,
+  signIgBookingContextToken,
+  type IgBookingTokenPayload,
+} from './igLinkToken.ts';
 import type { WorkersAiBinding } from './receiptVision.ts';
 
 const ZERNIO_API_BASE = 'https://zernio.com/api/v1';
+const ZERNIO_API_V2_BASE = 'https://zernio.com/api/v2';
 const TURN_LEASE_TTL_MS = 25_000;
 
 export interface ZernioEnv {
@@ -137,8 +168,9 @@ async function zernioFetchJson(
   apiKey: string,
   path: string,
   init: RequestInit = {},
+  baseUrl: string = ZERNIO_API_BASE,
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
-  const res = await fetch(`${ZERNIO_API_BASE}${path}`, {
+  const res = await fetch(`${baseUrl}${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -624,6 +656,339 @@ export async function sendZernioStructuredMessage(
     code: classified.code,
     windowExpired: classified.windowExpired,
   };
+}
+
+export async function sendZernioCommentPrivateReply(
+  apiKey: string,
+  params: {
+    postId: string;
+    commentId: string;
+    accountId: string;
+    message: string;
+    buttons?: DmInteractiveButton[];
+    fallbackText?: string;
+  },
+): Promise<ZernioSendResult> {
+  const cleanButtons = (params.buttons ?? []).slice(0, 3).map((b) => ({
+    type: b.type === 'url' ? 'url' : 'postback',
+    title: sliceSafeUnicode(b.title.trim() || 'Open', 20),
+    ...(b.type === 'url' && b.url ? { url: b.url } : { payload: b.payload || b.title }),
+  }));
+  const endpoint = `/inbox/comments/${encodeURIComponent(params.postId)}/${encodeURIComponent(params.commentId)}/private-reply`;
+  const sendBody = async (body: Record<string, unknown>) =>
+    zernioFetchJson(apiKey, endpoint, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
+
+  const firstBody: Record<string, unknown> =
+    cleanButtons.length > 0
+      ? {
+          accountId: params.accountId,
+          message: sliceSafeUnicode(params.message, 640),
+          buttons: cleanButtons,
+        }
+      : {
+          accountId: params.accountId,
+          message: sliceSafeUnicode(params.message, 900),
+        };
+
+  let res = await sendBody(firstBody);
+  if (!res.ok && cleanButtons.length > 0 && (res.status === 400 || res.status === 422)) {
+    res = await sendBody({
+      accountId: params.accountId,
+      message: sliceSafeUnicode((params.fallbackText || params.message).trim(), 900),
+    });
+  }
+
+  if (!res.ok) {
+    const classified = classifyZernioSendFailure(res.status, res.data);
+    return {
+      ok: false,
+      httpStatus: classified.httpStatus,
+      upstreamStatus: res.status,
+      externalMessageId: '',
+      error: classified.error,
+      code: classified.code,
+      windowExpired: classified.windowExpired,
+    };
+  }
+
+  return {
+    ok: true,
+    httpStatus: 200,
+    upstreamStatus: res.status,
+    externalMessageId: String(res.data.messageId ?? res.data.id ?? '').trim(),
+    error: '',
+    code: '',
+    windowExpired: false,
+  };
+}
+
+export async function sendZernioPublicCommentReply(
+  apiKey: string,
+  params: { postId: string; commentId: string; accountId: string; message: string },
+): Promise<boolean> {
+  const cleanMsg = sliceSafeUnicode(params.message.trim(), MAX_IG_PUBLIC_COMMENT_LEN);
+  if (!cleanMsg) return false;
+  try {
+    const res = await zernioFetchJson(
+      apiKey,
+      `/inbox/comments/${encodeURIComponent(params.postId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          accountId: params.accountId,
+          commentId: params.commentId,
+          message: cleanMsg,
+        }),
+      },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function syncZernioInstagramIceBreakers(
+  apiKey: string,
+  accountId: string,
+  iceBreakers: Array<{ question: string; payload: string }>,
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanItems = iceBreakers.slice(0, 4).map((item) => ({
+    question: sliceSafeUnicode(item.question.trim(), 80),
+    payload: item.payload.trim(),
+  }));
+
+  const v2Res = await zernioFetchJson(
+    apiKey,
+    `/accounts/${encodeURIComponent(accountId)}/messaging-profile`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ iceBreakers: cleanItems }),
+    },
+    ZERNIO_API_V2_BASE,
+  ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }));
+
+  if (v2Res.ok) return { ok: true };
+
+  if (v2Res.status === 404 || v2Res.status === 405 || v2Res.status === 0) {
+    const v1Res =
+      cleanItems.length === 0
+        ? await zernioFetchJson(
+            apiKey,
+            `/accounts/${encodeURIComponent(accountId)}/instagram-ice-breakers`,
+            { method: 'DELETE' },
+          ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }))
+        : await zernioFetchJson(
+            apiKey,
+            `/accounts/${encodeURIComponent(accountId)}/instagram-ice-breakers`,
+            {
+              method: 'PUT',
+              body: JSON.stringify({ iceBreakers: cleanItems }),
+            },
+          ).catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }));
+    if (v1Res.ok) return { ok: true };
+    return {
+      ok: false,
+      error: extractZernioErrorMessage(v1Res.data) || `Instagram Ice Breakers sync failed (${v1Res.status || 'network'}).`,
+    };
+  }
+
+  return {
+    ok: false,
+    error: extractZernioErrorMessage(v2Res.data) || `Instagram Ice Breakers sync failed (${v2Res.status}).`,
+  };
+}
+
+export async function listZernioRecentInstagramPosts(
+  apiKey: string,
+  accountId: string,
+): Promise<IgRecentPostSummary[]> {
+  const emptyRes = { ok: false, status: 0, data: {} as Record<string, unknown> };
+  const [commentsRes, postsRes] = await Promise.all([
+    zernioFetchJson(
+      apiKey,
+      `/inbox/comments?accountId=${encodeURIComponent(accountId)}&limit=20`,
+      { method: 'GET' },
+    ).catch(() => emptyRes),
+    zernioFetchJson(
+      apiKey,
+      `/posts?accountId=${encodeURIComponent(accountId)}&platform=instagram&limit=15`,
+      { method: 'GET' },
+    ).catch(() => emptyRes),
+  ]);
+
+  const byKey = new Map<string, IgRecentPostSummary>();
+  const ingest = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return;
+    const item = raw as Record<string, unknown>;
+    const platPostId = String(item.platformPostId ?? item.mediaId ?? item.igMediaId ?? '').trim();
+    const id = String(item.postId ?? item.id ?? item._id ?? platPostId).trim();
+    const key = platPostId || id;
+    if (!key) return;
+    const existing = byKey.get(key);
+    const caption = cleanIgSafeText(
+      item.caption ?? item.content ?? item.text ?? item.title ?? existing?.caption ?? '',
+      140,
+      false,
+    );
+    const commentCount = Math.max(
+      existing?.commentCount ?? 0,
+      Number(item.commentCount ?? item.commentsCount ?? 0) || 0,
+    );
+    const mediaUrl = String(
+      item.mediaUrl ??
+        item.thumbnailUrl ??
+        (Array.isArray(item.mediaItems) && item.mediaItems[0] && typeof item.mediaItems[0] === 'object'
+          ? (item.mediaItems[0] as Record<string, unknown>).url
+          : '') ??
+        existing?.mediaUrl ??
+        '',
+    ).trim();
+    const permalink = String(item.platformPostUrl ?? item.permalink ?? item.url ?? existing?.permalink ?? '').trim();
+    const createdAt = String(item.createdAt ?? item.publishedAt ?? existing?.createdAt ?? '').trim();
+    byKey.set(key, {
+      id: id || platPostId,
+      platformPostId: platPostId || id,
+      caption,
+      commentCount,
+      permalink,
+      mediaUrl,
+      createdAt,
+    });
+  };
+
+  const cArr = Array.isArray(commentsRes.data.posts)
+    ? commentsRes.data.posts
+    : Array.isArray(commentsRes.data.data)
+      ? commentsRes.data.data
+      : [];
+  for (const row of cArr) ingest(row);
+
+  const pArr = Array.isArray(postsRes.data.posts)
+    ? postsRes.data.posts
+    : Array.isArray(postsRes.data.data)
+      ? postsRes.data.data
+      : [];
+  for (const row of pArr) ingest(row);
+
+  return [...byKey.values()].slice(0, 20);
+}
+
+export async function checkAndSyncZernioCommentWebhook(
+  apiKey: string,
+  opts?: { syncIfMissing?: boolean },
+): Promise<{ commentEnabled: boolean; statusNote: string }> {
+  const emptyRes = { ok: false, status: 0, data: {} as Record<string, unknown> };
+  const [whRes1, whRes2] = await Promise.all([
+    zernioFetchJson(apiKey, '/webhooks/settings', { method: 'GET' }).catch(() => emptyRes),
+    zernioFetchJson(apiKey, '/webhooks', { method: 'GET' }).catch(() => emptyRes),
+  ]);
+  const whData: Record<string, unknown> = whRes1.ok ? whRes1.data : whRes2.ok ? whRes2.data : {};
+  const rawList = Array.isArray(whData.webhooks)
+    ? whData.webhooks
+    : Array.isArray(whData.data)
+      ? whData.data
+      : whData.url
+        ? [whData]
+        : [];
+  const hooks = rawList.filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object'));
+  if (hooks.length === 0) {
+    return {
+      commentEnabled: false,
+      statusNote: 'No active webhook configuration returned by Zernio.',
+    };
+  }
+  const zahyaHook =
+    hooks.find((h) => /\/api\/webhooks\/zernio/i.test(String(h.url ?? ''))) ?? hooks[0];
+  const isEnabled = zahyaHook.isActive !== false && zahyaHook.enabled !== false;
+  const rawEvents = Array.isArray(zahyaHook.events)
+    ? zahyaHook.events.map((e) => String(e).trim())
+    : [];
+  if (isEnabled && rawEvents.includes('comment.received')) {
+    return { commentEnabled: true, statusNote: 'Comment webhook is active.' };
+  }
+
+  if (opts?.syncIfMissing) {
+    const nextEvents = [...new Set([...rawEvents, 'message.received', 'comment.received'])];
+    const hookId = String(zahyaHook.id ?? zahyaHook._id ?? '').trim();
+    const updateBody = {
+      ...(hookId ? { id: hookId, _id: hookId } : {}),
+      ...(zahyaHook.name ? { name: zahyaHook.name } : {}),
+      url: zahyaHook.url,
+      events: nextEvents,
+      isActive: true,
+    };
+    const put1 = await zernioFetchJson(apiKey, '/webhooks/settings', {
+      method: 'PUT',
+      body: JSON.stringify(updateBody),
+    }).catch(() => emptyRes);
+    if (put1.ok) {
+      return { commentEnabled: true, statusNote: 'Added comment.received to Zernio webhook.' };
+    }
+    if (hookId) {
+      const put2 = await zernioFetchJson(apiKey, `/webhooks/${encodeURIComponent(hookId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(updateBody),
+      }).catch(() => emptyRes);
+      if (put2.ok) {
+        return { commentEnabled: true, statusNote: 'Added comment.received to Zernio webhook.' };
+      }
+    }
+    return {
+      commentEnabled: false,
+      statusNote:
+        'Webhook exists in Zernio without comment.received selected; enable comment.received in Zernio Dashboard Webhooks.',
+    };
+  }
+
+  return {
+    commentEnabled: false,
+    statusNote: 'comment.received webhook event is not enabled yet.',
+  };
+}
+
+export async function resolveZernioThreadIdForSender(
+  apiKey: string,
+  params: { accountId: string; senderId: string; senderUsername?: string },
+): Promise<string> {
+  try {
+    const res = await zernioFetchJson(
+      apiKey,
+      `/inbox/conversations?accountId=${encodeURIComponent(params.accountId)}&platform=instagram&limit=40`,
+      { method: 'GET' },
+    );
+    if (!res.ok) return '';
+    const list = Array.isArray(res.data.conversations)
+      ? res.data.conversations
+      : Array.isArray(res.data.data)
+        ? res.data.data
+        : [];
+    const targetUsername = (params.senderUsername ?? '').trim().replace(/^@+/, '').toLowerCase();
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const conv = raw as Record<string, unknown>;
+      const convId = String(conv.id ?? conv._id ?? '').trim();
+      if (!convId) continue;
+      const platConv = String(conv.platformConversationId ?? '').trim();
+      const participants = Array.isArray(conv.participants) ? conv.participants : [];
+      const sender = conv.sender && typeof conv.sender === 'object' ? [conv.sender] : [];
+      const matched =
+        (params.senderId && platConv.includes(params.senderId)) ||
+        [...participants, ...sender].some((p) => {
+          if (!p || typeof p !== 'object') return false;
+          const rec = p as Record<string, unknown>;
+          const pid = String(rec.id ?? rec._id ?? '').trim();
+          const pun = String(rec.username ?? '').trim().replace(/^@+/, '').toLowerCase();
+          return (params.senderId && pid === params.senderId) || (targetUsername && pun === targetUsername);
+        });
+      if (matched) return convId;
+    }
+  } catch {
+    // Best-effort lookup only.
+  }
+  return '';
 }
 
 function normalizeHandle(raw: string): string {
@@ -2098,6 +2463,372 @@ export async function handleAdminDmTemplateRoutes(
   return null;
 }
 
+export async function handleAdminIgGrowthRoutes(
+  request: Request,
+  env: ZernioEnv,
+  auth: AuthedProviderResult,
+  path: string,
+  method: string,
+  bumpSyncVersion: (db: D1Database, providerId: string) => Promise<void>,
+  deps: {
+    syncIceBreakers?: typeof syncZernioInstagramIceBreakers;
+    listRecentPosts?: typeof listZernioRecentInstagramPosts;
+    checkWebhook?: typeof checkAndSyncZernioCommentWebhook;
+  } = {},
+): Promise<Response | null> {
+  if (!auth.provider || auth.accessType === 'none') {
+    return json({ error: 'Unauthorized' }, 401);
+  }
+  if (!hasStorePermission(auth, 'manage_settings')) {
+    return json({ error: 'Missing permission to manage Instagram automation.' }, 403);
+  }
+
+  const provider = auth.provider;
+  const mappedProvider = mapProviderRow(provider);
+  const storeSlug = provider.slug;
+  const isProActive = isProviderProActive({
+    planTier: mappedProvider.planTier,
+    proExpiresAt: mappedProvider.proExpiresAt,
+  });
+
+  const getConnectedAccount = async () =>
+    env.DB.prepare(
+      "SELECT * FROM zernio_connections WHERE store_slug = ? AND status = 'connected' LIMIT 1",
+    )
+      .bind(storeSlug)
+      .first<ZernioConnectionRow>()
+      .catch(() => null);
+
+  if (path === '/api/admin/ig-growth' && method === 'GET') {
+    const [conn, rulesRes, ibRes] = await Promise.all([
+      getConnectedAccount(),
+      env.DB.prepare(
+        'SELECT * FROM ig_automation_rules WHERE store_slug = ? ORDER BY trigger_type ASC, priority DESC, updated_at DESC',
+      )
+        .bind(storeSlug)
+        .all<IgAutomationRuleRow>()
+        .catch(() => ({ results: [] as IgAutomationRuleRow[] })),
+      env.DB.prepare('SELECT * FROM ig_ice_breakers WHERE store_slug = ? ORDER BY sort_order ASC')
+        .bind(storeSlug)
+        .all<IgIceBreakerRow>()
+        .catch(() => ({ results: [] as IgIceBreakerRow[] })),
+    ]);
+
+    let webhookCommentEnabled = false;
+    let webhookStatusNote = '';
+    if (isProActive && conn?.zernio_account_id && env.ZERNIO_API_KEY) {
+      const checkFn = deps.checkWebhook ?? checkAndSyncZernioCommentWebhook;
+      const whStatus = await checkFn(env.ZERNIO_API_KEY, { syncIfMissing: false });
+      webhookCommentEnabled = whStatus.commentEnabled;
+      webhookStatusNote = whStatus.statusNote;
+    }
+
+    return json({
+      isProActive,
+      isConnected: Boolean(conn?.zernio_account_id),
+      igHandle: conn?.ig_handle || mappedProvider.instagramHandle || '',
+      accountId: conn?.zernio_account_id || '',
+      webhookCommentEnabled,
+      webhookStatusNote,
+      rules: (rulesRes.results ?? []).map(mapIgAutomationRuleRow),
+      iceBreakers: (ibRes.results ?? []).map(mapIgIceBreakerRow),
+    });
+  }
+
+  if (!isProActive) {
+    return json(
+      {
+        error: `Zahya Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) is required for Instagram Comment-to-DM, Story Reply, and Ice Breakers.`,
+        code: 'pro_required',
+        upgradeUrl: '/admin/upgrade?feature=instagram',
+        priceEgp: PRO_PLAN_PRICE_EGP,
+      },
+      402,
+    );
+  }
+
+  if (path === '/api/admin/ig-growth/sync-webhook' && method === 'POST') {
+    if (!env.ZERNIO_API_KEY) {
+      return json({ commentEnabled: false, statusNote: 'Zernio API key not configured on this environment.' });
+    }
+    const checkFn = deps.checkWebhook ?? checkAndSyncZernioCommentWebhook;
+    const result = await checkFn(env.ZERNIO_API_KEY, { syncIfMissing: true });
+    return json(result);
+  }
+
+  if (path === '/api/admin/ig-growth/posts' && method === 'GET') {
+    const conn = await getConnectedAccount();
+    if (!conn?.zernio_account_id) {
+      return json({ error: 'Connect Instagram first to load recent posts.' }, 400);
+    }
+    if (!env.ZERNIO_API_KEY) {
+      return json({ posts: [] });
+    }
+    const listFn = deps.listRecentPosts ?? listZernioRecentInstagramPosts;
+    const posts = await listFn(env.ZERNIO_API_KEY, conn.zernio_account_id);
+    return json({ posts });
+  }
+
+  const verifyLinkedOfferOwned = async (rawId: unknown): Promise<string | null> => {
+    const clean = cleanIgSafeText(rawId, 64, false);
+    if (!clean) return '';
+    const owned = await env.DB.prepare('SELECT id FROM services WHERE id = ? AND provider_id = ? LIMIT 1')
+      .bind(clean, provider.id)
+      .first<{ id: string }>()
+      .catch(() => null);
+    return owned ? owned.id : null;
+  };
+
+  if (path === '/api/admin/ig-growth/rules' && method === 'POST') {
+    const body = await readJsonBodySafe(request);
+    const triggerType = validateTriggerType(body.triggerType);
+    const ruleName = cleanIgSafeText(body.ruleName, 80, false);
+    const targetPostId = cleanIgSafeText(body.targetPostId, 120, false);
+    const targetPostLabel = cleanIgSafeText(body.targetPostLabel, 140, false);
+    const matchMode = validateMatchMode(body.matchMode);
+    const keywords = parseKeywordList(String(body.keywords ?? '')).join(', ');
+    if (matchMode !== 'any' && !keywords) {
+      return json({ error: 'Enter at least one trigger keyword, or switch match mode to "Any".' }, 400);
+    }
+    const linkedOfferId = await verifyLinkedOfferOwned(body.linkedOfferId);
+    if (linkedOfferId === null) {
+      return json({ error: 'Selected offer/service does not belong to this store.' }, 400);
+    }
+    const replyDmText = cleanIgSafeText(body.replyDmText, MAX_IG_RULE_DM_LEN, true);
+    const publicCommentReply =
+      triggerType === 'comment'
+        ? cleanIgSafeText(body.publicCommentReply, MAX_IG_PUBLIC_COMMENT_LEN, false)
+        : '';
+    const ctaButtonLabel = cleanIgSafeText(body.ctaButtonLabel, 20, false);
+    const priority = Math.max(0, Math.min(99, Math.round(Number(body.priority) || 0)));
+    const isActive = body.isActive === false ? 0 : 1;
+    const nowIso = new Date().toISOString();
+    const id = `igr_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+
+    await env.DB.prepare(
+      `INSERT INTO ig_automation_rules (
+        id, provider_id, store_slug, trigger_type, rule_name, target_post_id, target_post_label,
+        match_mode, keywords, linked_offer_id, reply_dm_text, public_comment_reply, cta_button_label,
+        priority, is_active, trigger_count, last_triggered_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)`,
+    )
+      .bind(
+        id,
+        provider.id,
+        storeSlug,
+        triggerType,
+        ruleName,
+        targetPostId,
+        targetPostLabel,
+        matchMode,
+        keywords,
+        linkedOfferId,
+        replyDmText,
+        publicCommentReply,
+        ctaButtonLabel,
+        priority,
+        isActive,
+        nowIso,
+        nowIso,
+      )
+      .run();
+
+    if (triggerType === 'comment' && env.ZERNIO_API_KEY) {
+      const checkFn = deps.checkWebhook ?? checkAndSyncZernioCommentWebhook;
+      await checkFn(env.ZERNIO_API_KEY, { syncIfMissing: true }).catch(() => {});
+    }
+    await bumpSyncVersion(env.DB, provider.id);
+
+    const created = await env.DB.prepare('SELECT * FROM ig_automation_rules WHERE id = ? LIMIT 1')
+      .bind(id)
+      .first<IgAutomationRuleRow>();
+    return json({ rule: created ? mapIgAutomationRuleRow(created) : null }, 201);
+  }
+
+  const ruleMatch = /^\/api\/admin\/ig-growth\/rules\/([A-Za-z0-9_-]{4,64})$/.exec(path);
+  if (ruleMatch) {
+    const existing = await env.DB.prepare(
+      'SELECT * FROM ig_automation_rules WHERE id = ? AND store_slug = ? LIMIT 1',
+    )
+      .bind(ruleMatch[1], storeSlug)
+      .first<IgAutomationRuleRow>();
+    if (!existing) return json({ error: 'Automation rule not found.' }, 404);
+
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM ig_automation_rules WHERE id = ? AND store_slug = ?')
+        .bind(existing.id, storeSlug)
+        .run();
+      await bumpSyncVersion(env.DB, provider.id);
+      return json({ ok: true });
+    }
+
+    if (method === 'PATCH') {
+      const body = await readJsonBodySafe(request);
+      const triggerType =
+        body.triggerType !== undefined
+          ? validateTriggerType(body.triggerType)
+          : validateTriggerType(existing.trigger_type);
+      const ruleName =
+        body.ruleName !== undefined ? cleanIgSafeText(body.ruleName, 80, false) : existing.rule_name;
+      const targetPostId =
+        body.targetPostId !== undefined ? cleanIgSafeText(body.targetPostId, 120, false) : existing.target_post_id;
+      const targetPostLabel =
+        body.targetPostLabel !== undefined
+          ? cleanIgSafeText(body.targetPostLabel, 140, false)
+          : existing.target_post_label;
+      const matchMode =
+        body.matchMode !== undefined ? validateMatchMode(body.matchMode) : validateMatchMode(existing.match_mode);
+      const keywords =
+        body.keywords !== undefined ? parseKeywordList(String(body.keywords ?? '')).join(', ') : existing.keywords;
+      if (matchMode !== 'any' && !keywords) {
+        return json({ error: 'Enter at least one trigger keyword, or switch match mode to "Any".' }, 400);
+      }
+      let linkedOfferId = existing.linked_offer_id;
+      if (body.linkedOfferId !== undefined) {
+        const checked = await verifyLinkedOfferOwned(body.linkedOfferId);
+        if (checked === null) {
+          return json({ error: 'Selected offer/service does not belong to this store.' }, 400);
+        }
+        linkedOfferId = checked;
+      }
+      const replyDmText =
+        body.replyDmText !== undefined
+          ? cleanIgSafeText(body.replyDmText, MAX_IG_RULE_DM_LEN, true)
+          : existing.reply_dm_text;
+      const publicCommentReply =
+        triggerType === 'comment'
+          ? body.publicCommentReply !== undefined
+            ? cleanIgSafeText(body.publicCommentReply, MAX_IG_PUBLIC_COMMENT_LEN, false)
+            : existing.public_comment_reply
+          : '';
+      const ctaButtonLabel =
+        body.ctaButtonLabel !== undefined
+          ? cleanIgSafeText(body.ctaButtonLabel, 20, false)
+          : existing.cta_button_label;
+      const priority =
+        body.priority !== undefined
+          ? Math.max(0, Math.min(99, Math.round(Number(body.priority) || 0)))
+          : existing.priority;
+      const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+      const updatedAt = new Date().toISOString();
+
+      await env.DB.prepare(
+        `UPDATE ig_automation_rules SET
+          trigger_type = ?, rule_name = ?, target_post_id = ?, target_post_label = ?,
+          match_mode = ?, keywords = ?, linked_offer_id = ?, reply_dm_text = ?,
+          public_comment_reply = ?, cta_button_label = ?, priority = ?, is_active = ?, updated_at = ?
+         WHERE id = ? AND store_slug = ?`,
+      )
+        .bind(
+          triggerType,
+          ruleName,
+          targetPostId,
+          targetPostLabel,
+          matchMode,
+          keywords,
+          linkedOfferId,
+          replyDmText,
+          publicCommentReply,
+          ctaButtonLabel,
+          priority,
+          isActive,
+          updatedAt,
+          existing.id,
+          storeSlug,
+        )
+        .run();
+
+      await bumpSyncVersion(env.DB, provider.id);
+      const updated = await env.DB.prepare('SELECT * FROM ig_automation_rules WHERE id = ? LIMIT 1')
+        .bind(existing.id)
+        .first<IgAutomationRuleRow>();
+      return json({ rule: updated ? mapIgAutomationRuleRow(updated) : null });
+    }
+  }
+
+  if (path === '/api/admin/ig-growth/ice-breakers' && method === 'PUT') {
+    const body = await readJsonBodySafe(request);
+    const rawItems = Array.isArray(body.iceBreakers) ? body.iceBreakers : [];
+    const sanitized = sanitizeIceBreakersList(
+      rawItems.map((raw) => {
+        const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+        return {
+          id: typeof rec.id === 'string' ? rec.id : undefined,
+          question: String(rec.question ?? ''),
+          actionType: rec.actionType as never,
+          linkedOfferId: typeof rec.linkedOfferId === 'string' ? rec.linkedOfferId : '',
+          customReplyText: typeof rec.customReplyText === 'string' ? rec.customReplyText : '',
+          isActive: rec.isActive !== false,
+        };
+      }),
+    );
+
+    // Ensure any linked offer IDs belong strictly to this provider
+    for (const item of sanitized) {
+      if (item.linkedOfferId) {
+        const checked = await verifyLinkedOfferOwned(item.linkedOfferId);
+        if (checked === null) {
+          return json({ error: `Offer/service "${item.linkedOfferId}" does not belong to this store.` }, 400);
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare('DELETE FROM ig_ice_breakers WHERE store_slug = ?').bind(storeSlug).run();
+    for (const item of sanitized) {
+      await env.DB.prepare(
+        `INSERT INTO ig_ice_breakers (
+          id, provider_id, store_slug, sort_order, question, action_type,
+          linked_offer_id, custom_reply_text, payload_key, is_active, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          item.id,
+          provider.id,
+          storeSlug,
+          item.sortOrder,
+          item.question,
+          item.actionType,
+          item.linkedOfferId,
+          item.customReplyText,
+          item.payloadKey,
+          item.isActive ? 1 : 0,
+          nowIso,
+        )
+        .run();
+    }
+
+    const conn = await getConnectedAccount();
+    let syncedToInstagram = false;
+    let syncWarning = '';
+    const activeForIg = sanitized.filter((i) => i.isActive).map((i) => ({
+      question: i.question,
+      payload: i.payloadKey,
+    }));
+    if (conn?.zernio_account_id && (deps.syncIceBreakers || env.ZERNIO_API_KEY)) {
+      const syncFn = deps.syncIceBreakers ?? syncZernioInstagramIceBreakers;
+      const syncRes = await syncFn(env.ZERNIO_API_KEY || 'test_key', conn.zernio_account_id, activeForIg);
+      syncedToInstagram = syncRes.ok;
+      if (!syncRes.ok) syncWarning = syncRes.error || 'Saved in Zahya, but Instagram sync returned an error.';
+    } else if (!conn?.zernio_account_id) {
+      syncWarning = 'Saved in Zahya. Connect Instagram above to push these buttons live to your DM screen.';
+    }
+
+    await bumpSyncVersion(env.DB, provider.id);
+    const savedRes = await env.DB.prepare('SELECT * FROM ig_ice_breakers WHERE store_slug = ? ORDER BY sort_order ASC')
+      .bind(storeSlug)
+      .all<IgIceBreakerRow>();
+
+    return json({
+      iceBreakers: (savedRes.results ?? []).map(mapIgIceBreakerRow),
+      syncedToInstagram,
+      ...(syncWarning ? { syncWarning } : {}),
+    });
+  }
+
+  return null;
+}
+
 export async function auditZernioLiveState(env: ZernioEnv) {
   const [connsRes, convosRes] = await Promise.all([
     env.DB.prepare('SELECT * FROM zernio_connections ORDER BY store_slug ASC').all<ZernioConnectionRow>(),
@@ -2213,20 +2944,32 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
   const { igContext, provider, booking } = opts;
   const nowIso = new Date().toISOString();
 
-  let convo = await db
-    .prepare(
-      'SELECT * FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND sender_id = ? LIMIT 1',
-    )
-    .bind(provider.slug, igContext.a, igContext.u)
-    .first<DmConversationRow>();
+  let convo = igContext.u
+    ? await db
+        .prepare(
+          'SELECT * FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND sender_id = ? LIMIT 1',
+        )
+        .bind(provider.slug, igContext.a, igContext.u)
+        .first<DmConversationRow>()
+    : null;
 
-  if (!convo) {
+  if (!convo && igContext.t) {
     convo = await db
       .prepare(
         'SELECT * FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND thread_id = ? LIMIT 1',
       )
       .bind(provider.slug, igContext.a, igContext.t)
       .first<DmConversationRow>();
+  }
+
+  let effectiveThreadId = igContext.t.trim() || (convo?.thread_id ?? '').trim();
+  const apiKey = (opts.apiKey ?? '').trim();
+  if (!effectiveThreadId && apiKey && !opts.sendStructuredReply) {
+    effectiveThreadId = await resolveZernioThreadIdForSender(apiKey, {
+      accountId: igContext.a,
+      senderId: igContext.u,
+      senderUsername: igContext.un || convo?.sender_username || '',
+    });
   }
 
   let convoId = convo?.id ?? '';
@@ -2242,7 +2985,7 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
          WHERE id = ? AND store_slug = ?`,
       )
       .bind(
-        igContext.t,
+        effectiveThreadId,
         booking.id,
         booking.client_name.slice(0, 80),
         booking.client_name.slice(0, 80),
@@ -2269,7 +3012,7 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
         provider.slug,
         igContext.a,
         igContext.u,
-        igContext.t,
+        effectiveThreadId,
         nowIso,
         booking.client_name.slice(0, 80),
         (igContext.un ?? '').slice(0, 64),
@@ -2277,6 +3020,10 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       )
       .run()
       .catch(() => {});
+  }
+
+  if (!effectiveThreadId) {
+    return { ok: false, skipped: 'pending_user_dm_reply' };
   }
 
   const useArabic = preferArabicForStoreAndBooking(
@@ -2346,14 +3093,13 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
         ],
       };
 
-  const apiKey = (opts.apiKey ?? '').trim();
   if (!apiKey && !opts.sendStructuredReply) {
     return { ok: false, skipped: 'missing_api_key' };
   }
 
   const sendResult = opts.sendStructuredReply
-    ? await opts.sendStructuredReply(igContext.t, igContext.a, payload)
-    : await sendZernioStructuredMessage(apiKey, igContext.t, igContext.a, payload);
+    ? await opts.sendStructuredReply(effectiveThreadId, igContext.a, payload)
+    : await sendZernioStructuredMessage(apiKey, effectiveThreadId, igContext.a, payload);
 
   if (!sendResult.ok) {
     return { ok: false, skipped: sendResult.error || 'send_failed' };
@@ -2369,7 +3115,7 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       conversationId: convoId,
       storeSlug: provider.slug,
       accountId: igContext.a,
-      threadId: igContext.t,
+      threadId: effectiveThreadId,
       senderId: igContext.u,
       direction: 'outbound',
       senderRole: 'bot',
@@ -2542,6 +3288,20 @@ export interface WebhookDeps {
     accountId: string;
     payload: DmStructuredReply;
   }) => Promise<boolean>;
+  sendCommentPrivateReply?: (input: {
+    postId: string;
+    commentId: string;
+    accountId: string;
+    message: string;
+    buttons?: DmInteractiveButton[];
+    fallbackText?: string;
+  }) => Promise<ZernioSendResult>;
+  sendPublicCommentReply?: (input: {
+    postId: string;
+    commentId: string;
+    accountId: string;
+    message: string;
+  }) => Promise<boolean>;
   webhookSecret?: string;
   nowOverride?: { cairoDate: string; cairoMinutes: number; nowIso: string };
   onTimingLog?: (entry: Record<string, unknown>) => void;
@@ -2625,7 +3385,18 @@ export async function handleZernioWebhook(
     }
   }
 
-  const accountObj = (payload.account as Record<string, unknown> | undefined) ?? {};
+  const dataWrap =
+    payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+      ? (payload.data as Record<string, unknown>)
+      : {};
+  const v2Object =
+    dataWrap.object && typeof dataWrap.object === 'object' && !Array.isArray(dataWrap.object)
+      ? (dataWrap.object as Record<string, unknown>)
+      : dataWrap;
+  const accountObj =
+    (payload.account as Record<string, unknown> | undefined) ??
+    (v2Object.account as Record<string, unknown> | undefined) ??
+    {};
   const profilesArr = Array.isArray(payload.profiles) ? payload.profiles : [];
   const firstProfile =
     (profilesArr[0] as Record<string, unknown> | undefined) ??
@@ -2633,10 +3404,15 @@ export async function handleZernioWebhook(
     {};
 
   const accountId = String(
-    accountObj.accountId ?? accountObj.id ?? accountObj._id ?? payload.accountId ?? '',
+    accountObj.accountId ??
+      accountObj.id ??
+      accountObj._id ??
+      v2Object.accountId ??
+      payload.accountId ??
+      '',
   ).trim();
   const profileId = String(
-    accountObj.profileId ?? firstProfile.id ?? firstProfile._id ?? payload.profileId ?? '',
+    accountObj.profileId ?? firstProfile.id ?? firstProfile._id ?? v2Object.profileId ?? payload.profileId ?? '',
   ).trim();
   const externalSlug = String(firstProfile.externalId ?? '').trim();
 
@@ -2822,10 +3598,266 @@ export async function handleZernioWebhook(
     return json({ ok: true, eventType, threadId, handoffPaused: paused });
   }
 
-  // 3. Handle message.received (Instagram DM)
+  // 2.5 Handle comment.received (Instagram Comment-to-DM & optional Public Reply)
+  if (eventType === 'comment.received') {
+    const commentObj =
+      payload.comment && typeof payload.comment === 'object' && !Array.isArray(payload.comment)
+        ? (payload.comment as Record<string, unknown>)
+        : v2Object;
+    const commentPlatform = String(
+      commentObj.platform ?? accountObj.platform ?? 'instagram',
+    )
+      .trim()
+      .toLowerCase();
+    if (commentPlatform && commentPlatform !== 'instagram') {
+      return json({ ok: true, ignored: 'non_instagram_comment' });
+    }
+
+    const rawCommentId = String(
+      commentObj.platformCommentId ?? commentObj.commentId ?? commentObj.id ?? commentObj._id ?? '',
+    ).trim();
+    const commentId = rawCommentId.includes(':') ? rawCommentId.split(':').pop()!.trim() : rawCommentId;
+    const platformPostId = String(commentObj.platformPostId ?? '').trim();
+    const zernioPostId = String(commentObj.postId ?? '').trim();
+    const postIdForReply = platformPostId || zernioPostId;
+    const commentText = String(commentObj.text ?? commentObj.body ?? '').trim();
+    const isNestedReply = Boolean(commentObj.isReply);
+
+    const authorObj =
+      commentObj.author && typeof commentObj.author === 'object' && !Array.isArray(commentObj.author)
+        ? (commentObj.author as Record<string, unknown>)
+        : {};
+    const authorId = String(authorObj.id ?? authorObj._id ?? '').trim();
+    const authorUsername = String(authorObj.username ?? '').trim().replace(/^@+/, '');
+    const authorName = String(authorObj.name ?? authorUsername).trim();
+    const storeHandleClean = (conn.ig_handle || '').trim().replace(/^@+/, '').toLowerCase();
+
+    if (
+      !commentId ||
+      !postIdForReply ||
+      isNestedReply ||
+      commentObj.isSelf === true ||
+      (authorId && authorId === accountId) ||
+      (storeHandleClean && authorUsername.toLowerCase() === storeHandleClean)
+    ) {
+      return json({ ok: true, ignored: 'self_or_reply_or_incomplete_comment' });
+    }
+
+    const cmtDedupeKey = `acct_cmt:${accountId}:${commentId}`;
+    const cmtDedupe = await env.DB.prepare(
+      'INSERT OR IGNORE INTO webhook_events (event_id, event_type, received_at) VALUES (?, ?, ?)',
+    )
+      .bind(cmtDedupeKey, 'comment.received.dedupe', nowIso)
+      .run();
+    if (Number(cmtDedupe.meta?.changes ?? 0) === 0) {
+      return json({ ok: true, duplicate: true, commentId });
+    }
+
+    const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
+      .bind(conn.store_slug)
+      .first<ProviderRow>();
+    if (!provRow) {
+      return json({ ok: true, skipped: 'inactive_store' });
+    }
+    const provider = mapProviderRow(provRow);
+    if (!isProviderProActive({ planTier: provider.planTier, proExpiresAt: provider.proExpiresAt })) {
+      return json({ ok: true, skipped: 'pro_required' });
+    }
+
+    const rulesRes = await env.DB.prepare(
+      "SELECT * FROM ig_automation_rules WHERE store_slug = ? AND trigger_type = 'comment' AND is_active = 1 ORDER BY priority DESC, updated_at DESC",
+    )
+      .bind(conn.store_slug)
+      .all<IgAutomationRuleRow>()
+      .catch(() => ({ results: [] as IgAutomationRuleRow[] }));
+    const rules = (rulesRes.results ?? []).map(mapIgAutomationRuleRow);
+    const matchedRule = selectBestIgRule(rules, {
+      triggerType: 'comment',
+      text: commentText,
+      targetPostIds: [platformPostId, zernioPostId].filter(Boolean),
+    });
+    if (!matchedRule) {
+      return json({ ok: true, skipped: 'no_matching_comment_rule' });
+    }
+
+    const nowCairoDate = deps.nowOverride?.cairoDate ?? new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    let linkedOffer: ReturnType<typeof mapServiceRow> | null = null;
+    if (matchedRule.linkedOfferId) {
+      const offerRow = await env.DB.prepare(
+        'SELECT * FROM services WHERE id = ? AND provider_id = ? AND is_active = 1 LIMIT 1',
+      )
+        .bind(matchedRule.linkedOfferId, provider.id)
+        .first<ServiceRow>()
+        .catch(() => null);
+      if (offerRow) {
+        const mapped = mapServiceRow(offerRow);
+        if (!isOfferExpired(mapped, nowCairoDate)) {
+          linkedOffer = mapped;
+        }
+      }
+    }
+
+    const existingConvo = authorId
+      ? await env.DB.prepare(
+          'SELECT thread_id, preferred_lang FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND sender_id = ? LIMIT 1',
+        )
+          .bind(conn.store_slug, accountId, authorId)
+          .first<{ thread_id?: string; preferred_lang?: string }>()
+          .catch(() => null)
+      : null;
+
+    const replyLang: 'ar' | 'en' =
+      /[\u0600-\u06FF]/.test(commentText)
+        ? 'ar'
+        : existingConvo?.preferred_lang === 'ar'
+          ? 'ar'
+          : existingConvo?.preferred_lang === 'en'
+            ? 'en'
+            : /[\u0600-\u06FF]/.test(`${provider.name} ${matchedRule.replyDmText} ${linkedOffer?.title ?? ''}`)
+              ? 'ar'
+              : 'en';
+
+    const dmText = renderIgRuleDmText({
+      rule: matchedRule,
+      provider,
+      clientName: authorName || authorUsername,
+      linkedOffer,
+      lang: replyLang,
+    });
+
+    const igTokenSecret =
+      pickIgTokenSecrets(deps.webhookSecret, env.ZERNIO_WEBHOOK_SECRET, env.AUTH_SECRET, env.ZERNIO_API_KEY)[0] ??
+      '';
+    const igToken =
+      igTokenSecret && authorId
+        ? await signIgBookingContextToken(
+            {
+              storeSlug: provider.slug,
+              senderId: authorId,
+              threadId: (existingConvo?.thread_id ?? '').trim(),
+              accountId,
+              senderUsername: authorUsername,
+              senderName: authorName,
+            },
+            igTokenSecret,
+          )
+        : '';
+
+    const bookingUrl = buildStorefrontIgBookingUrl(origin, provider.slug, {
+      ...(linkedOffer ? { serviceId: linkedOffer.id } : {}),
+      openDrawer: true,
+      igToken: igToken || undefined,
+    });
+    const ctaTitle = sliceSafeUnicode(
+      matchedRule.ctaButtonLabel.trim() ||
+        (linkedOffer
+          ? replyLang === 'ar'
+            ? 'احجز العرض الآن'
+            : 'Book Offer'
+          : replyLang === 'ar'
+            ? 'احجز الآن ✨'
+            : 'Book Now ✨'),
+      20,
+    );
+    const buttons: DmInteractiveButton[] = bookingUrl
+      ? [{ type: 'url', title: ctaTitle, url: bookingUrl }]
+      : [];
+    const fallbackText = bookingUrl ? `${dmText}\n\n🔗 ${bookingUrl}` : dmText;
+
+    let privateSentOk = false;
+    if (deps.sendCommentPrivateReply) {
+      const res = await deps.sendCommentPrivateReply({
+        postId: postIdForReply,
+        commentId,
+        accountId,
+        message: dmText,
+        buttons,
+        fallbackText,
+      });
+      privateSentOk = res.ok;
+    } else if (env.ZERNIO_API_KEY) {
+      const res = await sendZernioCommentPrivateReply(env.ZERNIO_API_KEY, {
+        postId: postIdForReply,
+        commentId,
+        accountId,
+        message: dmText,
+        buttons,
+        fallbackText,
+      });
+      privateSentOk = res.ok;
+    }
+
+    let publicReplyOk = false;
+    if (matchedRule.publicCommentReply.trim()) {
+      if (deps.sendPublicCommentReply) {
+        publicReplyOk = await deps.sendPublicCommentReply({
+          postId: postIdForReply,
+          commentId,
+          accountId,
+          message: matchedRule.publicCommentReply,
+        });
+      } else if (env.ZERNIO_API_KEY) {
+        publicReplyOk = await sendZernioPublicCommentReply(env.ZERNIO_API_KEY, {
+          postId: postIdForReply,
+          commentId,
+          accountId,
+          message: matchedRule.publicCommentReply,
+        });
+      }
+    }
+
+    await env.DB.prepare(
+      'UPDATE ig_automation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered_at = ? WHERE id = ? AND store_slug = ?',
+    )
+      .bind(nowIso, matchedRule.id, conn.store_slug)
+      .run()
+      .catch(() => {});
+
+    await bumpSyncVersion(env.DB, provider.id);
+
+    emitTurnTimingLog(deps, {
+      store_slug: conn.store_slug,
+      zernio_account_id: accountId,
+      channel: 'instagram_comment',
+      event_id: eventId,
+      webhook_received_at: webhookReceivedAt,
+      zernio_delivered_at: parseTimestampIso(payload.timestamp ?? payload.createdAt),
+      zernio_relay_lag_ms: null,
+      lease_acquired_ms: 0,
+      d1_load_ms: 0,
+      ai_model: null,
+      ai_used: false,
+      ai_parse_ms: null,
+      ai_fallback_reason: null,
+      bot_decision_ms: 0,
+      zernio_send_ms: 0,
+      total_turn_ms: Math.max(0, Date.now() - turnStartMs),
+      action: privateSentOk ? 'comment_replied' : 'comment_matched',
+      coalesced: false,
+      skipped: false,
+    });
+
+    return json({
+      ok: true,
+      eventType: 'comment.received',
+      storeSlug: conn.store_slug,
+      ruleId: matchedRule.id,
+      privateSentOk,
+      publicReplyOk,
+      dmText: fallbackText,
+    });
+  }
+
+  // 3. Handle message.received (Instagram DM & Story Reply)
   if (eventType === 'message.received') {
-    const msgObj = (payload.message as Record<string, unknown> | undefined) ?? {};
-    const convoObj = (payload.conversation as Record<string, unknown> | undefined) ?? {};
+    const msgObj =
+      payload.message && typeof payload.message === 'object' && !Array.isArray(payload.message)
+        ? (payload.message as Record<string, unknown>)
+        : v2Object;
+    const convoObj =
+      (payload.conversation as Record<string, unknown> | undefined) ??
+      (v2Object.conversation as Record<string, unknown> | undefined) ??
+      {};
     const senderObj = (msgObj.sender as Record<string, unknown> | undefined) ?? {};
 
     const platform = String(msgObj.platform ?? accountObj.platform ?? 'instagram').trim().toLowerCase();
@@ -2843,7 +3875,7 @@ export async function handleZernioWebhook(
     }
 
     const inboundMsgId = String(
-      msgObj.id ?? msgObj._id ?? msgObj.mid ?? msgObj.externalId ?? '',
+      msgObj.messageId ?? msgObj.id ?? msgObj._id ?? msgObj.mid ?? msgObj.externalId ?? '',
     ).trim();
 
     if (inboundMsgId) {
@@ -2910,8 +3942,25 @@ export async function handleZernioWebhook(
       : '';
     const platformMessageId = String(msgObj.platformMessageId ?? msgObj.mid ?? '').trim();
     const rawMsgText = String(msgObj.text ?? msgObj.body ?? '').trim();
+    const rawStoryReply =
+      msgObj.storyReply && typeof msgObj.storyReply === 'object' && !Array.isArray(msgObj.storyReply)
+        ? (msgObj.storyReply as Record<string, unknown>)
+        : payload.storyReply && typeof payload.storyReply === 'object' && !Array.isArray(payload.storyReply)
+          ? (payload.storyReply as Record<string, unknown>)
+          : null;
+    const storyReply = rawStoryReply
+      ? {
+          storyId: String(rawStoryReply.storyId ?? '').trim(),
+          ...(typeof rawStoryReply.storyUrl === 'string' && rawStoryReply.storyUrl.trim()
+            ? { storyUrl: rawStoryReply.storyUrl.trim() }
+            : {}),
+          ...(typeof rawStoryReply.linkStickerUrl === 'string' && rawStoryReply.linkStickerUrl.trim()
+            ? { linkStickerUrl: rawStoryReply.linkStickerUrl.trim() }
+            : {}),
+        }
+      : undefined;
     const text = rawMsgText || postbackTitle || postbackPayload;
-    if (!text && !postbackPayload && !attachmentUrl) return json({ ok: true, ignored: 'empty_text' });
+    if (!text && !postbackPayload && !attachmentUrl && !storyReply) return json({ ok: true, ignored: 'empty_text' });
 
     const zernioDeliveredAt =
       parseTimestampIso(payload.timestamp ?? payload.createdAt ?? payload.sentAt) ??
@@ -3004,6 +4053,7 @@ export async function handleZernioWebhook(
           senderUsername: String(senderObj.username ?? '').trim(),
           text,
           postbackPayload,
+          ...(storyReply ? { storyReply } : {}),
           attachmentUrl: attachmentUrl || undefined,
           attachmentType: attachmentType || undefined,
           origin,
@@ -3060,6 +4110,7 @@ export async function handleZernioWebhook(
             senderUsername: String(senderObj.username ?? '').trim(),
             text: pendingText,
             postbackPayload,
+            ...(storyReply ? { storyReply } : {}),
             origin,
           },
           bumpSyncVersion,

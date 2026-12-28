@@ -79,7 +79,7 @@ export async function signIgBookingContextToken(
   input: {
     storeSlug: string;
     senderId: string;
-    threadId: string;
+    threadId?: string;
     accountId: string;
     senderUsername?: string;
     senderName?: string;
@@ -91,9 +91,9 @@ export async function signIgBookingContextToken(
   const cleanSecret = secret.trim();
   const cleanSlug = input.storeSlug.trim().toLowerCase();
   const cleanSender = input.senderId.trim();
-  const cleanThread = input.threadId.trim();
+  const cleanThread = (input.threadId ?? '').trim();
   const cleanAccount = input.accountId.trim();
-  if (!cleanSecret || !cleanSlug || !cleanSender || !cleanThread || !cleanAccount) {
+  if (!cleanSecret || !cleanSlug || !cleanSender || !cleanAccount) {
     return '';
   }
 
@@ -156,7 +156,6 @@ export async function verifyIgBookingContextToken(
     typeof parsed.u !== 'string' ||
     !parsed.u.trim() ||
     typeof parsed.t !== 'string' ||
-    !parsed.t.trim() ||
     typeof parsed.a !== 'string' ||
     !parsed.a.trim() ||
     typeof parsed.exp !== 'number' ||

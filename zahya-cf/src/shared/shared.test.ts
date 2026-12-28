@@ -13,6 +13,16 @@ import {
   resolveAvailableCurrencyLines,
   serializeCurrencyMode,
 } from './pricing.ts';
+import {
+  buildIceBreakerPayload,
+  computeOfferSavingsPercent,
+  isOfferExpired,
+  normalizeIgMatchText,
+  renderIgRuleDmText,
+  sanitizeIceBreakersList,
+  selectBestIgRule,
+  suggestOfferBundleDefaults,
+} from './igGrowth.ts';
 import { hasDisjointPortfolioCurrencies, parsePortfolioServiceIds, resolveBookablePortfolioServices } from './portfolioLinks.ts';
 import { buildBookingWhatsAppMessage } from './whatsappMessage.ts';
 import type { Booking, Provider, PublicStaffMember, Service } from './types.ts';
@@ -387,5 +397,101 @@ test('supports any custom or international currency code (USD, SAR, TRY, multi-c
     depositAmount: 0,
   };
   assert.equal(hasDisjointPortfolioCurrencies(gulfProvider, [svc2, svcTry]), true);
+});
+
+test('Offers & Packages helpers compute savings, bundle totals, expiry, and IG Growth rules cleanly', () => {
+  assert.equal(computeOfferSavingsPercent(1400, 2000), 30);
+  assert.equal(computeOfferSavingsPercent(2000, 2000), null);
+  assert.equal(computeOfferSavingsPercent(1400, 0), null);
+
+  assert.equal(isOfferExpired({ itemType: 'offer', validUntil: '2026-12-20' }, '2026-12-28'), true);
+  assert.equal(isOfferExpired({ itemType: 'offer', validUntil: '2026-12-28' }, '2026-12-28'), false);
+  assert.equal(isOfferExpired({ itemType: 'service', validUntil: '2020-01-01' }, '2026-12-28'), false);
+
+  const bundle = suggestOfferBundleDefaults([svcA, svcB], ['EGP', 'SDG']);
+  assert.equal(bundle.durationMinutes, 120);
+  assert.equal(bundle.originalPrices.EGP, 2800);
+  assert.equal(bundle.originalPrices.SDG, 45000);
+
+  assert.equal(normalizeIgMatchText('السعر إيه؟'), 'السعر ايه؟');
+  const rule = selectBestIgRule(
+    [
+      {
+        id: 'r_any',
+        providerId: 'prov_1',
+        storeSlug: 'saha-demo',
+        triggerType: 'comment',
+        ruleName: 'Fallback',
+        targetPostId: '',
+        targetPostLabel: '',
+        matchMode: 'any',
+        keywords: '',
+        linkedOfferId: '',
+        replyDmText: '',
+        publicCommentReply: '',
+        ctaButtonLabel: '',
+        priority: 0,
+        isActive: true,
+        triggerCount: 0,
+        lastTriggeredAt: '',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        updatedAt: '2026-12-28T00:00:00.000Z',
+      },
+      {
+        id: 'r_offer_kw',
+        providerId: 'prov_1',
+        storeSlug: 'saha-demo',
+        triggerType: 'comment',
+        ruleName: 'Bridal keyword',
+        targetPostId: 'post_123',
+        targetPostLabel: '',
+        matchMode: 'contains',
+        keywords: 'عرض, حجز',
+        linkedOfferId: 'ofr_1',
+        replyDmText: 'أهلاً {name} ✨ {offer_title} بـ {offer_price} بدلاً من {original_price}',
+        publicCommentReply: 'في الخاص 💌',
+        ctaButtonLabel: 'احجز العرض',
+        priority: 1,
+        isActive: true,
+        triggerCount: 0,
+        lastTriggeredAt: '',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        updatedAt: '2026-12-28T00:00:00.000Z',
+      },
+    ],
+    { triggerType: 'comment', text: 'ممكن تفاصيل العرض؟', targetPostIds: ['post_123'] },
+  );
+  assert.equal(rule?.id, 'r_offer_kw');
+
+  const offer: Service = {
+    ...svcA,
+    id: 'ofr_1',
+    title: 'Bridal Glow Pack',
+    itemType: 'offer',
+    priceEgp: 1400,
+    prices: { EGP: 1400 },
+    originalPrices: { EGP: 2000 },
+  };
+  const dmText = renderIgRuleDmText({
+    rule: rule!,
+    provider,
+    clientName: 'مريم',
+    linkedOffer: offer,
+    lang: 'ar',
+  });
+  assert.match(dmText, /مريم/);
+  assert.match(dmText, /Bridal Glow Pack/);
+  assert.match(dmText, /1,400 EGP/);
+  assert.match(dmText, /2,000 EGP/);
+
+  const sanitizedIbs = sanitizeIceBreakersList([
+    { question: '✨ احجز الآن', actionType: 'show_catalog' },
+    { question: '🎁 عرض العروسة', actionType: 'offer', linkedOfferId: 'ofr_1' },
+    { question: '💬 استفسار', actionType: 'inquiry' },
+    { question: '❌ إلغاء', actionType: 'cancel' },
+    { question: 'Fifth button should be dropped', actionType: 'open_menu' },
+  ]);
+  assert.equal(sanitizedIbs.length, 4);
+  assert.equal(sanitizedIbs[1].payloadKey, buildIceBreakerPayload('offer', sanitizedIbs[1].id, 'ofr_1'));
 });
 

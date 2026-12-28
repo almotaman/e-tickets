@@ -152,7 +152,7 @@ export function InstagramConnectCard({
               )}
             </div>
             <p className="mt-1 text-xs leading-5 text-stone-600">
-              Reply automatically to customer DMs for <b>{storeName}</b> with your live services, open slots, and instant booking links.
+              Automate DMs, Comment-to-DM replies, Story Reply Offer promos, and Instagram Ice Breakers for <b>{storeName}</b>.
               {!isPro && (
                 <span className="ml-1 font-semibold text-amber-900">
                   Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) and submit your receipt to unlock.

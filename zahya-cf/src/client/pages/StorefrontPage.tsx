@@ -3,9 +3,11 @@ import {
   CheckCircle2,
   Clock3,
   Eye,
+  Gift,
   Globe,
   Search,
   Sparkles,
+  Tag,
   Ticket,
   Trash2,
   Upload,
@@ -33,6 +35,7 @@ import {
   resolveAvailableCurrencyLines,
   resolveDepositForService,
 } from '../../shared/pricing.ts';
+import { computeOfferSavingsPercent, getOfferOriginalPriceForCurrency } from '../../shared/igGrowth.ts';
 import { getEligibleStaffForServices } from '../../shared/staffAllocation.ts';
 import { bookingWhatsAppUrl, buildBookingWhatsAppMessage } from '../../shared/whatsappMessage.ts';
 import type {
@@ -104,6 +107,7 @@ export function StorefrontPage({
   const [lang, setLang] = useState<UiLang>(() => readSavedLang());
   const [provider, setProvider] = useState<Provider | null>(null);
   const [services, setServices] = useState<Service[]>([]);
+  const [offers, setOffers] = useState<Service[]>([]);
   const [staff, setStaff] = useState<PublicStaffMember[]>([]);
   const [preferredStaffId, setPreferredStaffId] = useState('any');
   const [loading, setLoading] = useState(true);
@@ -160,18 +164,22 @@ export function StorefrontPage({
         const data = (await r.json().catch(() => ({}))) as {
           provider?: Provider;
           services?: Service[];
+          offers?: Service[];
           staff?: PublicStaffMember[];
           error?: string;
         };
         if (!r.ok || !data.provider) throw new Error(data.error || 'Studio not found.');
         if (!cancelled) {
           const loadedServices = data.services ?? [];
+          const loadedOffers = data.offers ?? [];
+          const allCatalog = [...loadedOffers, ...loadedServices];
           setProvider(data.provider);
           setServices(loadedServices);
+          setOffers(loadedOffers);
           setStaff(data.staff ?? []);
           const initial = readInitialServiceSelectionFromUrl();
           if (initial.svcIds.length > 0) {
-            const validIds = initial.svcIds.filter((id) => loadedServices.some((s) => s.id === id));
+            const validIds = initial.svcIds.filter((id) => allCatalog.some((s) => s.id === id));
             if (validIds.length > 0) {
               setSelectedIds(validIds);
               if (initial.openDrawer) {
@@ -214,9 +222,10 @@ export function StorefrontPage({
       );
     });
   }, [services, svcCat, serviceQuery]);
+  const allCatalog = useMemo(() => [...offers, ...services], [offers, services]);
   const selectedServices = useMemo(
-    () => selectedIds.map((id) => services.find((s) => s.id === id)).filter((s): s is Service => Boolean(s)),
-    [selectedIds, services],
+    () => selectedIds.map((id) => allCatalog.find((s) => s.id === id)).filter((s): s is Service => Boolean(s)),
+    [selectedIds, allCatalog],
   );
 
   const selectionSummary = useMemo(() => {
@@ -263,7 +272,7 @@ export function StorefrontPage({
     );
   }
 
-  const detailService = serviceId ? services.find((s) => s.id === serviceId) : undefined;
+  const detailService = serviceId ? allCatalog.find((s) => s.id === serviceId) : undefined;
 
   return (
     <main
@@ -436,6 +445,170 @@ export function StorefrontPage({
               : 'Welcome from Instagram 👋 Pick your service(s) below — once our team confirms your receipt, your QR Pass will be sent automatically to your IG DM.'}
           </div>
         )}
+
+        {offers.length > 0 && (
+          <div className="mb-8 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="eyebrow inline-flex items-center gap-1 text-amber-800">
+                  <Gift size={12} /> {lang === 'ar' ? 'عروض خاصة وباكدجات' : 'Limited Deals & Bundles'}
+                </p>
+                <h2 className="section-title">
+                  {lang === 'ar' ? 'العروض والباكدجات' : 'Offers & Packages'}
+                </h2>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:gap-6">
+              {offers.map((offer) => {
+                const isSelected = selectedIds.includes(offer.id);
+                const lines = getServicePriceLines(provider, offer);
+                const mainLine = lines[0];
+                const origAmt = mainLine ? getOfferOriginalPriceForCurrency(offer, mainLine.currency) : 0;
+                const savings = mainLine ? computeOfferSavingsPercent(mainLine.amount, origAmt) : null;
+                const dep = mainLine
+                  ? resolveDepositForService(provider, offer, mainLine.amount, mainLine.currency)
+                  : 0;
+                const detailHref = serviceDetailHref(offer.id);
+                const includedTitles = (offer.includedServiceIds ?? [])
+                  .map((id) => services.find((s) => s.id === id)?.title)
+                  .filter((x): x is string => Boolean(x));
+
+                return (
+                  <article
+                    key={offer.id}
+                    className={`flex flex-col justify-between overflow-hidden rounded-3xl border bg-gradient-to-br from-amber-50/50 via-white to-white transition-all ${
+                      isSelected
+                        ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] shadow-sm'
+                        : 'border-amber-200/90 hover:border-amber-300 hover:shadow-sm'
+                    }`}
+                  >
+                    <a
+                      href={detailHref}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate(detailHref);
+                      }}
+                      className="group relative block aspect-[4/3] w-full overflow-hidden border-b border-amber-100 bg-stone-50"
+                    >
+                      {offer.imageUrl ? (
+                        <img
+                          src={offer.imageUrl}
+                          alt={offer.title}
+                          className="h-full w-full object-contain p-1.5 transition duration-200 group-hover:scale-[1.02]"
+                        />
+                      ) : (
+                        <div className="grid h-full place-items-center p-4 text-center text-sm text-amber-800">
+                          <Gift size={28} />
+                        </div>
+                      )}
+                      <div className="absolute start-3 top-3 flex flex-wrap gap-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-950 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
+                          <Tag size={10} /> {offer.badgeLabel || (lang === 'ar' ? 'عرض خاص' : 'Special Offer')}
+                        </span>
+                        {savings !== null && (
+                          <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
+                            -{savings}%
+                          </span>
+                        )}
+                      </div>
+                    </a>
+
+                    <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
+                      <div>
+                        <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
+                          <span className="font-semibold text-amber-900">
+                            {offer.validUntil
+                              ? lang === 'ar'
+                                ? `ساري حتى ${offer.validUntil}`
+                                : `Valid until ${offer.validUntil}`
+                              : lang === 'ar'
+                                ? 'عرض متاح الآن'
+                                : 'Active Offer'}
+                          </span>
+                          <span className="flex items-center gap-1 font-medium">
+                            <Clock3 size={12} /> {formatDurationLabel(offer.durationMinutes)}
+                          </span>
+                        </div>
+                        <a
+                          href={detailHref}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigate(detailHref);
+                          }}
+                          className="mt-1.5 block font-display text-xl font-medium leading-snug text-ink hover:underline sm:text-2xl"
+                        >
+                          {offer.title}
+                        </a>
+                        {includedTitles.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {includedTitles.map((name) => (
+                              <span
+                                key={name}
+                                className="rounded-full border border-stone-200 bg-white px-2.5 py-0.5 text-[11px] text-stone-700"
+                              >
+                                {name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {offer.description && (
+                          <p className="mt-2 line-clamp-3 text-sm leading-6 text-stone-600">
+                            {offer.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="mt-5 border-t border-amber-100 pt-4 space-y-3">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="font-display text-xl font-medium text-ink tabular-nums">
+                              {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
+                            </span>
+                            {origAmt > 0 && mainLine && origAmt > mainLine.amount && (
+                              <span className="text-xs text-stone-400 line-through tabular-nums">
+                                {formatCurrency(origAmt, mainLine.currency)}
+                              </span>
+                            )}
+                          </div>
+                          {mainLine && (
+                            <span className="text-xs text-stone-600">
+                              {t.deposit}: <b>{formatCurrency(dep, mainLine.currency)}</b>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <a
+                            href={detailHref}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              navigate(detailHref);
+                            }}
+                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-ink transition hover:bg-stone-50"
+                          >
+                            <Eye size={13} /> {t.viewDetails}
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => toggleService(offer)}
+                            className={`inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                              isSelected
+                                ? 'bg-stone-900 text-white'
+                                : 'bg-[var(--accent)] text-white hover:brightness-95'
+                            }`}
+                          >
+                            {isSelected && <Check size={13} strokeWidth={2.5} />}
+                            <span>{isSelected ? t.selected : t.select}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="eyebrow">{t.servicesEyebrow}</p>
@@ -479,11 +652,11 @@ export function StorefrontPage({
           </div>
         )}
 
-        {services.length === 0 ? (
+        {services.length === 0 && offers.length === 0 ? (
           <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-500 sm:p-10">
             No services added yet.
           </div>
-        ) : visibleServices.length === 0 ? (
+        ) : services.length > 0 && visibleServices.length === 0 ? (
           <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-600 sm:p-10">
             <p>{t.noMatchingServices}</p>
             <button

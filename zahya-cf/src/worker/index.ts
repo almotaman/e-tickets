@@ -22,6 +22,7 @@ import {
 import {
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
+  handleAdminIgGrowthRoutes,
   handleMerchantZernioRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
@@ -35,11 +36,13 @@ import {
   mapPortfolioRow,
   mapProviderRow,
   mapServiceRow,
+  splitServicesAndOffers,
   type BookingRow,
   type PortfolioRow,
   type ProviderRow,
   type ServiceRow,
 } from './db.ts';
+import { cleanIgSafeText, isOfferExpired } from '../shared/igGrowth.ts';
 import { isValidImageUrlInput, storeUploadedImageInD1 } from './media.ts';
 import type { WorkersAiBinding } from './receiptVision.ts';
 import {
@@ -312,9 +315,14 @@ export default {
         if (!mappedProvider.instagramHandle && zcConn?.ig_handle) {
           mappedProvider.instagramHandle = zcConn.ig_handle.trim().replace(/^@+/, '');
         }
+        const { services, offers } = splitServicesAndOffers(svcRes.results ?? [], {
+          todayYmd: cairoNow().date,
+          excludeExpiredOffers: true,
+        });
         return json({
           provider: mappedProvider,
-          services: (svcRes.results ?? []).map(mapServiceRow),
+          services,
+          offers,
           portfolio: (portRes.results ?? []).map(mapPortfolioRow),
           staff,
         });
@@ -348,7 +356,10 @@ export default {
             .all<Pick<BookingRow, 'start_time' | 'end_time' | 'booking_status' | 'staff_member_id'>>(),
         ]);
 
-        const allServices = (svcRes.results ?? []).map(mapServiceRow);
+        const now = cairoNow();
+        const allServices = (svcRes.results ?? [])
+          .map(mapServiceRow)
+          .filter((s) => !isOfferExpired(s, now.date));
         const chosen = ids.length
           ? ids.map((id) => allServices.find((s) => s.id === id)).filter((s): s is NonNullable<typeof s> => Boolean(s))
           : allServices.slice(0, 1);
@@ -368,7 +379,6 @@ export default {
           staffMemberId: b.staff_member_id || '',
         }));
 
-        const now = cairoNow();
         const slots = hasStaffConflictAcrossServices
           ? []
           : generateAvailableSlots({
@@ -476,6 +486,10 @@ export default {
           .filter((s): s is NonNullable<typeof s> => Boolean(s));
         if (selected.length !== serviceIds.length) {
           return json({ error: 'One or more selected services are unavailable.' }, 400);
+        }
+        const bookingCairo = cairoNow();
+        if (selected.some((s) => isOfferExpired(s, bookingCairo.date))) {
+          return json({ error: 'One or more selected offers have expired.' }, 400);
         }
 
         let quote;
@@ -966,6 +980,7 @@ export default {
             loadDmHandoffsForStore(env.DB, authedProvider.slug),
           ]);
           const bkRows = bkRes.results ?? [];
+          const { services, offers } = splitServicesAndOffers(svcRes.results ?? []);
           const { roles, team } = await loadTeamDashboardData(env.DB, authedProvider.id, bkRows, todayYmd);
           return json({
             provider: mapProviderRow(authedProvider),
@@ -979,7 +994,8 @@ export default {
               displayName: auth.teamMember?.display_name ?? authedProvider.name,
             },
             syncVersion: Number(authedProvider.sync_version) || 1,
-            services: (svcRes.results ?? []).map(mapServiceRow),
+            services,
+            offers,
             portfolio: (portRes.results ?? []).map(mapPortfolioRow),
             bookings: bkRows.map(mapBookingRow),
             roles,
@@ -1035,6 +1051,11 @@ export default {
             url.origin,
             bumpSyncVersion,
           );
+          if (handled) return handled;
+        }
+
+        if (path.startsWith('/api/admin/ig-growth')) {
+          const handled = await handleAdminIgGrowthRoutes(request, env, auth, path, method, bumpSyncVersion);
           if (handled) return handled;
         }
 
@@ -1176,163 +1197,21 @@ export default {
           return json({ provider: updated ? mapProviderRow(updated) : null });
         }
 
-        // Services CRUD
-        if (path === '/api/admin/services' && method === 'POST') {
-          if (!hasStorePermission(auth, 'manage_services')) {
-            return json({ error: 'Missing permission to create services.' }, 403);
-          }
-          const body = await readJsonBody(request);
-          const title = String(body.title ?? '').trim();
-          const category = String(body.category ?? 'General').trim() || 'General';
-          if (!title || title.length > 100) {
-            return json({ error: 'Enter a service name (1–100 characters).' }, 400);
-          }
-          const durationMinutes = Math.max(15, Math.min(720, Math.round(Number(body.durationMinutes) || 60)));
-          const bufferMinutes = Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)));
-          const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(authedProvider.currency_mode, 'EGP'));
-          const normalizedPrices = normalizeServicePricesInput({
-            prices: body.prices,
-            priceEgp: body.priceEgp,
-            priceSdg: body.priceSdg,
-          });
-          const priceEgp = normalizedPrices.priceEgp;
-          const priceSdg = normalizedPrices.priceSdg;
-          const pricesJson = JSON.stringify(normalizedPrices.prices);
-          const depositAmount = roundMoney(Math.max(0, Number(body.depositAmount) || 0));
-          const imageUrl = typeof body.imageUrl === 'string' && isValidImageUrlInput(body.imageUrl) ? body.imageUrl.trim() : '';
-          const description = String(body.description ?? '').trim().slice(0, 600);
-          const staffIds = normalizeStaffIdList(body.staffIds);
-          const isActive = body.isActive === false ? 0 : 1;
-          const id = `svc_${crypto.randomUUID().replace(/-/g, '')}`;
-          const createdAt = new Date().toISOString();
-
-          await env.DB.prepare(
-            `INSERT INTO services (
-              id, provider_id, title, category, duration_minutes, buffer_minutes,
-              currency_mode, price_egp, price_sdg, prices_json, deposit_amount, image_url, description,
-              staff_ids, is_active, sort_order, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-          )
-            .bind(
-              id,
-              authedProvider.id,
-              title,
-              category.slice(0, 64),
-              durationMinutes,
-              bufferMinutes,
-              currencyMode,
-              priceEgp,
-              priceSdg,
-              pricesJson,
-              depositAmount,
-              imageUrl,
-              description,
-              JSON.stringify(staffIds),
-              isActive,
-              createdAt,
-            )
-            .run();
-
-          await bumpSyncVersion(env.DB, authedProvider.id);
-
-          const created = await env.DB.prepare('SELECT * FROM services WHERE id = ? LIMIT 1')
-            .bind(id)
-            .first<ServiceRow>();
-          return json({ service: created ? mapServiceRow(created) : null }, 201);
-        }
-
-        const svcMatch = /^\/api\/admin\/services\/([A-Za-z0-9_-]{4,64})$/.exec(path);
-        if (svcMatch) {
-          if (!hasStorePermission(auth, 'manage_services')) {
-            return json({ error: 'Missing permission to modify services.' }, 403);
-          }
-          const existing = await env.DB.prepare('SELECT * FROM services WHERE id = ? AND provider_id = ? LIMIT 1')
-            .bind(svcMatch[1], authedProvider.id)
-            .first<ServiceRow>();
-          if (!existing) return json({ error: 'Service not found.' }, 404);
-
-          if (method === 'DELETE') {
-            await env.DB.prepare('DELETE FROM services WHERE id = ? AND provider_id = ?')
-              .bind(existing.id, authedProvider.id)
-              .run();
-            await bumpSyncVersion(env.DB, authedProvider.id);
-            return json({ ok: true });
-          }
-
-          if (method === 'PATCH') {
-            const body = await readJsonBody(request);
-            const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 100) : existing.title;
-            const category = typeof body.category === 'string' && body.category.trim() ? body.category.trim().slice(0, 64) : existing.category;
-            const durationMinutes =
-              body.durationMinutes !== undefined
-                ? Math.max(15, Math.min(720, Math.round(Number(body.durationMinutes) || 60)))
-                : existing.duration_minutes;
-            const bufferMinutes =
-              body.bufferMinutes !== undefined
-                ? Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)))
-                : existing.buffer_minutes;
-            const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(existing.currency_mode));
-            const existingMapped = mapServiceRow(existing);
-            const hasExplicitPricesMap =
-              Boolean(body.prices && typeof body.prices === 'object' && !Array.isArray(body.prices));
-            const normalizedPrices = normalizeServicePricesInput({
-              existing: hasExplicitPricesMap ? undefined : existingMapped.prices,
-              prices: hasExplicitPricesMap ? body.prices : undefined,
-              priceEgp: body.priceEgp !== undefined ? body.priceEgp : hasExplicitPricesMap ? undefined : existing.price_egp,
-              priceSdg: body.priceSdg !== undefined ? body.priceSdg : hasExplicitPricesMap ? undefined : existing.price_sdg,
-            });
-            const priceEgp = normalizedPrices.priceEgp;
-            const priceSdg = normalizedPrices.priceSdg;
-            const pricesJson = JSON.stringify(normalizedPrices.prices);
-            const depositAmount =
-              body.depositAmount !== undefined ? roundMoney(Math.max(0, Number(body.depositAmount) || 0)) : existing.deposit_amount;
-            const imageUrl =
-              typeof body.imageUrl === 'string'
-                ? body.imageUrl.trim() === ''
-                  ? ''
-                  : isValidImageUrlInput(body.imageUrl)
-                    ? body.imageUrl.trim()
-                    : existing.image_url
-                : existing.image_url;
-            const description =
-              typeof body.description === 'string' ? body.description.trim().slice(0, 600) : existing.description;
-            const staffIdsJson =
-              body.staffIds !== undefined ? JSON.stringify(normalizeStaffIdList(body.staffIds)) : (existing.staff_ids || '[]');
-            const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
-
-            await env.DB.prepare(
-              `UPDATE services SET
-                title = ?, category = ?, duration_minutes = ?, buffer_minutes = ?,
-                currency_mode = ?, price_egp = ?, price_sdg = ?, prices_json = ?, deposit_amount = ?,
-                image_url = ?, description = ?, staff_ids = ?, is_active = ?
-               WHERE id = ? AND provider_id = ?`,
-            )
-              .bind(
-                title,
-                category,
-                durationMinutes,
-                bufferMinutes,
-                currencyMode,
-                priceEgp,
-                priceSdg,
-                pricesJson,
-                depositAmount,
-                imageUrl,
-                description,
-                staffIdsJson,
-                isActive,
-                existing.id,
-                authedProvider.id,
-              )
-              .run();
-
-            await bumpSyncVersion(env.DB, authedProvider.id);
-
-            const updated = await env.DB.prepare('SELECT * FROM services WHERE id = ? LIMIT 1')
-              .bind(existing.id)
-              .first<ServiceRow>();
-            return json({ service: updated ? mapServiceRow(updated) : null });
-          }
+        // Services & Offers CRUD (shared parameterized handler)
+        if (
+          path === '/api/admin/services' ||
+          path === '/api/admin/offers' ||
+          /^\/api\/admin\/(?:services|offers)\/[A-Za-z0-9_-]{4,64}$/.test(path)
+        ) {
+          const catalogResp = await handleAdminCatalogItemRoutes(
+            request,
+            env.DB,
+            auth,
+            authedProvider,
+            path,
+            method,
+          );
+          if (catalogResp) return catalogResp;
         }
 
         // Portfolio CRUD (with optional multi-service click-to-book linking)
@@ -1913,4 +1792,230 @@ export async function handleAdminCreateManualBookingRoute(
     },
     201,
   );
+}
+
+function normalizeValidUntilInput(raw: unknown): { ok: boolean; value: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: '' };
+  const clean = String(raw).trim();
+  if (!clean) return { ok: true, value: '' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return { ok: false, value: '' };
+  return { ok: true, value: clean };
+}
+
+async function handleAdminCatalogItemRoutes(
+  request: Request,
+  db: D1Database,
+  auth: Awaited<ReturnType<typeof resolveAuthedProviderFromRequest>>,
+  authedProvider: ProviderRow,
+  path: string,
+  method: string,
+): Promise<Response | null> {
+  const isOffersEndpoint = path === '/api/admin/offers' || path.startsWith('/api/admin/offers/');
+  if ((path === '/api/admin/services' || path === '/api/admin/offers') && method === 'POST') {
+    if (!hasStorePermission(auth, 'manage_services')) {
+      return json({ error: `Missing permission to create ${isOffersEndpoint ? 'offers' : 'services'}.` }, 403);
+    }
+    const body = await readJsonBody(request);
+    const itemType = isOffersEndpoint || body.itemType === 'offer' ? 'offer' : 'service';
+    const title = cleanIgSafeText(body.title, 100, false);
+    const fallbackCat = itemType === 'offer' ? 'Offers' : 'General';
+    const category = cleanIgSafeText(body.category, 64, false) || fallbackCat;
+    if (!title) {
+      return json({ error: `Enter a ${itemType === 'offer' ? 'offer' : 'service'} name (1–100 characters).` }, 400);
+    }
+    const validUntilRes = normalizeValidUntilInput(body.validUntil);
+    if (!validUntilRes.ok) {
+      return json({ error: 'Valid-until date must use YYYY-MM-DD format.' }, 400);
+    }
+    const durationMinutes = Math.max(15, Math.min(720, Math.round(Number(body.durationMinutes) || 60)));
+    const bufferMinutes = Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)));
+    const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(authedProvider.currency_mode, 'EGP'));
+    const normalizedPrices = normalizeServicePricesInput({
+      prices: body.prices,
+      priceEgp: body.priceEgp,
+      priceSdg: body.priceSdg,
+    });
+    const originalPricesObj =
+      body.originalPrices && typeof body.originalPrices === 'object' && !Array.isArray(body.originalPrices)
+        ? normalizeServicePricesInput({ prices: body.originalPrices }).prices
+        : {};
+    const badgeLabel = cleanIgSafeText(body.badgeLabel, 40, false);
+    const includedServiceIds = normalizeStaffIdList(body.includedServiceIds).slice(0, 20);
+    const depositAmount = roundMoney(Math.max(0, Number(body.depositAmount) || 0));
+    const imageUrl = typeof body.imageUrl === 'string' && isValidImageUrlInput(body.imageUrl) ? body.imageUrl.trim() : '';
+    const description = cleanIgSafeText(body.description, 600, true);
+    const staffIds = normalizeStaffIdList(body.staffIds);
+    const isActive = body.isActive === false ? 0 : 1;
+    const id = `${itemType === 'offer' ? 'ofr' : 'svc'}_${crypto.randomUUID().replace(/-/g, '')}`;
+    const createdAt = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO services (
+          id, provider_id, title, category, duration_minutes, buffer_minutes,
+          currency_mode, price_egp, price_sdg, prices_json, original_prices_json,
+          item_type, badge_label, included_service_ids, valid_until,
+          deposit_amount, image_url, description, staff_ids, is_active, sort_order, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      )
+      .bind(
+        id,
+        authedProvider.id,
+        title,
+        category,
+        durationMinutes,
+        bufferMinutes,
+        currencyMode,
+        normalizedPrices.priceEgp,
+        normalizedPrices.priceSdg,
+        JSON.stringify(normalizedPrices.prices),
+        JSON.stringify(originalPricesObj),
+        itemType,
+        badgeLabel,
+        JSON.stringify(includedServiceIds),
+        validUntilRes.value,
+        depositAmount,
+        imageUrl,
+        description,
+        JSON.stringify(staffIds),
+        isActive,
+        createdAt,
+      )
+      .run();
+
+    await bumpSyncVersion(db, authedProvider.id);
+
+    const created = await db.prepare('SELECT * FROM services WHERE id = ? LIMIT 1').bind(id).first<ServiceRow>();
+    const mapped = created ? mapServiceRow(created) : null;
+    return json(itemType === 'offer' ? { offer: mapped, service: mapped } : { service: mapped }, 201);
+  }
+
+  const itemMatch = /^\/api\/admin\/(?:services|offers)\/([A-Za-z0-9_-]{4,64})$/.exec(path);
+  if (!itemMatch) return null;
+
+  if (!hasStorePermission(auth, 'manage_services')) {
+    return json({ error: `Missing permission to modify ${isOffersEndpoint ? 'offers' : 'services'}.` }, 403);
+  }
+  const existing = await db
+    .prepare('SELECT * FROM services WHERE id = ? AND provider_id = ? LIMIT 1')
+    .bind(itemMatch[1], authedProvider.id)
+    .first<ServiceRow>();
+  if (!existing) {
+    return json({ error: `${isOffersEndpoint ? 'Offer' : 'Service'} not found.` }, 404);
+  }
+
+  if (method === 'DELETE') {
+    await db.prepare('DELETE FROM services WHERE id = ? AND provider_id = ?').bind(existing.id, authedProvider.id).run();
+    await bumpSyncVersion(db, authedProvider.id);
+    return json({ ok: true });
+  }
+
+  if (method === 'PATCH') {
+    const body = await readJsonBody(request);
+    const title = cleanIgSafeText(body.title, 100, false) || existing.title;
+    const category = cleanIgSafeText(body.category, 64, false) || existing.category;
+    const durationMinutes =
+      body.durationMinutes !== undefined
+        ? Math.max(15, Math.min(720, Math.round(Number(body.durationMinutes) || 60)))
+        : existing.duration_minutes;
+    const bufferMinutes =
+      body.bufferMinutes !== undefined
+        ? Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)))
+        : existing.buffer_minutes;
+    const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(existing.currency_mode));
+    const existingMapped = mapServiceRow(existing);
+    const hasExplicitPricesMap = Boolean(body.prices && typeof body.prices === 'object' && !Array.isArray(body.prices));
+    const normalizedPrices = normalizeServicePricesInput({
+      existing: hasExplicitPricesMap ? undefined : existingMapped.prices,
+      prices: hasExplicitPricesMap ? body.prices : undefined,
+      priceEgp: body.priceEgp !== undefined ? body.priceEgp : hasExplicitPricesMap ? undefined : existing.price_egp,
+      priceSdg: body.priceSdg !== undefined ? body.priceSdg : hasExplicitPricesMap ? undefined : existing.price_sdg,
+    });
+    const originalPricesJson =
+      body.originalPrices !== undefined
+        ? JSON.stringify(
+            body.originalPrices && typeof body.originalPrices === 'object' && !Array.isArray(body.originalPrices)
+              ? normalizeServicePricesInput({ prices: body.originalPrices }).prices
+              : {},
+          )
+        : existing.original_prices_json || '{}';
+    const badgeLabel =
+      body.badgeLabel !== undefined ? cleanIgSafeText(body.badgeLabel, 40, false) : existing.badge_label || '';
+    const includedServiceIdsJson =
+      body.includedServiceIds !== undefined
+        ? JSON.stringify(normalizeStaffIdList(body.includedServiceIds).slice(0, 20))
+        : existing.included_service_ids || '[]';
+    let validUntil = existing.valid_until || '';
+    if (body.validUntil !== undefined) {
+      const validUntilRes = normalizeValidUntilInput(body.validUntil);
+      if (!validUntilRes.ok) {
+        return json({ error: 'Valid-until date must use YYYY-MM-DD format.' }, 400);
+      }
+      validUntil = validUntilRes.value;
+    }
+    const itemType =
+      body.itemType === 'offer'
+        ? 'offer'
+        : body.itemType === 'service'
+          ? 'service'
+          : existing.item_type === 'offer'
+            ? 'offer'
+            : 'service';
+    const depositAmount =
+      body.depositAmount !== undefined ? roundMoney(Math.max(0, Number(body.depositAmount) || 0)) : existing.deposit_amount;
+    const imageUrl =
+      typeof body.imageUrl === 'string'
+        ? body.imageUrl.trim() === ''
+          ? ''
+          : isValidImageUrlInput(body.imageUrl)
+            ? body.imageUrl.trim()
+            : existing.image_url
+        : existing.image_url;
+    const description =
+      typeof body.description === 'string' ? cleanIgSafeText(body.description, 600, true) : existing.description;
+    const staffIdsJson =
+      body.staffIds !== undefined ? JSON.stringify(normalizeStaffIdList(body.staffIds)) : existing.staff_ids || '[]';
+    const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+
+    await db
+      .prepare(
+        `UPDATE services SET
+          title = ?, category = ?, duration_minutes = ?, buffer_minutes = ?,
+          currency_mode = ?, price_egp = ?, price_sdg = ?, prices_json = ?, original_prices_json = ?,
+          item_type = ?, badge_label = ?, included_service_ids = ?, valid_until = ?,
+          deposit_amount = ?, image_url = ?, description = ?, staff_ids = ?, is_active = ?
+         WHERE id = ? AND provider_id = ?`,
+      )
+      .bind(
+        title,
+        category,
+        durationMinutes,
+        bufferMinutes,
+        currencyMode,
+        normalizedPrices.priceEgp,
+        normalizedPrices.priceSdg,
+        JSON.stringify(normalizedPrices.prices),
+        originalPricesJson,
+        itemType,
+        badgeLabel,
+        includedServiceIdsJson,
+        validUntil,
+        depositAmount,
+        imageUrl,
+        description,
+        staffIdsJson,
+        isActive,
+        existing.id,
+        authedProvider.id,
+      )
+      .run();
+
+    await bumpSyncVersion(db, authedProvider.id);
+
+    const updated = await db.prepare('SELECT * FROM services WHERE id = ? LIMIT 1').bind(existing.id).first<ServiceRow>();
+    const mapped = updated ? mapServiceRow(updated) : null;
+    return json(itemType === 'offer' ? { offer: mapped, service: mapped } : { service: mapped });
+  }
+
+  return null;
 }

@@ -116,6 +116,8 @@ export interface Provider {
   servicesCount?: number;
 }
 
+export type ServiceItemType = 'service' | 'offer';
+
 export interface Service {
   id: string;
   providerId: string;
@@ -127,6 +129,11 @@ export interface Service {
   priceEgp: number;
   priceSdg: number;
   prices?: Record<string, number>;
+  originalPrices?: Record<string, number>;
+  itemType?: ServiceItemType;
+  badgeLabel?: string;
+  includedServiceIds?: string[];
+  validUntil?: string;
   depositAmount: number;
   imageUrl: string;
   description: string;
@@ -419,4 +426,70 @@ export interface DmTemplatesApiResponse {
   dmMenuMode?: DmMenuMode;
   templates: DmTemplateDescriptor[];
   previewContext: DmTemplatePreviewContext;
+}
+
+export type IgAutomationTriggerType = 'comment' | 'story_reply';
+export type IgAutomationMatchMode = 'any' | 'contains' | 'exact';
+
+export interface IgAutomationRule {
+  id: string;
+  providerId: string;
+  storeSlug: string;
+  triggerType: IgAutomationTriggerType;
+  ruleName: string;
+  targetPostId: string;
+  targetPostLabel: string;
+  matchMode: IgAutomationMatchMode;
+  keywords: string;
+  linkedOfferId: string;
+  replyDmText: string;
+  publicCommentReply: string;
+  ctaButtonLabel: string;
+  priority: number;
+  isActive: boolean;
+  triggerCount: number;
+  lastTriggeredAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type IgIceBreakerActionType =
+  | 'open_menu'
+  | 'show_catalog'
+  | 'offer'
+  | 'inquiry'
+  | 'cancel'
+  | 'custom_reply';
+
+export interface IgIceBreakerItem {
+  id: string;
+  sortOrder: number;
+  question: string;
+  actionType: IgIceBreakerActionType;
+  linkedOfferId: string;
+  customReplyText: string;
+  payloadKey: string;
+  isActive: boolean;
+  updatedAt?: string;
+}
+
+export interface IgRecentPostSummary {
+  id: string;
+  platformPostId: string;
+  caption: string;
+  commentCount: number;
+  permalink: string;
+  mediaUrl: string;
+  createdAt: string;
+}
+
+export interface IgGrowthStateResponse {
+  isProActive: boolean;
+  isConnected: boolean;
+  igHandle: string;
+  accountId: string;
+  webhookCommentEnabled: boolean;
+  webhookStatusNote: string;
+  rules: IgAutomationRule[];
+  iceBreakers: IgIceBreakerItem[];
 }

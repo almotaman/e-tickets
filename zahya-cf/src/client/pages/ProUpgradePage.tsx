@@ -252,7 +252,7 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
               <span className="font-sans text-sm font-normal text-stone-500">/ month</span>
             </h2>
             <p className="text-xs leading-5 text-stone-600">
-              Unlocks the <b>Instagram Connect</b> integration (24/7 AI Instagram DM booking bot, custom message editor, and staff handoff inbox).
+              Unlocks the <b>Instagram Growth Suite</b>: 24/7 AI Instagram DM booking bot, <b>Comment-to-DM</b> offer replies, <b>Story Reply Auto-DMs</b>, up to 4 <b>Instagram Ice Breakers</b>, custom message editor, and staff handoff inbox.
             </p>
           </div>
 

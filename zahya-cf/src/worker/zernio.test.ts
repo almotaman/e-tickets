@@ -50,6 +50,7 @@ import {
   computeZernioSignature,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
+  handleAdminIgGrowthRoutes,
   handleMerchantZernioRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
@@ -129,6 +130,10 @@ function evalSimpleSqlExpr(
     const right = evalSimpleSqlExpr(coalMatch[2], [], currentRow, excludedRow);
     return left !== null && left !== undefined && left !== '' ? left : right;
   }
+  const incMatch = e.match(/^COALESCE\s*\(\s*(\w+)\s*,\s*0\s*\)\s*\+\s*1$/i);
+  if (incMatch && currentRow) {
+    return (Number(currentRow[incMatch[1]] ?? 0) || 0) + 1;
+  }
   if (/^excluded\.(\w+)$/i.test(e) && excludedRow) {
     const col = e.slice('excluded.'.length);
     return excludedRow[col];
@@ -169,9 +174,12 @@ function createInMemoryZernioDb(seed: {
   const media: Array<Record<string, unknown>> = [];
   const platformBillingSettings: Array<Record<string, unknown>> = [];
   const proUpgradeRequests: Array<Record<string, unknown>> = [];
+  const igAutomationRules: Array<Record<string, unknown>> = [];
+  const igIceBreakers: Array<Record<string, unknown>> = [];
 
   function findTable(name: string): Array<Record<string, unknown>> | null {
     if (name === 'providers') return providers as unknown as Array<Record<string, unknown>>;
+    if (name === 'services') return services as unknown as Array<Record<string, unknown>>;
     if (name === 'zernio_connections') return connections as unknown as Array<Record<string, unknown>>;
     if (name === 'dm_conversations') return conversations as unknown as Array<Record<string, unknown>>;
     if (name === 'dm_message_templates') return messageTemplates;
@@ -180,6 +188,8 @@ function createInMemoryZernioDb(seed: {
     if (name === 'media') return media;
     if (name === 'platform_billing_settings') return platformBillingSettings;
     if (name === 'pro_upgrade_requests') return proUpgradeRequests;
+    if (name === 'ig_automation_rules') return igAutomationRules;
+    if (name === 'ig_ice_breakers') return igIceBreakers;
     return null;
   }
 
@@ -278,6 +288,20 @@ function createInMemoryZernioDb(seed: {
               if (norm.includes('FROM dm_conversations WHERE id = ?')) {
                 return (conversations.find((c) => c.id === params[0]) ?? null) as unknown as T;
               }
+              if (norm.includes('FROM services WHERE id = ? AND provider_id = ?')) {
+                return (
+                  services.find((s) => s.id === params[0] && s.provider_id === params[1] && (!norm.includes('is_active = 1') || s.is_active === 1)) ??
+                  null
+                ) as unknown as T;
+              }
+              if (norm.includes('FROM ig_automation_rules WHERE id = ? AND store_slug = ?')) {
+                return (
+                  igAutomationRules.find((r) => r.id === params[0] && r.store_slug === params[1]) ?? null
+                ) as unknown as T;
+              }
+              if (norm.includes('FROM ig_automation_rules WHERE id = ?')) {
+                return (igAutomationRules.find((r) => r.id === params[0]) ?? null) as unknown as T;
+              }
               if (norm.includes('FROM bookings WHERE id = ? AND provider_id = ?')) {
                 return (bookings.find((b) => b.id === params[0] && b.provider_id === params[1]) ?? null) as unknown as T;
               }
@@ -331,6 +355,24 @@ function createInMemoryZernioDb(seed: {
               if (norm.includes('FROM services WHERE provider_id = ?')) {
                 return {
                   results: services.filter((s) => s.provider_id === params[0] && s.is_active === 1) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM ig_automation_rules WHERE store_slug = ?')) {
+                return {
+                  results: igAutomationRules.filter((r) => {
+                    if (r.store_slug !== params[0]) return false;
+                    if (norm.includes("trigger_type = 'comment'") && r.trigger_type !== 'comment') return false;
+                    if (norm.includes("trigger_type = 'story_reply'") && r.trigger_type !== 'story_reply') return false;
+                    if (norm.includes('is_active = 1') && Number(r.is_active ?? 1) !== 1) return false;
+                    return true;
+                  }) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM ig_ice_breakers WHERE store_slug = ?')) {
+                return {
+                  results: igIceBreakers
+                    .filter((ib) => ib.store_slug === params[0] && (!norm.includes('is_active = 1') || Number(ib.is_active ?? 1) === 1))
+                    .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0)) as unknown as T[],
                 };
               }
               if (norm.includes('FROM dm_conversations WHERE store_slug = ? AND handoff_paused = 1')) {
@@ -422,6 +464,24 @@ function createInMemoryZernioDb(seed: {
                   received_at: String(params[2]),
                 });
                 return { success: true, meta: { changes: 1 } };
+              }
+              if (norm.includes('DELETE FROM ig_automation_rules WHERE id = ? AND store_slug = ?')) {
+                const idx = igAutomationRules.findIndex((r) => r.id === params[0] && r.store_slug === params[1]);
+                if (idx >= 0) {
+                  igAutomationRules.splice(idx, 1);
+                  return { success: true, meta: { changes: 1 } };
+                }
+                return { success: true, meta: { changes: 0 } };
+              }
+              if (norm.includes('DELETE FROM ig_ice_breakers WHERE store_slug = ?')) {
+                let removed = 0;
+                for (let i = igIceBreakers.length - 1; i >= 0; i--) {
+                  if (igIceBreakers[i].store_slug === params[0]) {
+                    igIceBreakers.splice(i, 1);
+                    removed++;
+                  }
+                }
+                return { success: true, meta: { changes: removed } };
               }
               if (norm.includes('DELETE FROM dm_turn_leases WHERE lease_key = ? AND expires_at <= ?')) {
                 const key = String(params[0]);
@@ -636,6 +696,8 @@ function createInMemoryZernioDb(seed: {
     dmMessages,
     platformBillingSettings,
     proUpgradeRequests,
+    igAutomationRules,
+    igIceBreakers,
   };
 }
 
@@ -7176,6 +7238,400 @@ test('Instagram-linked pending bookings without upfront receipt still defer QR P
   assert.equal(payloads.length, 2);
   assert.equal(payloads[1].buttons?.[0].type, 'url');
   assert.equal(payloads[1].buttons?.[0].url, 'https://www.zahya.tech/check-in/qr_def_1');
+});
+
+test('Pro-gated Comment-to-DM, Story Reply Auto-DM, and Instagram Ice Breakers integrate Offers securely across tenants', async () => {
+  const secret = 'ig_growth_secret_1';
+  const proSalon: ProviderRow = {
+    ...SAMPLE_SALON,
+    plan_tier: 'pro',
+    pro_expires_at: '2027-01-30T00:00:00.000Z',
+  };
+  const freeOtherSalon: ProviderRow = {
+    ...RASHMA_SALON,
+    plan_tier: 'free',
+    pro_expires_at: '',
+  };
+  const activeOffer: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'ofr_bridal_1',
+    title: 'Bridal Hair Package',
+    category: 'Offers',
+    item_type: 'offer',
+    badge_label: 'عرض العروسة',
+    price_egp: 1400,
+    prices_json: '{"EGP":1400}',
+    original_prices_json: '{"EGP":2000}',
+    valid_until: '2027-02-01',
+    deposit_amount: 350,
+  };
+  const expiredOffer: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'ofr_expired_1',
+    title: 'Old Expired Deal',
+    item_type: 'offer',
+    price_egp: 500,
+    prices_json: '{"EGP":500}',
+    valid_until: '2026-12-01',
+  };
+
+  const { db, igAutomationRules, igIceBreakers, conversations } = createInMemoryZernioDb({
+    providers: [proSalon, freeOtherSalon],
+    services: [HAIR_SERVICE, activeOffer, expiredOffer],
+    connections: [
+      {
+        id: 'zc_pro_ig',
+        store_slug: proSalon.slug,
+        zernio_profile_id: 'prof_pro_1',
+        zernio_account_id: 'acc_pro_1',
+        ig_handle: '@melanin_eg',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const freeAuth = {
+    clerkUserId: 'user_free',
+    email: freeOtherSalon.email,
+    provider: freeOtherSalon,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    roleName: 'Owner',
+    permissions: ['manage_settings' as const],
+    teamMember: null,
+  };
+  const proAuth = {
+    clerkUserId: 'user_pro',
+    email: proSalon.email,
+    provider: proSalon,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    roleName: 'Owner',
+    permissions: ['manage_settings' as const],
+    teamMember: null,
+  };
+
+  // 1. Free store cannot create IG Growth rules (402 pro_required)
+  const deniedRes = await handleAdminIgGrowthRoutes(
+    new Request('https://www.zahya.tech/api/admin/ig-growth/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ triggerType: 'comment', keywords: 'عرض', matchMode: 'contains' }),
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+    freeAuth,
+    '/api/admin/ig-growth/rules',
+    'POST',
+    async () => {},
+  );
+  assert.equal(deniedRes?.status, 402);
+
+  // 2. Pro store cannot link another store's offer or missing ID (cross-tenant check)
+  const invalidOfferRes = await handleAdminIgGrowthRoutes(
+    new Request('https://www.zahya.tech/api/admin/ig-growth/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        triggerType: 'comment',
+        keywords: 'عرض',
+        linkedOfferId: 'ofr_other_store',
+      }),
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+    proAuth,
+    '/api/admin/ig-growth/rules',
+    'POST',
+    async () => {},
+  );
+  assert.equal(invalidOfferRes?.status, 400);
+
+  // 3. Create Comment-to-DM rule + Story Reply rule + save & sync 4 Ice Breakers
+  const createCmtRule = await handleAdminIgGrowthRoutes(
+    new Request('https://www.zahya.tech/api/admin/ig-growth/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        triggerType: 'comment',
+        ruleName: 'Bridal Reel',
+        matchMode: 'contains',
+        keywords: 'عرض, حجز',
+        linkedOfferId: activeOffer.id,
+        replyDmText: 'أهلاً {name} ✨ {offer_title} الآن بـ {offer_price} بدلاً من {original_price}',
+        publicCommentReply: 'بعتنالك العرض في الخاص 💌',
+        ctaButtonLabel: 'احجز العرض الآن',
+      }),
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+    proAuth,
+    '/api/admin/ig-growth/rules',
+    'POST',
+    async () => {},
+  );
+  assert.equal(createCmtRule?.status, 201);
+
+  const createStoryRule = await handleAdminIgGrowthRoutes(
+    new Request('https://www.zahya.tech/api/admin/ig-growth/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        triggerType: 'story_reply',
+        ruleName: 'Story Offer',
+        matchMode: 'contains',
+        keywords: 'عرض, 🔥',
+        linkedOfferId: activeOffer.id,
+        replyDmText: 'شكراً لتفاعلك {name}! {offer_title} متاح بسعر {offer_price}',
+        ctaButtonLabel: 'احجز من الاستوري',
+      }),
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+    proAuth,
+    '/api/admin/ig-growth/rules',
+    'POST',
+    async () => {},
+  );
+  assert.equal(createStoryRule?.status, 201);
+  assert.equal(igAutomationRules.length, 2);
+
+  let syncedPayload: Array<{ question: string; payload: string }> = [];
+  const ibRes = await handleAdminIgGrowthRoutes(
+    new Request('https://www.zahya.tech/api/admin/ig-growth/ice-breakers', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        iceBreakers: [
+          { question: '🎁 احجزي عرض العروسة', actionType: 'offer', linkedOfferId: activeOffer.id },
+          { question: '✨ كل الخدمات', actionType: 'show_catalog' },
+          { question: '💬 عندي استفسار', actionType: 'inquiry' },
+        ],
+      }),
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+    proAuth,
+    '/api/admin/ig-growth/ice-breakers',
+    'PUT',
+    async () => {},
+    {
+      syncIceBreakers: async (_k, _acc, items) => {
+        syncedPayload = items;
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(ibRes?.status, 200);
+  const ibJson = (await ibRes!.json()) as { syncedToInstagram: boolean; iceBreakers: Array<{ payloadKey: string }> };
+  assert.equal(ibJson.syncedToInstagram, true);
+  assert.equal(syncedPayload.length, 3);
+  assert.equal(igIceBreakers.length, 3);
+
+  // 4. Incoming comment.received webhook -> triggers Private Reply + Public Reply + dedupe + ignores self-comment
+  const privateReplies: Array<{ postId: string; commentId: string; message: string; buttons?: Array<{ url?: string; title: string }> }> = [];
+  const publicReplies: Array<{ postId: string; commentId: string; message: string }> = [];
+  const sendWebhook = async (payloadObj: Record<string, unknown>, extraDeps = {}) => {
+    const raw = JSON.stringify(payloadObj);
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride: { cairoDate: '2026-12-28', cairoMinutes: 720, nowIso: '2026-12-28T10:00:00.000Z' },
+        sendCommentPrivateReply: async (input) => {
+          privateReplies.push(input);
+          return { ok: true, httpStatus: 200, upstreamStatus: 200, externalMessageId: 'pm_1', error: '', code: '', windowExpired: false };
+        },
+        sendPublicCommentReply: async (input) => {
+          publicReplies.push(input);
+          return true;
+        },
+        ...extraDeps,
+      },
+    );
+  };
+
+  // Self comment or nested reply should be ignored
+  const selfCmt = await sendWebhook({
+    id: 'evt_cmt_self',
+    event: 'comment.received',
+    account: { id: 'acc_pro_1', platform: 'instagram' },
+    comment: {
+      id: 'cmt_self',
+      platformPostId: 'ig_post_99',
+      platform: 'instagram',
+      text: 'عرض',
+      isReply: true,
+      author: { id: 'user_other', name: 'Guest' },
+    },
+  });
+  assert.equal(((await selfCmt.json()) as { ignored: string }).ignored, 'self_or_reply_or_incomplete_comment');
+
+  const cmtRes = await sendWebhook({
+    id: 'evt_cmt_1',
+    event: 'comment.received',
+    account: { id: 'acc_pro_1', platform: 'instagram' },
+    comment: {
+      id: 'cmt_1',
+      platformPostId: 'ig_post_99',
+      platform: 'instagram',
+      text: 'تفاصيل العرض لو سمحتي!',
+      isReply: false,
+      author: { id: 'ig_commenter_1', username: 'nadia_eg', name: 'Nadia' },
+    },
+  });
+  assert.equal(cmtRes.status, 200);
+  assert.equal(privateReplies.length, 1);
+  assert.equal(publicReplies.length, 1);
+  assert.match(privateReplies[0].message, /Nadia/);
+  assert.match(privateReplies[0].message, /Bridal Hair Package/);
+  assert.match(privateReplies[0].message, /1,400 EGP/);
+  assert.match(privateReplies[0].message, /2,000 EGP/);
+  const ctaUrl = privateReplies[0].buttons?.[0]?.url ?? '';
+  assert.match(ctaUrl, /\/saha-beauty-atelier\?svc=ofr_bridal_1/);
+  assert.match(ctaUrl, /ig_t=/);
+
+  // Extract signed cold Comment-to-DM token and confirm booking ack fails gracefully without DM thread yet
+  const parsedUrl = new URL(ctaUrl);
+  const coldToken = await verifyIgBookingContextToken(parsedUrl.searchParams.get('ig_t') || '', secret, {
+    expectedStoreSlug: proSalon.slug,
+  });
+  assert.ok(coldToken);
+  assert.equal(coldToken?.u, 'ig_commenter_1');
+  const coldAck = await sendInstagramBookingSubmittedAckIfLinked(db, {
+    provider: proSalon,
+    booking: {
+      id: 'bk_cold_1',
+      service_summary: 'Bridal Hair Package',
+      booking_date: '2026-12-29',
+      start_time: '12:00',
+      end_time: '13:00',
+      deposit_required: 350,
+      deposit_status: 'pending_review',
+      booking_status: 'pending',
+      qr_token: 'qr_cold_1',
+      client_name: 'Nadia',
+    },
+    igContext: coldToken!,
+    origin: 'https://www.zahya.tech',
+  });
+  assert.equal(coldAck.ok, false);
+  assert.equal(coldAck.skipped, 'pending_user_dm_reply');
+
+  // Replay of same commentId with different eventId is deduplicated
+  await sendWebhook({
+    id: 'evt_cmt_1_replay',
+    event: 'comment.received',
+    account: { id: 'acc_pro_1', platform: 'instagram' },
+    comment: {
+      id: 'cmt_1',
+      platformPostId: 'ig_post_99',
+      platform: 'instagram',
+      text: 'تفاصيل العرض لو سمحتي!',
+      isReply: false,
+      author: { id: 'ig_commenter_1', username: 'nadia_eg', name: 'Nadia' },
+    },
+  });
+  assert.equal(privateReplies.length, 1);
+
+  // 5. Story Reply webhook matches Story Reply Offer rule and sends Offer DM + direct link
+  const dmSent: Array<{ text: string; buttons?: Array<{ type: string; url?: string; payload?: string }> }> = [];
+  await sendWebhook(
+    {
+      id: 'evt_story_1',
+      event: 'message.received',
+      account: { id: 'acc_pro_1', platform: 'instagram' },
+      message: {
+        id: 'm_story_1',
+        conversationId: 'thr_story_1',
+        sender: { id: 'ig_story_u1', name: 'Salma' },
+        text: '🔥',
+        storyReply: { storyId: 'story_777', storyUrl: 'https://cdn.example/story.jpg' },
+      },
+    },
+    {
+      sendStructuredReply: async ({ payload }: { payload: { text: string; buttons?: Array<{ type: string; url?: string; payload?: string }> } }) => {
+        dmSent.push(payload);
+        return true;
+      },
+    },
+  );
+  assert.equal(dmSent.length, 1);
+  assert.match(dmSent[0].text, /Salma/);
+  assert.match(dmSent[0].text, /Bridal Hair Package/);
+  assert.match(dmSent[0].buttons?.[0]?.url ?? '', /svc=ofr_bridal_1/);
+
+  // 6. Ice Breaker tap routes deterministically to Inquiry Handoff & Offer Showcase (hiding expired offer from catalog)
+  await sendWebhook(
+    {
+      id: 'evt_ib_1',
+      event: 'message.received',
+      account: { id: 'acc_pro_1', platform: 'instagram' },
+      message: {
+        id: 'm_ib_1',
+        conversationId: 'thr_ib_1',
+        sender: { id: 'ig_ib_u1', name: 'Lina' },
+        text: '🎁 احجزي عرض العروسة',
+      },
+    },
+    {
+      sendStructuredReply: async ({ payload }: { payload: { text: string; buttons?: Array<{ type: string; url?: string; payload?: string }> } }) => {
+        dmSent.push(payload);
+        return true;
+      },
+    },
+  );
+  assert.equal(dmSent.length, 2);
+  assert.match(dmSent[1].buttons?.[0]?.url ?? '', /svc=ofr_bridal_1/);
+
+  await sendWebhook(
+    {
+      id: 'evt_ib_2',
+      event: 'message.received',
+      account: { id: 'acc_pro_1', platform: 'instagram' },
+      message: {
+        id: 'm_ib_2',
+        conversationId: 'thr_ib_2',
+        sender: { id: 'ig_ib_u2', name: 'Hana' },
+        text: '💬 عندي استفسار',
+      },
+    },
+    {
+      sendStructuredReply: async ({ payload }: { payload: { text: string; buttons?: Array<{ type: string; url?: string; payload?: string }> } }) => {
+        dmSent.push(payload);
+        return true;
+      },
+    },
+  );
+  const hanaConvo = conversations.find((c) => c.sender_id === 'ig_ib_u2');
+  assert.equal(hanaConvo?.handoff_paused, 1);
+
+  // Expired offer does not leak into DM carousel catalog when ZAHYA_IB_BOOK is tapped
+  await sendWebhook(
+    {
+      id: 'evt_ib_3',
+      event: 'message.received',
+      account: { id: 'acc_pro_1', platform: 'instagram' },
+      message: {
+        id: 'm_ib_3',
+        conversationId: 'thr_ib_3',
+        sender: { id: 'ig_ib_u3', name: 'Rana' },
+        text: 'عرض',
+        metadata: { postbackPayload: ibJson.iceBreakers[1].payloadKey },
+      },
+    },
+    {
+      sendStructuredReply: async ({ payload }: { payload: { text: string } }) => {
+        dmSent.push(payload);
+        return true;
+      },
+    },
+  );
+  assert.doesNotMatch(dmSent.map((d) => d.text).join('\n'), /Old Expired Deal/);
 });
 
 

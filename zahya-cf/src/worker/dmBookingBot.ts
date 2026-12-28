@@ -23,9 +23,36 @@ import {
   toHHMM,
 } from '../shared/pricing.ts';
 import { getEligibleStaffForServices, pickOptimalStaffMember } from '../shared/staffAllocation.ts';
+import {
+  buildDefaultIgRuleDmText,
+  computeOfferSavingsPercent,
+  getOfferOriginalPriceForCurrency,
+  IG_IB_BOOK_PAYLOAD,
+  IG_IB_CANCEL_PAYLOAD,
+  IG_IB_CUSTOM_PREFIX,
+  IG_IB_INQUIRY_PAYLOAD,
+  IG_IB_MENU_PAYLOAD,
+  IG_IB_OFFER_PREFIX,
+  IG_IB_PREFIX,
+  isOfferExpired,
+  normalizeIgMatchText,
+  renderIgRuleDmText,
+  selectBestIgRule,
+} from '../shared/igGrowth.ts';
+import { isProviderProActive } from '../shared/proPlan.ts';
 import type { CurrencyCode, DmTemplateKey, DmTemplateLang, Provider, Service } from '../shared/types.ts';
 import { cancelBookingRecord } from './bookingCleanup.ts';
-import { mapProviderRow, mapServiceRow, type BookingRow, type ProviderRow, type ServiceRow } from './db.ts';
+import {
+  mapIgAutomationRuleRow,
+  mapIgIceBreakerRow,
+  mapProviderRow,
+  mapServiceRow,
+  type BookingRow,
+  type IgAutomationRuleRow,
+  type IgIceBreakerRow,
+  type ProviderRow,
+  type ServiceRow,
+} from './db.ts';
 import { detectImageMime } from './media.ts';
 import { buildStorefrontIgBookingUrl, signIgBookingContextToken } from './igLinkToken.ts';
 import { normalizeArabicDigits, type WorkersAiBinding } from './receiptVision.ts';
@@ -146,6 +173,11 @@ export interface IncomingDmInput {
   senderUsername: string;
   text: string;
   postbackPayload?: string;
+  storyReply?: {
+    storyId: string;
+    storyUrl?: string;
+    linkStickerUrl?: string;
+  };
   attachmentUrl?: string;
   attachmentType?: string;
   origin: string;
@@ -2034,7 +2066,13 @@ export function buildServiceCarouselMessages(opts: {
         opts.lang === 'ar' ? `${quote.totalDurationMinutes} د` : `${quote.totalDurationMinutes}m`;
       const subtitleParts: string[] = [];
       if (quote.totalPrice > 0) {
-        subtitleParts.push(formatCurrency(quote.totalPrice, quote.currency as CurrencyCode));
+        const origAmt =
+          entry.service.itemType === 'offer'
+            ? getOfferOriginalPriceForCurrency(entry.service, quote.currency as CurrencyCode)
+            : 0;
+        const pct = computeOfferSavingsPercent(quote.totalPrice, origAmt);
+        const pricePart = formatCurrency(quote.totalPrice, quote.currency as CurrencyCode);
+        subtitleParts.push(pct ? `${pricePart} (-${pct}%)` : pricePart);
       }
       subtitleParts.push(durLabel);
       if (quote.totalPrice <= 0 && entry.service.category) {
@@ -2047,8 +2085,15 @@ export function buildServiceCarouselMessages(opts: {
         igToken: opts.igBookingToken || undefined,
       });
 
+      const titleBadge =
+        entry.service.itemType === 'offer'
+          ? entry.service.badgeLabel?.trim()
+            ? `🎁 ${entry.service.badgeLabel.trim()} · ${entry.service.title}`
+            : `🎁 ${entry.service.title}`
+          : entry.service.title;
+
       return {
-        title: sliceSafeUnicode(entry.service.title, 80),
+        title: sliceSafeUnicode(titleBadge, 80),
         subtitle: sliceSafeUnicode(subtitleParts.join(' · '), 80),
         imageUrl: resolveAbsoluteHttpsImageUrl(entry.service.imageUrl, opts.origin),
         buttons: cardUrl
@@ -2955,7 +3000,13 @@ async function processIncomingDmBookingCore(
     .prepare('SELECT * FROM services WHERE provider_id = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC')
     .bind(provider.id)
     .all<ServiceRow>();
-  const activeServices = (svcRes.results ?? []).map(mapServiceRow);
+  const rawActive = (svcRes.results ?? [])
+    .map(mapServiceRow)
+    .filter((s) => !isOfferExpired(s, nowCairoDate));
+  const activeServices = [
+    ...rawActive.filter((s) => s.itemType === 'offer'),
+    ...rawActive.filter((s) => s.itemType !== 'offer'),
+  ];
 
   const lang = detectReplyLanguage(cleanText || cleanPayload, convo, provider, activeServices);
   const pureGreeting = !cleanPayload && !hasImageAttachment && isPureGreeting(cleanText);
@@ -3879,6 +3930,207 @@ async function processIncomingDmBookingCore(
       leadNotice,
     );
   };
+
+  const sendPromoOfferOrBookingDm = async (opts: {
+    messageText: string;
+    linkedOffer?: Service | null;
+    ctaLabel?: string;
+    nextState?: 'awaiting_service' | 'awaiting_menu';
+  }): Promise<DmBotOutcome> => {
+    const cleanMsg = sliceSafeUnicode(opts.messageText.trim(), 640);
+    const offer = opts.linkedOffer ?? null;
+    const bookUrl = buildStorefrontIgBookingUrl(input.origin, provider.slug, {
+      ...(offer ? { serviceId: offer.id } : {}),
+      openDrawer: true,
+      igToken: igBookingToken || undefined,
+    });
+    const ctaTitle = sanitizeButtonTitle(
+      opts.ctaLabel?.trim() ||
+        (offer
+          ? useArabicButtons
+            ? 'احجز العرض الآن'
+            : 'Book Offer Now'
+          : useArabicButtons
+            ? 'احجز الآن ✨'
+            : 'Book Now ✨'),
+    );
+    const buttons: DmInteractiveButton[] = [];
+    if (bookUrl) {
+      buttons.push({ type: 'url', title: ctaTitle, url: bookUrl });
+    }
+    buttons.push({
+      type: 'postback',
+      title: sanitizeButtonTitle(useArabicButtons ? 'كل الخدمات والأسعار' : 'All services'),
+      payload: MENU_PAYLOAD_BOOK,
+    });
+    const fallbackText = bookUrl ? sliceSafeUnicode(`${cleanMsg}\n\n🔗 ${bookUrl}`, 900) : cleanMsg;
+
+    await saveTurnReply(db, convo!.id, {
+      state: opts.nextState ?? (offer ? 'awaiting_service' : 'awaiting_menu'),
+      draftServiceId: offer ? offer.id : '',
+      draftDate: '',
+      draftTime: '',
+      handoffPaused: 0,
+      lastMessageAt: nowIso,
+      senderName,
+      senderUsername,
+      lastMessageText: effectiveInboundDisplay.slice(0, 400),
+      inboundMessageId: inboundMsgId,
+      replyText: fallbackText,
+      preferredLang: lang,
+      menuPage: 0,
+      greetingSentAt: nowIso,
+      followupDueAt: computeFollowupDueAt(nowIso, provider.greetingFollowupMinutes),
+      draftClientName: '',
+      draftClientPhone: '',
+      draftFlowMode: 'book',
+      draftCancelBookingIds: '',
+    });
+    return wrapOutcome({
+      action: 'replied',
+      replyText: fallbackText,
+      replyMessages: [fallbackText],
+      structuredReplies: [
+        {
+          text: cleanMsg,
+          fallbackText,
+          ...(buttons.length > 0 ? { buttons: buttons.slice(0, 3) } : {}),
+        },
+      ],
+    });
+  };
+
+  // 1. Story Reply Auto-DM Rule (Pro feature: replies to IG Stories trigger custom/offer DM + direct book link)
+  if (input.storyReply && isProviderProActive(provider)) {
+    const storyRulesRes = await db
+      .prepare(
+        "SELECT * FROM ig_automation_rules WHERE store_slug = ? AND trigger_type = 'story_reply' AND is_active = 1 ORDER BY priority DESC, updated_at DESC",
+      )
+      .bind(provider.slug)
+      .all<IgAutomationRuleRow>()
+      .catch(() => ({ results: [] as IgAutomationRuleRow[] }));
+    const storyRules = (storyRulesRes.results ?? []).map(mapIgAutomationRuleRow);
+    const matchedStoryRule = selectBestIgRule(storyRules, {
+      triggerType: 'story_reply',
+      text: cleanText,
+      targetPostIds: input.storyReply.storyId ? [input.storyReply.storyId] : [],
+    });
+    if (matchedStoryRule) {
+      const linkedOffer = matchedStoryRule.linkedOfferId
+        ? activeServices.find((s) => s.id === matchedStoryRule.linkedOfferId) ?? null
+        : null;
+      const renderedDm = renderIgRuleDmText({
+        rule: matchedStoryRule,
+        provider,
+        clientName: senderName,
+        linkedOffer,
+        lang,
+      });
+      await db
+        .prepare(
+          'UPDATE ig_automation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered_at = ? WHERE id = ? AND store_slug = ?',
+        )
+        .bind(nowIso, matchedStoryRule.id, provider.slug)
+        .run()
+        .catch(() => {});
+      return sendPromoOfferOrBookingDm({
+        messageText: renderedDm,
+        linkedOffer,
+        ctaLabel: matchedStoryRule.ctaButtonLabel,
+        nextState: linkedOffer ? 'awaiting_service' : 'awaiting_menu',
+      });
+    }
+  }
+
+  // 2. Instagram Ice Breaker Tap Routing (postback payload ZAHYA_IB_* or exact saved question match)
+  let matchedIbPayload = cleanPayload.startsWith(IG_IB_PREFIX) ? cleanPayload : '';
+  let cachedIceBreakers: ReturnType<typeof mapIgIceBreakerRow>[] | null = null;
+  const loadIceBreakersOnce = async () => {
+    if (cachedIceBreakers) return cachedIceBreakers;
+    const ibRes = await db
+      .prepare('SELECT * FROM ig_ice_breakers WHERE store_slug = ? AND is_active = 1 ORDER BY sort_order ASC')
+      .bind(provider.slug)
+      .all<IgIceBreakerRow>()
+      .catch(() => ({ results: [] as IgIceBreakerRow[] }));
+    cachedIceBreakers = (ibRes.results ?? []).map(mapIgIceBreakerRow);
+    return cachedIceBreakers;
+  };
+  if (!matchedIbPayload && !cleanPayload && cleanText && isProviderProActive(provider)) {
+    const savedIbs = await loadIceBreakersOnce();
+    const normInput = normalizeIgMatchText(cleanText);
+    const matchedIb = savedIbs.find((ib) => normalizeIgMatchText(ib.question) === normInput);
+    if (matchedIb) {
+      matchedIbPayload = matchedIb.payloadKey;
+    }
+  }
+  if (matchedIbPayload) {
+    if (matchedIbPayload === IG_IB_MENU_PAYLOAD) {
+      return sendGreetingMenuResponse();
+    }
+    if (matchedIbPayload === IG_IB_BOOK_PAYLOAD) {
+      return sendServiceCatalogCarousels();
+    }
+    if (matchedIbPayload === IG_IB_INQUIRY_PAYLOAD) {
+      return sendHandoffResponse('Client tapped Instagram Ice Breaker (Inquiry)', { kind: 'inquiry' });
+    }
+    if (matchedIbPayload === IG_IB_CANCEL_PAYLOAD) {
+      const matches = await findActiveBookingsForIgUser(
+        db,
+        provider.id,
+        input.senderId,
+        senderUsername,
+        nowCairoDate,
+      );
+      return presentMatchedBookingsForCancelOrReschedule(matches, 'ig');
+    }
+    if (matchedIbPayload.startsWith(IG_IB_OFFER_PREFIX)) {
+      const targetOfferId = matchedIbPayload.slice(IG_IB_OFFER_PREFIX.length).trim();
+      const linkedOffer = activeServices.find((s) => s.id === targetOfferId) ?? null;
+      if (!linkedOffer) {
+        return sendServiceCatalogCarousels();
+      }
+      const offerDm = buildDefaultIgRuleDmText({
+        triggerType: 'story_reply',
+        lang,
+        storeName: provider.name,
+        offer: linkedOffer,
+      });
+      return sendPromoOfferOrBookingDm({
+        messageText: renderIgRuleDmText({
+          rule: { triggerType: 'story_reply', replyDmText: offerDm },
+          provider,
+          clientName: senderName,
+          linkedOffer,
+          lang,
+        }),
+        linkedOffer,
+        nextState: 'awaiting_service',
+      });
+    }
+    if (matchedIbPayload.startsWith(IG_IB_CUSTOM_PREFIX)) {
+      const targetIbId = matchedIbPayload.slice(IG_IB_CUSTOM_PREFIX.length).trim();
+      const savedIbs = await loadIceBreakersOnce();
+      const ibItem = savedIbs.find((x) => x.id === targetIbId || x.payloadKey === matchedIbPayload);
+      if (ibItem) {
+        const linkedOffer = ibItem.linkedOfferId
+          ? activeServices.find((s) => s.id === ibItem.linkedOfferId) ?? null
+          : null;
+        const msg = renderIgRuleDmText({
+          rule: { triggerType: 'story_reply', replyDmText: ibItem.customReplyText },
+          provider,
+          clientName: senderName,
+          linkedOffer,
+          lang,
+        });
+        return sendPromoOfferOrBookingDm({
+          messageText: msg,
+          linkedOffer,
+          nextState: linkedOffer ? 'awaiting_service' : 'awaiting_menu',
+        });
+      }
+      return sendGreetingMenuResponse();
+    }
+  }
 
   // Explicit Restart / Home Menu Button -> 3 Inline Buttons
   if (explicitRestart) {
