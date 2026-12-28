@@ -2287,6 +2287,7 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
   const waitingReceiptReview =
     booking.deposit_status === 'pending_review' ||
     Boolean(provider.require_deposit_receipt && booking.deposit_required > 0);
+  const waitingApproval = booking.booking_status !== 'confirmed' || waitingReceiptReview;
   const dateLabel = formatDmWeekdayDateLabel(booking.booking_date, langKey);
   const timeLabel = formatDmBookingTimeLabel(booking.start_time, booking.end_time, langKey);
   const cleanOrigin = opts.origin.trim().replace(/\/+$/, '');
@@ -2306,15 +2307,32 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
           time: timeLabel,
         },
       })
-    : useArabic
-      ? `🎉 تم تسجيل حجزك في ${provider.name} بنجاح!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`
-      : `🎉 Your booking at ${provider.name} is received!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`;
+    : waitingApproval
+      ? storeTemplates.booking_submitted_dm?.trim()
+        ? renderDmTemplateSafely({
+            key: 'booking_submitted_dm',
+            lang: langKey,
+            customBody: storeTemplates.booking_submitted_dm,
+            values: {
+              client_name: booking.client_name,
+              store_name: provider.name,
+              service_name: booking.service_summary,
+              date: dateLabel,
+              time: timeLabel,
+            },
+          })
+        : useArabic
+          ? `📩 تم استلام طلب حجزك في ${provider.name} وهو قيد التأكيد!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}\n\nبمجرد تأكيد الحجز من الإدارة، هيتبعتلك كود الدخول (QR) هنا تلقائياً ✅`
+          : `📩 Booking request received at ${provider.name}!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}\n\nOnce confirmed by our team, your QR Check-In Pass will be sent right here automatically ✅`
+      : useArabic
+        ? `🎉 تم تسجيل حجزك في ${provider.name} بنجاح!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`
+        : `🎉 Your booking at ${provider.name} is received!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`;
 
   const qrBtnTitle = sliceSafeUnicode(
     storeTemplates.btn_open_qr?.trim() || DM_TEMPLATE_SPECS.btn_open_qr.defaults[langKey],
     20,
   );
-  const payload: DmStructuredReply = waitingReceiptReview
+  const payload: DmStructuredReply = waitingApproval
     ? { text: sliceSafeUnicode(ackText, 900) }
     : {
         text: sliceSafeUnicode(ackText, 640),

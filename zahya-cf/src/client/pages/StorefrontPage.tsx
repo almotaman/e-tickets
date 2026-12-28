@@ -1,8 +1,10 @@
 import {
   Check,
+  CheckCircle2,
   Clock3,
   Eye,
   Globe,
+  Instagram,
   Search,
   Sparkles,
   Ticket,
@@ -749,6 +751,10 @@ function BookingModal({
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState<Booking | null>(null);
   const [igAutoQrQueued, setIgAutoQrQueued] = useState(false);
+  const [igReturnHandle, setIgReturnHandle] = useState(() =>
+    (provider.instagramHandle || '').trim().replace(/^@+/, ''),
+  );
+  const [returningToIg, setReturningToIg] = useState(false);
 
   useEffect(() => {
     const fullName = user?.fullName?.trim();
@@ -839,6 +845,7 @@ function BookingModal({
         booking?: Booking;
         igLinked?: boolean;
         igAckSent?: boolean;
+        igHandle?: string;
         error?: string;
       };
       if (!res.ok || !data.booking) {
@@ -846,6 +853,8 @@ function BookingModal({
       }
       if (data.igLinked) {
         setIgAutoQrQueued(true);
+        const resolvedHandle = (data.igHandle || provider.instagramHandle || '').trim().replace(/^@+/, '');
+        if (resolvedHandle) setIgReturnHandle(resolvedHandle);
         try {
           sessionStorage.removeItem(`zahya_ig_t:${provider.slug}`);
         } catch {
@@ -869,6 +878,37 @@ function BookingModal({
     }
   }
 
+  const cleanIgReturnHandle = (igReturnHandle || provider.instagramHandle || '').trim().replace(/^@+/, '');
+  const igDmChatUrl = cleanIgReturnHandle
+    ? `https://ig.me/m/${encodeURIComponent(cleanIgReturnHandle)}`
+    : '';
+  const shouldHideQrUntilApproved =
+    Boolean(confirmed) && igAutoQrQueued && confirmed?.bookingStatus !== 'confirmed';
+
+  useEffect(() => {
+    if (!shouldHideQrUntilApproved) return;
+    setReturningToIg(true);
+    const closeTimer = window.setTimeout(() => {
+      try {
+        window.close();
+      } catch {
+        // Browsers/in-app WebViews often ignore script close; fallback deep link below runs next.
+      }
+      if (igDmChatUrl) {
+        try {
+          window.location.href = igDmChatUrl;
+        } catch {
+          // Keep manual Open Instagram Chat button available on screen.
+        }
+      }
+    }, 350);
+    const settleTimer = window.setTimeout(() => setReturningToIg(false), 1800);
+    return () => {
+      window.clearTimeout(closeTimer);
+      window.clearTimeout(settleTimer);
+    };
+  }, [shouldHideQrUntilApproved, igDmChatUrl]);
+
   return (
     <div className="fixed inset-0 z-50">
       <button type="button" aria-label={t.close} onClick={onClose} className="absolute inset-0 bg-ink/50 backdrop-blur-[2px]" />
@@ -881,7 +921,15 @@ function BookingModal({
         <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3.5 sm:px-5 sm:py-4">
           <div>
             <p className="eyebrow">{provider.name}</p>
-            <h2 className="font-display text-xl sm:text-2xl">{confirmed ? t.confirmedTitle : t.bookNow}</h2>
+            <h2 className="font-display text-xl sm:text-2xl">
+              {confirmed
+                ? shouldHideQrUntilApproved
+                  ? lang === 'ar'
+                    ? 'تم إرسال طلب الحجز'
+                    : 'Booking Request Sent'
+                  : t.confirmedTitle
+                : t.bookNow}
+            </h2>
           </div>
           <button type="button" onClick={onClose} aria-label={t.close} className="icon-button">
             <X size={18} />
@@ -889,83 +937,167 @@ function BookingModal({
         </div>
 
         {confirmed ? (
-          <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:p-6">
-            {igAutoQrQueued && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-medium text-emerald-950">
-                {lang === 'ar'
-                  ? '📩 تم ربط الحجز بحسابك على إنستغرام — بمجرد مراجعة الإدارة وتأكيد الإيصال سيصلك كود الـ QR تلقائياً في الرسائل ✅'
-                  : '📩 Linked to your Instagram DM — once our team confirms your receipt, your QR Check-In Pass will be sent to your DM automatically ✅'}
+          shouldHideQrUntilApproved ? (
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:p-6">
+              <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-emerald-100 text-emerald-700">
+                <CheckCircle2 size={28} />
               </div>
-            )}
-            <p className="text-sm text-stone-600">{t.pendingDepositMsg}</p>
-            <div className="flex flex-col items-center gap-2.5">
-              <QrCodeBox value={confirmed.qrToken} size={172} />
-              <p className="font-mono text-[11px] text-stone-500">{confirmed.qrToken}</p>
-              <DownloadQrButton
-                value={confirmed.qrToken}
-                storeName={provider.name}
-                serviceSummary={confirmed.serviceSummary}
-                dateTimeLine={`${confirmed.bookingDate} · ${confirmed.startTime}–${confirmed.endTime}`}
-                qrToken={confirmed.qrToken}
-                lang={lang}
-              />
-            </div>
-            {isGuest && <GuestQrWarningFlag lang={lang} />}
-            <div className="rounded-xl border border-stone-200 bg-white p-4 text-left text-xs space-y-1.5">
-              <p className="font-semibold text-sm">{confirmed.serviceSummary}</p>
-              <p>
-                {confirmed.bookingDate} · {confirmed.startTime}–{confirmed.endTime}
-              </p>
-              {confirmed.staffMemberName && (
-                <p>
-                  {t.specialistAssigned}: <b>{confirmed.staffMemberName}</b>{' '}
-                  {confirmed.staffAssignmentMode === 'auto' ? `(${t.autoMatchedTag})` : ''}
+
+              <div className="space-y-1.5">
+                <h3 className="font-display text-2xl font-medium text-ink">
+                  {lang === 'ar' ? 'تم استلام طلب حجزك ✅' : 'Booking Request Sent ✅'}
+                </h3>
+                <p className="mx-auto max-w-sm text-xs leading-5 text-stone-600 sm:text-sm">
+                  {lang === 'ar'
+                    ? 'أرسلنا لك رسالة تأكيد الانتظار في محادثة إنستغرام الآن. فور مراجعة الإدارة والموافقة، سيصلك كود الدخول (QR) تلقائياً في نفس الشات.'
+                    : 'We sent your pending confirmation message inside your Instagram chat. As soon as the studio approves your booking, your QR Check-In Pass will arrive automatically in DM.'}
                 </p>
-              )}
-              <p>
-                {t.total}: <b>{formatCurrency(confirmed.totalPrice, confirmed.currency)}</b> · {t.deposit}:{' '}
-                <b>{formatCurrency(confirmed.depositRequired, confirmed.currency)}</b>
-              </p>
-            </div>
-            <div className="grid gap-2">
-              <a
-                href={bookingWhatsAppUrl(
-                  provider.whatsappNumber,
-                  buildBookingWhatsAppMessage(confirmed, confirmed.serviceSummary, provider, 'clientToProvider'),
+              </div>
+
+              <div className="rounded-xl border border-stone-200 bg-white p-4 text-start text-xs space-y-1.5">
+                <p className="font-semibold text-sm">{confirmed.serviceSummary}</p>
+                <p>
+                  {confirmed.bookingDate} · {confirmed.startTime}–{confirmed.endTime}
+                </p>
+                {confirmed.staffMemberName && (
+                  <p>
+                    {t.specialistAssigned}: <b>{confirmed.staffMemberName}</b>{' '}
+                    {confirmed.staffAssignmentMode === 'auto' ? `(${t.autoMatchedTag})` : ''}
+                  </p>
                 )}
-                target="_blank"
-                rel="noreferrer"
-                className="primary-button w-full"
-              >
-                {t.sendWhatsapp}
-              </a>
-              <button
-                type="button"
-                onClick={() => navigate(`/check-in/${confirmed.qrToken}`)}
-                className="rounded-[10px] border border-stone-200 bg-white py-2.5 text-sm font-medium text-ink"
-              >
-                {t.viewPass}
-              </button>
-              <p className="text-[11px] text-stone-500">
-                {isGuest
-                  ? lang === 'ar'
-                    ? 'احتفظ بصورة رمز الـ QR الآن — الحجز كضيف لا يظهر في تبويب حجوزاتي بعد إغلاق الصفحة.'
-                    : 'Keep your downloaded QR image safe — guest bookings cannot be recovered from My Bookings after closing this page.'
-                  : lang === 'ar'
-                    ? 'يمكنك عرض بطاقة الدخول أو إلغاء الحجز من صفحة البطاقة أو من تبويب حجوزاتي.'
-                    : 'You can view your QR pass or cancel this booking anytime from the pass page or My Bookings.'}
-              </p>
-              {isSignedIn && (
+                <p>
+                  {t.total}: <b>{formatCurrency(confirmed.totalPrice, confirmed.currency)}</b> · {t.deposit}:{' '}
+                  <b>{formatCurrency(confirmed.depositRequired, confirmed.currency)}</b>
+                </p>
+              </div>
+
+              <div className="grid gap-2.5 pt-1">
+                {igDmChatUrl ? (
+                  <a
+                    href={igDmChatUrl}
+                    onClick={() => {
+                      try {
+                        window.close();
+                      } catch {
+                        // Continue navigating to ig.me/m/ handle.
+                      }
+                    }}
+                    className="primary-button w-full bg-ink"
+                  >
+                    <Instagram size={16} />
+                    <span>
+                      {returningToIg
+                        ? lang === 'ar'
+                          ? 'جارٍ الرجوع لمحادثة إنستغرام…'
+                          : 'Returning to Instagram chat…'
+                        : lang === 'ar'
+                          ? 'فتح محادثة إنستغرام الآن'
+                          : 'Open Instagram Chat'}
+                    </span>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        window.close();
+                      } catch {
+                        // Ignore browser close restriction.
+                      }
+                    }}
+                    className="primary-button w-full bg-ink"
+                  >
+                    <Instagram size={16} />
+                    <span>{lang === 'ar' ? 'الرجوع لمحادثة إنستغرام' : 'Return to Instagram Chat'}</span>
+                  </button>
+                )}
+
+                <p className="text-[11px] leading-4 text-stone-500">
+                  {lang === 'ar'
+                    ? 'لو الصفحة ما قفلتش تلقائياً، اضغط زر «✕» بالأعلى للرجوع فوراً إلى شات إنستغرام ومشاهدة الرسالة.'
+                    : 'If this in-app browser stays open, tap the (✕) button at the top to return straight to your DM chat.'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:p-6">
+              {igAutoQrQueued && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-medium text-emerald-950">
+                  {lang === 'ar'
+                    ? '📩 تم ربط الحجز بحسابك على إنستغرام — سيصلك كود الـ QR تلقائياً في الرسائل ✅'
+                    : '📩 Linked to your Instagram DM — your QR Check-In Pass is sent to your DM automatically ✅'}
+                </div>
+              )}
+              <p className="text-sm text-stone-600">{t.pendingDepositMsg}</p>
+              <div className="flex flex-col items-center gap-2.5">
+                <QrCodeBox value={confirmed.qrToken} size={172} />
+                <p className="font-mono text-[11px] text-stone-500">{confirmed.qrToken}</p>
+                <DownloadQrButton
+                  value={confirmed.qrToken}
+                  storeName={provider.name}
+                  serviceSummary={confirmed.serviceSummary}
+                  dateTimeLine={`${confirmed.bookingDate} · ${confirmed.startTime}–${confirmed.endTime}`}
+                  qrToken={confirmed.qrToken}
+                  lang={lang}
+                />
+              </div>
+              {isGuest && <GuestQrWarningFlag lang={lang} />}
+              <div className="rounded-xl border border-stone-200 bg-white p-4 text-left text-xs space-y-1.5">
+                <p className="font-semibold text-sm">{confirmed.serviceSummary}</p>
+                <p>
+                  {confirmed.bookingDate} · {confirmed.startTime}–{confirmed.endTime}
+                </p>
+                {confirmed.staffMemberName && (
+                  <p>
+                    {t.specialistAssigned}: <b>{confirmed.staffMemberName}</b>{' '}
+                    {confirmed.staffAssignmentMode === 'auto' ? `(${t.autoMatchedTag})` : ''}
+                  </p>
+                )}
+                <p>
+                  {t.total}: <b>{formatCurrency(confirmed.totalPrice, confirmed.currency)}</b> · {t.deposit}:{' '}
+                  <b>{formatCurrency(confirmed.depositRequired, confirmed.currency)}</b>
+                </p>
+              </div>
+              <div className="grid gap-2">
+                <a
+                  href={bookingWhatsAppUrl(
+                    provider.whatsappNumber,
+                    buildBookingWhatsAppMessage(confirmed, confirmed.serviceSummary, provider, 'clientToProvider'),
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="primary-button w-full"
+                >
+                  {t.sendWhatsapp}
+                </a>
                 <button
                   type="button"
-                  onClick={onOpenBookingsTab}
-                  className="rounded-[10px] border border-stone-200 bg-stone-50 py-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                  onClick={() => navigate(`/check-in/${confirmed.qrToken}`)}
+                  className="rounded-[10px] border border-stone-200 bg-white py-2.5 text-sm font-medium text-ink"
                 >
-                  {lang === 'ar' ? 'عرض في تبويب حجوزاتي' : 'Open in My Bookings tab'}
+                  {t.viewPass}
                 </button>
-              )}
+                <p className="text-[11px] text-stone-500">
+                  {isGuest
+                    ? lang === 'ar'
+                      ? 'احتفظ بصورة رمز الـ QR الآن — الحجز كضيف لا يظهر في تبويب حجوزاتي بعد إغلاق الصفحة.'
+                      : 'Keep your downloaded QR image safe — guest bookings cannot be recovered from My Bookings after closing this page.'
+                    : lang === 'ar'
+                      ? 'يمكنك عرض بطاقة الدخول أو إلغاء الحجز من صفحة البطاقة أو من تبويب حجوزاتي.'
+                      : 'You can view your QR pass or cancel this booking anytime from the pass page or My Bookings.'}
+                </p>
+                {isSignedIn && (
+                  <button
+                    type="button"
+                    onClick={onOpenBookingsTab}
+                    className="rounded-[10px] border border-stone-200 bg-stone-50 py-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                  >
+                    {lang === 'ar' ? 'عرض في تبويب حجوزاتي' : 'Open in My Bookings tab'}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )
         ) : (
           <form onSubmit={onSubmit} className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-5">
 

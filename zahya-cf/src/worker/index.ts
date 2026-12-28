@@ -289,7 +289,7 @@ export default {
         if (!provRow) {
           return json({ error: 'Studio not found.' }, 404);
         }
-        const [svcRes, portRes, staff] = await Promise.all([
+        const [svcRes, portRes, staff, zcConn] = await Promise.all([
           env.DB.prepare(
             'SELECT * FROM services WHERE provider_id = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC',
           )
@@ -301,9 +301,19 @@ export default {
             .bind(provRow.id)
             .all<PortfolioRow>(),
           loadPublicStaffForProvider(env.DB, provRow.id),
+          env.DB.prepare(
+            "SELECT ig_handle FROM zernio_connections WHERE store_slug = ? AND status = 'connected' LIMIT 1",
+          )
+            .bind(provRow.slug)
+            .first<{ ig_handle?: string }>()
+            .catch(() => null),
         ]);
+        const mappedProvider = mapProviderRow(provRow);
+        if (!mappedProvider.instagramHandle && zcConn?.ig_handle) {
+          mappedProvider.instagramHandle = zcConn.ig_handle.trim().replace(/^@+/, '');
+        }
         return json({
-          provider: mapProviderRow(provRow),
+          provider: mappedProvider,
           services: (svcRes.results ?? []).map(mapServiceRow),
           portfolio: (portRes.results ?? []).map(mapPortfolioRow),
           staff,
@@ -637,21 +647,38 @@ export default {
 
         let igLinked = false;
         let igAckSent = false;
+        let igHandle = (provider.instagramHandle || '').trim().replace(/^@+/, '');
         if (verifiedIg && createdBooking) {
           igLinked = true;
-          const ackRes = await sendInstagramBookingSubmittedAckIfLinked(env.DB, {
-            apiKey: env.ZERNIO_API_KEY,
-            provider: provRow,
-            booking: createdBooking,
-            igContext: verifiedIg,
-            origin: url.origin,
-          }).catch(() => ({ ok: false }));
+          const [ackRes, zcConn] = await Promise.all([
+            sendInstagramBookingSubmittedAckIfLinked(env.DB, {
+              apiKey: env.ZERNIO_API_KEY,
+              provider: provRow,
+              booking: createdBooking,
+              igContext: verifiedIg,
+              origin: url.origin,
+            }).catch(() => ({ ok: false })),
+            env.DB.prepare(
+              'SELECT ig_handle FROM zernio_connections WHERE zernio_account_id = ? AND store_slug = ? LIMIT 1',
+            )
+              .bind(verifiedIg.a, provider.slug)
+              .first<{ ig_handle?: string }>()
+              .catch(() => null),
+          ]);
           igAckSent = ackRes.ok;
+          if (!igHandle && zcConn?.ig_handle) {
+            igHandle = zcConn.ig_handle.trim().replace(/^@+/, '');
+          }
           await bumpSyncVersion(env.DB, provider.id);
         }
 
         return json(
-          { booking: createdBooking ? mapBookingRow(createdBooking) : null, igLinked, igAckSent },
+          {
+            booking: createdBooking ? mapBookingRow(createdBooking) : null,
+            igLinked,
+            igAckSent,
+            igHandle,
+          },
           201,
         );
       }

@@ -7080,4 +7080,103 @@ test('Flexible currency store (SAR / USD) persists prices_json, DM booking quote
   assert.equal(sarReceiptReport.checks.inferredCurrency, 'SAR');
 });
 
+test('Instagram-linked pending bookings without upfront receipt still defer QR Pass DM until Admin approval', async () => {
+  const secret = 'pending_defer_qr_secret';
+  const nowMs = 1_766_400_000_000;
+  const { db } = createInMemoryZernioDb({
+    providers: [{ ...RASHMA_SALON, require_deposit_receipt: 0 }],
+    services: [INDUSTRAIL_SERVICE],
+    connections: [
+      {
+        id: 'zc_rashma_def',
+        store_slug: RASHMA_SALON.slug,
+        zernio_profile_id: 'prof_def',
+        zernio_account_id: 'acc_def',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const tok = await signIgBookingContextToken(
+    {
+      storeSlug: RASHMA_SALON.slug,
+      senderId: 'ig_u_def_1',
+      threadId: 'thr_u_def_1',
+      accountId: 'acc_def',
+      senderUsername: 'nora.ig',
+      senderName: 'Nora',
+    },
+    secret,
+    nowMs,
+  );
+  const igCtx = await verifyIgBookingContextToken(tok, secret, { expectedStoreSlug: RASHMA_SALON.slug, nowMs });
+  assert.ok(igCtx);
+
+  const payloads: Array<{ text: string; buttons?: Array<{ type: string; title: string; url?: string }> }> = [];
+  const fakeSend = async (_cid: string, _aid: string, p: { text: string; buttons?: Array<{ type: string; title: string; url?: string }> }) => {
+    payloads.push(p);
+    return {
+      ok: true,
+      httpStatus: 200,
+      upstreamStatus: 200,
+      externalMessageId: `zm_${payloads.length}`,
+      error: '',
+      code: '',
+      windowExpired: false,
+    };
+  };
+
+  // Submission when booking_status = 'pending' and deposit_status = 'unpaid' -> pending DM ONLY (no premature QR URL button)
+  const ack = await sendInstagramBookingSubmittedAckIfLinked(db, {
+    provider: { ...RASHMA_SALON, require_deposit_receipt: 0 },
+    booking: {
+      id: 'bk_def_1',
+      service_summary: 'industrail',
+      booking_date: '2026-12-28',
+      start_time: '12:00',
+      end_time: '13:00',
+      deposit_required: 0,
+      deposit_status: 'unpaid',
+      booking_status: 'pending',
+      qr_token: 'qr_def_1',
+      client_name: 'Nora',
+    },
+    igContext: igCtx!,
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: fakeSend,
+  });
+  assert.equal(ack.ok, true);
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].buttons, undefined);
+
+  // Admin confirms -> QR Pass URL button is now sent in DM
+  const confirmQr = await sendInstagramQrPassOnConfirmIfLinked(db, {
+    provider: { id: RASHMA_SALON.id, slug: RASHMA_SALON.slug, name: RASHMA_SALON.name },
+    booking: {
+      id: 'bk_def_1',
+      ig_sender_id: 'ig_u_def_1',
+      service_summary: 'industrail',
+      booking_date: '2026-12-28',
+      start_time: '12:00',
+      end_time: '13:00',
+      qr_token: 'qr_def_1',
+      booking_status: 'confirmed',
+      deposit_status: 'verified',
+      client_name: 'Nora',
+    },
+    previousBookingStatus: 'pending',
+    previousDepositStatus: 'unpaid',
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: fakeSend,
+  });
+  assert.equal(confirmQr.sent, true);
+  assert.equal(payloads.length, 2);
+  assert.equal(payloads[1].buttons?.[0].type, 'url');
+  assert.equal(payloads[1].buttons?.[0].url, 'https://www.zahya.tech/check-in/qr_def_1');
+});
+
+
 
