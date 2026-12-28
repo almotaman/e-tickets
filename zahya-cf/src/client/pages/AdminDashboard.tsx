@@ -6,6 +6,7 @@ import {
   Crown,
   ExternalLink,
   Images,
+  Instagram,
   Link2,
   LogOut,
   Pencil,
@@ -60,7 +61,7 @@ import type {
   StoreTeamMember,
 } from '../../shared/types.ts';
 
-type Tab = 'bookings' | 'services' | 'portfolio' | 'team' | 'settings';
+type Tab = 'bookings' | 'services' | 'portfolio' | 'team' | 'instagram' | 'ai' | 'settings';
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export function AdminDashboard({ navigate }: { navigate: (to: string) => void }) {
@@ -90,9 +91,18 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   });
   const [tab, setTab] = useState<Tab>(() => {
     const q = new URLSearchParams(window.location.search);
+    if (q.get('ig') === 'connected' || q.get('accountId') || q.get('profileId')) return 'instagram';
     const t = q.get('tab');
-    if (t === 'services' || t === 'portfolio' || t === 'team' || t === 'settings') return t;
-    if (q.get('ig') === 'connected' || q.get('accountId') || q.get('profileId')) return 'settings';
+    if (
+      t === 'services' ||
+      t === 'portfolio' ||
+      t === 'team' ||
+      t === 'instagram' ||
+      t === 'ai' ||
+      t === 'settings'
+    ) {
+      return t;
+    }
     return 'bookings';
   });
   const [loading, setLoading] = useState(true);
@@ -283,6 +293,8 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       items.push(['team', `Team (${team.length})`, Users]);
     }
     if (can('manage_settings')) {
+      items.push(['instagram', 'Instagram', Instagram]);
+      items.push(['ai', 'Connect AI', Bot]);
       items.push(['settings', 'Settings', Settings]);
     }
     return items;
@@ -600,7 +612,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTab('settings')}
+                  onClick={() => setTab('ai')}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 text-xs font-medium hover:bg-stone-100"
                 >
                   <Bot size={13} /> Connect AI
@@ -729,16 +741,40 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           />
         )}
 
-        {tab === 'settings' && can('manage_settings') && (
-          <SettingsTab
+        {tab === 'instagram' && can('manage_settings') && (
+          <InstagramTab
             provider={provider}
             igCallback={igCallback}
             igSyncQuery={igSyncQuery}
             onOpenUpgrade={() => navigate('/admin/upgrade?feature=instagram')}
             adminFetch={adminFetch}
-            uploadMedia={uploadMediaFile}
             onSaved={async (msg) => {
               setIgCallback(false);
+              setNotice(msg);
+              broadcastLiveChange();
+              await load({ silent: true });
+            }}
+            onError={setError}
+          />
+        )}
+
+        {tab === 'ai' && can('manage_settings') && (
+          <AiConnectPanel
+            storeName={provider.name}
+            mcpUrl={
+              window.location.hostname === 'zahya.tech'
+                ? 'https://www.zahya.tech/mcp'
+                : `${window.location.origin}/mcp`
+            }
+          />
+        )}
+
+        {tab === 'settings' && can('manage_settings') && (
+          <SettingsTab
+            provider={provider}
+            adminFetch={adminFetch}
+            uploadMedia={uploadMediaFile}
+            onSaved={async (msg) => {
               setNotice(msg);
               broadcastLiveChange();
               await load({ silent: true });
@@ -1407,20 +1443,101 @@ function PortfolioTab({
   );
 }
 
+function InstagramTab({
+  provider,
+  igCallback,
+  igSyncQuery,
+  onOpenUpgrade,
+  adminFetch,
+  onSaved,
+  onError,
+}: {
+  provider: Provider;
+  igCallback: boolean;
+  igSyncQuery: string;
+  onOpenUpgrade: () => void;
+  adminFetch: AuthedFetcher;
+  onSaved: (msg: string) => Promise<void>;
+  onError: (msg: string) => void;
+}) {
+  const [greetingFollowupMinutes, setGreetingFollowupMinutes] = useState(
+    String(provider.greetingFollowupMinutes ?? 5),
+  );
+  const [savingDelay, setSavingDelay] = useState(false);
+
+  async function saveDelay(e: FormEvent) {
+    e.preventDefault();
+    if (savingDelay) return;
+    setSavingDelay(true);
+    onError('');
+    try {
+      const minutes = Math.min(1440, Math.max(0, Math.round(Number(greetingFollowupMinutes) || 0)));
+      const res = await adminFetch('/api/admin/provider', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ greetingFollowupMinutes: minutes }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not update DM alert delay.');
+      await onSaved('Instagram DM follow-up delay updated!');
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Save failed.');
+    } finally {
+      setSavingDelay(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <InstagramConnectCard
+        storeName={provider.name}
+        isPro={isProviderProActive(provider)}
+        proExpiresAt={provider.proExpiresAt}
+        onOpenUpgrade={onOpenUpgrade}
+        adminFetch={adminFetch}
+        igCallback={igCallback}
+        igSyncQuery={igSyncQuery}
+        onStatusChanged={onSaved}
+        onError={onError}
+      />
+
+      <DmMessageEditorCard adminFetch={adminFetch} onSaved={onSaved} onError={onError} />
+
+      <form onSubmit={saveDelay} className="rounded-2xl border border-stone-200 bg-white p-6 space-y-3 text-xs">
+        <div>
+          <label className="block text-sm font-semibold text-ink">
+            Instagram DM no-reply handoff alert delay (minutes)
+          </label>
+          <p className="mt-1 text-xs leading-5 text-stone-600">
+            When a client receives the greeting menu on Instagram DM and does not pick a service within this many minutes, Zahya alerts you in Schedule (set to 0 to turn off).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="number"
+            min={0}
+            max={1440}
+            value={greetingFollowupMinutes}
+            onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
+            className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-2 text-ink"
+          />
+          <button type="submit" disabled={savingDelay} className="primary-button bg-ink text-xs">
+            {savingDelay ? 'Saving…' : 'Save Alert Delay'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function SettingsTab({
   provider,
-  igCallback = false,
-  igSyncQuery = '',
-  onOpenUpgrade,
   adminFetch,
   uploadMedia,
   onSaved,
   onError,
 }: {
   provider: Provider;
-  igCallback?: boolean;
-  igSyncQuery?: string;
-  onOpenUpgrade: () => void;
   adminFetch: AuthedFetcher;
   uploadMedia: (f: File) => Promise<string>;
   onSaved: (msg: string) => Promise<void>;
@@ -1440,9 +1557,6 @@ function SettingsTab({
   const [currencyMode, setCurrencyMode] = useState<CurrencyMode>(provider.currencyMode);
   const [depositPercent, setDepositPercent] = useState(provider.depositPercent);
   const [requireDepositReceipt, setRequireDepositReceipt] = useState(Boolean(provider.requireDepositReceipt));
-  const [greetingFollowupMinutes, setGreetingFollowupMinutes] = useState(
-    String(provider.greetingFollowupMinutes ?? 5),
-  );
   const [offersHomeService, setOffersHomeService] = useState(provider.offersHomeService);
   const [openHour, setOpenHour] = useState(provider.openHour);
   const [closeHour, setCloseHour] = useState(provider.closeHour);
@@ -1472,10 +1586,6 @@ function SettingsTab({
           currencyMode,
           depositPercent,
           requireDepositReceipt,
-          greetingFollowupMinutes: Math.min(
-            1440,
-            Math.max(0, Math.round(Number(greetingFollowupMinutes) || 0)),
-          ),
           offersHomeService,
           openHour,
           closeHour,
@@ -1492,30 +1602,8 @@ function SettingsTab({
     }
   }
 
-  const mcpUrl =
-    window.location.hostname === 'zahya.tech'
-      ? 'https://www.zahya.tech/mcp'
-      : `${window.location.origin}/mcp`;
-
   return (
-    <div className="space-y-6">
-      <InstagramConnectCard
-        storeName={provider.name}
-        isPro={isProviderProActive(provider)}
-        proExpiresAt={provider.proExpiresAt}
-        onOpenUpgrade={onOpenUpgrade}
-        adminFetch={adminFetch}
-        igCallback={igCallback}
-        igSyncQuery={igSyncQuery}
-        onStatusChanged={onSaved}
-        onError={onError}
-      />
-
-      <DmMessageEditorCard adminFetch={adminFetch} onSaved={onSaved} onError={onError} />
-
-      <AiConnectPanel storeName={provider.name} mcpUrl={mcpUrl} />
-
-      <form onSubmit={save} className="grid gap-4 rounded-2xl border border-stone-200 bg-white p-6 sm:grid-cols-2">
+    <form onSubmit={save} className="grid gap-4 rounded-2xl border border-stone-200 bg-white p-6 sm:grid-cols-2">
       <div>
         <label className="field-label">Shop Name</label>
         <input required value={name} onChange={(e) => setName(e.target.value)} className="field-input" />
@@ -1619,23 +1707,6 @@ function SettingsTab({
         </div>
       </div>
 
-      <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3 text-xs sm:col-span-2">
-        <label className="block font-semibold text-ink">
-          Instagram DM no-reply handoff alert delay (minutes)
-        </label>
-        <p className="mt-0.5 text-[11px] text-stone-600">
-          When a client receives the greeting menu on Instagram DM and does not pick a service within this many minutes, Zahya alerts you in Schedule (set to 0 to turn off).
-        </p>
-        <input
-          type="number"
-          min={0}
-          max={1440}
-          value={greetingFollowupMinutes}
-          onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-          className="mt-2 w-32 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-ink"
-        />
-      </div>
-
       <label className="flex items-start gap-2.5 rounded-xl border border-stone-200 bg-stone-50/70 p-3 text-xs sm:col-span-2">
         <input
           type="checkbox"
@@ -1660,6 +1731,5 @@ function SettingsTab({
         {saving ? 'Saving…' : 'Save Settings'}
       </button>
     </form>
-    </div>
   );
 }

@@ -1663,7 +1663,7 @@ export async function handleMerchantZernioRoutes(
         .run();
     }
 
-    const redirectUrl = `${origin}/admin?tab=settings&ig=connected`;
+    const redirectUrl = `${origin}/admin?tab=instagram&ig=connected`;
     const connectRes = await zernioFetchJson(
       env.ZERNIO_API_KEY,
       `/connect/instagram?profileId=${encodeURIComponent(profileId)}&redirect_url=${encodeURIComponent(redirectUrl)}`,

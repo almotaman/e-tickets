@@ -259,7 +259,7 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
           {isProActive && (
             <button
               type="button"
-              onClick={() => navigate('/admin?tab=settings')}
+              onClick={() => navigate('/admin?tab=instagram')}
               className="primary-button shrink-0 bg-ink text-xs"
             >
               <Instagram size={14} /> Open Instagram Connect
@@ -274,7 +274,7 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
             <div>
               <p className="font-semibold">Your store is verified on Zahya Pro</p>
               <p className="mt-0.5">
-                Go to Admin → Settings to connect your Instagram account. You can also upload a renewal receipt here anytime to extend another 30 days.
+                Go to Admin → Instagram to connect your Instagram account. You can also upload a renewal receipt here anytime to extend another 30 days.
               </p>
             </div>
           </div>
