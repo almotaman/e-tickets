@@ -563,12 +563,34 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
 
               <div className="rounded-2xl border border-stone-200 bg-white p-5">
                 <p className="text-xs font-semibold text-stone-500">Platform Booking Volume</p>
-                <p className="mt-2 font-display text-2xl font-medium text-ink">
-                  {formatCurrency(data.stats.revenueEgp, 'EGP')}
-                </p>
-                <p className="mt-1 text-xs font-semibold text-stone-600">
-                  + {formatCurrency(data.stats.revenueSdg, 'SDG')}
-                </p>
+                {(() => {
+                  const byCcy = Object.entries(data.stats.revenueByCurrency ?? {}).filter(([, amt]) => amt > 0);
+                  if (byCcy.length === 0) {
+                    return (
+                      <>
+                        <p className="mt-2 font-display text-2xl font-medium text-ink">
+                          {formatCurrency(data.stats.revenueEgp, 'EGP')}
+                        </p>
+                        <p className="mt-1 text-xs font-semibold text-stone-600">
+                          + {formatCurrency(data.stats.revenueSdg, 'SDG')}
+                        </p>
+                      </>
+                    );
+                  }
+                  const [first, ...rest] = byCcy;
+                  return (
+                    <>
+                      <p className="mt-2 font-display text-2xl font-medium text-ink">
+                        {formatCurrency(first[1], first[0])}
+                      </p>
+                      {rest.length > 0 && (
+                        <p className="mt-1 text-xs font-semibold text-stone-600">
+                          {rest.map(([code, amt]) => `+ ${formatCurrency(amt, code)}`).join(' · ')}
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </section>
 

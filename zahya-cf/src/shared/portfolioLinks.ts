@@ -62,9 +62,11 @@ export function hasDisjointPortfolioCurrencies(
   services: Service[],
 ): boolean {
   if (services.length <= 1) return false;
-  const egp = services.every((s) => getServicePriceLines(provider, s).some((l) => l.currency === 'EGP'));
-  const sdg = services.every((s) => getServicePriceLines(provider, s).some((l) => l.currency === 'SDG'));
-  return !egp && !sdg;
+  const firstCurrencies = getServicePriceLines(provider, services[0]).map((l) => l.currency);
+  if (firstCurrencies.length === 0) return false;
+  return !firstCurrencies.some((ccy) =>
+    services.every((s) => getServicePriceLines(provider, s).some((l) => l.currency === ccy)),
+  );
 }
 
 export function resolveBookablePortfolioServices(

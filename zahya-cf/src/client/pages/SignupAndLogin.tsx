@@ -1,6 +1,7 @@
 import { ArrowRight, CheckCircle2, Store, Ticket } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ScopedSignInCard, ScopedSignUpCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
+import { CurrencyPicker } from '../components/CurrencyControls.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { BUSINESS_VERTICALS } from '../lib/i18n.ts';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
@@ -181,23 +182,12 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
               </div>
 
               <div>
-                <label className="field-label">Default Currency</label>
-                <div className="grid grid-cols-3 gap-2 text-xs font-semibold">
-                  {(['EGP', 'SDG', 'BOTH'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setCurrencyMode(mode)}
-                      className={`rounded-xl border py-2.5 transition ${
-                        currencyMode === mode
-                          ? 'border-ink bg-ink text-white'
-                          : 'border-stone-200 bg-stone-50 text-stone-700'
-                      }`}
-                    >
-                      {mode === 'BOTH' ? 'EGP & SDG' : mode}
-                    </button>
-                  ))}
-                </div>
+                <label className="field-label">Accepted Currencies</label>
+                <CurrencyPicker
+                  value={currencyMode}
+                  onChange={setCurrencyMode}
+                  helperText="Select one or more currencies for your store — or add any custom currency code."
+                />
               </div>
 
               <div>

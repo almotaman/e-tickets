@@ -1,4 +1,9 @@
-import { generateAvailableSlots, roundMoney } from '../shared/pricing.ts';
+import {
+  generateAvailableSlots,
+  normalizeCurrencyModeInput,
+  normalizeServicePricesInput,
+  roundMoney,
+} from '../shared/pricing.ts';
 import {
   cancelBookingRecord,
   purgeExpiredCancelledBookings,
@@ -303,9 +308,17 @@ export const MCP_TOOLS = [
         category: { type: 'string', description: 'Category label (e.g. Makeup, Hair, Packages).' },
         durationMinutes: { type: 'integer', minimum: 15, maximum: 720 },
         bufferMinutes: { type: 'integer', minimum: 0, maximum: 180 },
-        currencyMode: { type: 'string', enum: ['EGP', 'SDG', 'BOTH'] },
+        currencyMode: {
+          type: 'string',
+          description: 'Currency code (e.g. EGP, SDG, USD, SAR, AED, EUR, GBP) or comma-separated currency codes.',
+        },
         priceEgp: { type: 'number', minimum: 0 },
         priceSdg: { type: 'number', minimum: 0 },
+        prices: {
+          type: 'object',
+          additionalProperties: { type: 'number', minimum: 0 },
+          description: 'Per-currency price map (e.g. { "USD": 50, "SAR": 185 }).',
+        },
         depositAmount: { type: 'number', minimum: 0 },
         description: { type: 'string' },
         isActive: { type: 'boolean', description: 'True to publish on storefront, false to pause.' },
@@ -329,6 +342,10 @@ export const MCP_TOOLS = [
         vodafoneCashNumber: { type: 'string' },
         bankakAccount: { type: 'string' },
         offersHomeService: { type: 'boolean' },
+        currencyMode: {
+          type: 'string',
+          description: 'Store default/accepted currencies (e.g. USD, SAR, EGP, or comma-separated like EGP,USD).',
+        },
         requireDepositReceipt: {
           type: 'boolean',
           description: 'When true, clients must upload a transfer receipt photo when booking a service with deposit > 0.',
@@ -901,8 +918,8 @@ export async function runTool(
 
   if (name === 'upsert_service') {
     const serviceId = typeof args.serviceId === 'string' ? args.serviceId.trim() : '';
-    const cleanMode = (val: unknown, fallback: 'EGP' | 'SDG' | 'BOTH' = 'EGP') =>
-      val === 'EGP' || val === 'SDG' || val === 'BOTH' ? val : fallback;
+    const cleanMode = (val: unknown, fallback = 'EGP') =>
+      normalizeCurrencyModeInput(val, fallback);
 
     if (serviceId) {
       const existing = await env.DB.prepare('SELECT * FROM services WHERE id = ? AND provider_id = ? LIMIT 1')
@@ -925,10 +942,17 @@ export async function runTool(
           ? Math.max(0, Math.min(180, Math.round(Number(args.bufferMinutes) || 0)))
           : existing.buffer_minutes;
       const mode = cleanMode(args.currencyMode, cleanMode(existing.currency_mode));
-      const priceEgp =
-        args.priceEgp !== undefined ? roundMoney(Math.max(0, Number(args.priceEgp) || 0)) : existing.price_egp;
-      const priceSdg =
-        args.priceSdg !== undefined ? roundMoney(Math.max(0, Number(args.priceSdg) || 0)) : existing.price_sdg;
+      const existingMapped = mapServiceRow(existing);
+      const hasPricesObj = Boolean(args.prices && typeof args.prices === 'object' && !Array.isArray(args.prices));
+      const normalizedPrices = normalizeServicePricesInput({
+        existing: hasPricesObj ? undefined : existingMapped.prices,
+        prices: hasPricesObj ? args.prices : undefined,
+        priceEgp: args.priceEgp !== undefined ? args.priceEgp : hasPricesObj ? undefined : existing.price_egp,
+        priceSdg: args.priceSdg !== undefined ? args.priceSdg : hasPricesObj ? undefined : existing.price_sdg,
+      });
+      const priceEgp = normalizedPrices.priceEgp;
+      const priceSdg = normalizedPrices.priceSdg;
+      const pricesJson = JSON.stringify(normalizedPrices.prices);
       const deposit =
         args.depositAmount !== undefined
           ? roundMoney(Math.max(0, Number(args.depositAmount) || 0))
@@ -940,11 +964,11 @@ export async function runTool(
       await env.DB.prepare(
         `UPDATE services SET
           title = ?, category = ?, duration_minutes = ?, buffer_minutes = ?,
-          currency_mode = ?, price_egp = ?, price_sdg = ?, deposit_amount = ?,
+          currency_mode = ?, price_egp = ?, price_sdg = ?, prices_json = ?, deposit_amount = ?,
           description = ?, is_active = ?
          WHERE id = ? AND provider_id = ?`,
       )
-        .bind(title, category, duration, buffer, mode, priceEgp, priceSdg, deposit, desc, isActive, existing.id, provider.id)
+        .bind(title, category, duration, buffer, mode, priceEgp, priceSdg, pricesJson, deposit, desc, isActive, existing.id, provider.id)
         .run();
       await bumpSyncVersion(env.DB, provider.id);
 
@@ -960,8 +984,14 @@ export async function runTool(
     const duration = Math.max(15, Math.min(720, Math.round(Number(args.durationMinutes) || 60)));
     const buffer = Math.max(0, Math.min(180, Math.round(Number(args.bufferMinutes) || 0)));
     const mode = cleanMode(args.currencyMode, cleanMode(provider.currencyMode));
-    const priceEgp = roundMoney(Math.max(0, Number(args.priceEgp) || 0));
-    const priceSdg = roundMoney(Math.max(0, Number(args.priceSdg) || 0));
+    const normalizedPrices = normalizeServicePricesInput({
+      prices: args.prices,
+      priceEgp: args.priceEgp,
+      priceSdg: args.priceSdg,
+    });
+    const priceEgp = normalizedPrices.priceEgp;
+    const priceSdg = normalizedPrices.priceSdg;
+    const pricesJson = JSON.stringify(normalizedPrices.prices);
     const deposit = roundMoney(Math.max(0, Number(args.depositAmount) || 0));
     const desc = String(args.description ?? '').trim().slice(0, 600);
     const isActive = args.isActive === false ? 0 : 1;
@@ -971,11 +1001,11 @@ export async function runTool(
     await env.DB.prepare(
       `INSERT INTO services (
         id, provider_id, title, category, duration_minutes, buffer_minutes,
-        currency_mode, price_egp, price_sdg, deposit_amount, image_url, description,
+        currency_mode, price_egp, price_sdg, prices_json, deposit_amount, image_url, description,
         is_active, sort_order, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, ?)`,
     )
-      .bind(newId, provider.id, title, category, duration, buffer, mode, priceEgp, priceSdg, deposit, desc, isActive, createdAt)
+      .bind(newId, provider.id, title, category, duration, buffer, mode, priceEgp, priceSdg, pricesJson, deposit, desc, isActive, createdAt)
       .run();
     await bumpSyncVersion(env.DB, provider.id);
 
@@ -1008,6 +1038,7 @@ export async function runTool(
           ? 1
           : 0
         : (providerRow.require_deposit_receipt ?? 0);
+    const currencyMode = normalizeCurrencyModeInput(args.currencyMode, providerRow.currency_mode || 'EGP');
     const openHour =
       args.openHour !== undefined
         ? Math.max(0, Math.min(22, Math.round(Number(args.openHour) || 10)))
@@ -1024,7 +1055,7 @@ export async function runTool(
       `UPDATE providers SET
         tagline = ?, studio_address = ?, whatsapp_number = ?,
         instapay_handle = ?, vodafone_cash_number = ?, bankak_account = ?,
-        offers_home_service = ?, require_deposit_receipt = ?, open_hour = ?, close_hour = ?, working_days = ?,
+        currency_mode = ?, offers_home_service = ?, require_deposit_receipt = ?, open_hour = ?, close_hour = ?, working_days = ?,
         sync_version = COALESCE(sync_version, 1) + 1
        WHERE id = ?`,
     )
@@ -1035,6 +1066,7 @@ export async function runTool(
         instapayHandle,
         vodafoneCashNumber,
         bankakAccount,
+        currencyMode,
         offersHome,
         requireDepositReceipt,
         openHour,

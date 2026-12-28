@@ -7,6 +7,7 @@ import {
   loadAllProUpgradeRequests,
   loadProBillingSettings,
 } from './proPlanWorker.ts';
+import { cleanCurrencyCode } from '../shared/pricing.ts';
 import { computeNextProExpiryIso, isProviderProActive } from '../shared/proPlan.ts';
 import { DEFAULT_SITE_CONFIG, normalizeSiteConfig } from '../shared/siteConfig.ts';
 import type { SiteConfig } from '../shared/types.ts';
@@ -114,6 +115,12 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
+interface ProviderCurrencyRevRow {
+  provider_id: string;
+  currency: string;
+  revenue: number;
+}
+
 interface ProviderAggRow extends ProviderRow {
   services_count: number;
   photos_count: number;
@@ -148,7 +155,7 @@ export async function handleSuperadminRequest(
   }
 
   if (path === '/api/superadmin/overview' && method === 'GET') {
-    const [storesRes, teamRes, siteConfig, billingSettings, proUpgradeRequests] = await Promise.all([
+    const [storesRes, revByCurrRes, teamRes, siteConfig, billingSettings, proUpgradeRequests] = await Promise.all([
       env.DB.prepare(
         `SELECT
           p.*,
@@ -161,17 +168,36 @@ export async function handleSuperadminRequest(
          FROM providers p
          ORDER BY p.created_at DESC`,
       ).all<ProviderAggRow>(),
+      env.DB.prepare(
+        `SELECT provider_id, currency, COALESCE(SUM(total_price), 0) AS revenue
+         FROM bookings
+         WHERE booking_status != 'cancelled'
+         GROUP BY provider_id, currency`,
+      ).all<ProviderCurrencyRevRow>(),
       env.DB.prepare('SELECT * FROM superadmin_team ORDER BY created_at ASC').all<SuperadminTeamRow>(),
       loadSiteConfig(env.DB),
       loadProBillingSettings(env.DB),
       loadAllProUpgradeRequests(env.DB),
     ]);
 
+    const perStoreRev = new Map<string, Record<string, number>>();
+    const platformRevByCurrency: Record<string, number> = {};
+    for (const r of revByCurrRes.results ?? []) {
+      const code = cleanCurrencyCode(r.currency, 'EGP');
+      const amt = Number(r.revenue ?? 0);
+      if (amt <= 0) continue;
+      const storeMap = perStoreRev.get(r.provider_id) ?? {};
+      storeMap[code] = (storeMap[code] ?? 0) + amt;
+      perStoreRev.set(r.provider_id, storeMap);
+      platformRevByCurrency[code] = (platformRevByCurrency[code] ?? 0) + amt;
+    }
+
     const nowIso = new Date().toISOString();
     const storeRows = storesRes.results ?? [];
     const stores = storeRows.map((row) => {
       const mapped = mapProviderRow(row);
       const activePro = isProviderProActive(mapped, nowIso);
+      const storeRevMap = perStoreRev.get(row.id) ?? {};
       return {
         ...mapped,
         ownerEmail: row.email,
@@ -180,8 +206,9 @@ export async function handleSuperadminRequest(
         servicesCount: Number(row.services_count ?? 0),
         photosCount: Number(row.photos_count ?? 0),
         bookingsCount: Number(row.bookings_count ?? 0),
-        revenueEgp: Number(row.revenue_egp ?? 0),
-        revenueSdg: Number(row.revenue_sdg ?? 0),
+        revenueEgp: Number(row.revenue_egp ?? storeRevMap.EGP ?? 0),
+        revenueSdg: Number(row.revenue_sdg ?? storeRevMap.SDG ?? 0),
+        revenueByCurrency: storeRevMap,
         clerkLinked: Boolean(row.clerk_user_id),
       };
     });
@@ -199,6 +226,7 @@ export async function handleSuperadminRequest(
       proUpgradesWaiting,
       revenueEgp: stores.reduce((sum, s) => sum + s.revenueEgp, 0),
       revenueSdg: stores.reduce((sum, s) => sum + s.revenueSdg, 0),
+      revenueByCurrency: platformRevByCurrency,
     };
 
     const teamRows = (teamRes.results ?? []).map((t) => ({

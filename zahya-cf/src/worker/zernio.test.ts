@@ -38,7 +38,8 @@ import {
   handleSuperadminProRoutes,
   loadAllProUpgradeRequests,
 } from './proPlanWorker.ts';
-import { mapProviderRow, mapServiceRow, type ProviderRow, type ServiceRow } from './db.ts';
+import { mapBookingRow, mapProviderRow, mapServiceRow, type BookingRow, type ProviderRow, type ServiceRow } from './db.ts';
+import { evaluateReceiptAgainstBooking } from './receiptVision.ts';
 import {
   buildStorefrontIgBookingUrl,
   signIgBookingContextToken,
@@ -6944,4 +6945,139 @@ test('Option B custom DM sequence & 20-char Meta button labels customize welcome
   assert.equal(qrPayloads[0].buttons?.[0].title, 'افتحي كودك 🎟️');
   assert.equal(qrPayloads[0].buttons?.[0].url, 'https://www.zahya.tech/check-in/qr_optb_tpl_1');
 });
+
+test('Flexible currency store (SAR / USD) persists prices_json, DM booking quotes, and AI receipt currency verification', async () => {
+  const sarSalon: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_riyadh_1',
+    slug: 'riyadh-glam',
+    name: 'Riyadh Glam Studio',
+    currency_mode: 'SAR,USD',
+    deposit_percent: 25,
+    instapay_handle: '',
+    vodafone_cash_number: '',
+    bankak_account: 'SA1234567890',
+  };
+  const sarSvc: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_sar_hair',
+    provider_id: sarSalon.id,
+    title: 'Royal Blowout',
+    currency_mode: 'SAR,USD',
+    price_egp: 0,
+    price_sdg: 0,
+    prices_json: JSON.stringify({ SAR: 400, USD: 105 }),
+    deposit_amount: 0,
+    duration_minutes: 60,
+  };
+
+  const mappedSvc = mapServiceRow(sarSvc);
+  assert.equal(mappedSvc.currencyMode, 'SAR,USD');
+  assert.deepEqual(mappedSvc.prices, { SAR: 400, USD: 105 });
+
+  const { db, bookings } = createInMemoryZernioDb({
+    providers: [sarSalon],
+    services: [sarSvc],
+    connections: [
+      {
+        id: 'zc_sar_1',
+        store_slug: sarSalon.slug,
+        zernio_profile_id: 'prof_sar_1',
+        zernio_account_id: 'acc_sar_1',
+        ig_handle: '@riyadh_glam',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const secret = 'sar_currency_secret';
+  const replies: string[] = [];
+  const structuredTexts: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-26', cairoMinutes: 600, nowIso: '2026-12-26T10:00:00.000Z' };
+
+  async function sendSarDm(id: string, msg: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: 'acc_sar_1', platform: 'instagram' },
+      message: {
+        id,
+        conversationId: 'thr_sar_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: 'u_sar_1', name: 'Reem', username: 'reem_ksa' },
+        ...msg,
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        sendReply: async ({ message }) => {
+          replies.push(message);
+          return true;
+        },
+        sendStructuredReply: async ({ payload }) => {
+          structuredTexts.push(payload.fallbackText || payload.text);
+          return true;
+        },
+      },
+    );
+  }
+
+  // Ask for prices -> shows SAR / USD instead of EGP/SDG
+  await sendSarDm('m_sar_price', { text: 'What are the prices?' }, '2026-12-26T10:00:00.000Z');
+  const priceMsg = replies.join('\n') + '\n' + structuredTexts.join('\n');
+  assert.match(priceMsg, /400 SAR/);
+
+  // Step-by-step DM booking in SAR (Service + Date + Time -> Name -> Phone -> Deposit Prompt -> YES)
+  await sendSarDm('m_sar_book', { text: 'Royal Blowout 2026-12-27 12:00' }, '2026-12-26T10:00:10.000Z');
+  await sendSarDm('m_sar_name', { text: 'Reem Ali' }, '2026-12-26T10:00:15.000Z');
+  await sendSarDm('m_sar_phone', { text: '+966500112233' }, '2026-12-26T10:00:20.000Z');
+  assert.match(structuredTexts[structuredTexts.length - 1] || replies[replies.length - 1] || '', /100 SAR/);
+  await sendSarDm('m_sar_confirm', { text: 'YES' }, '2026-12-26T10:00:25.000Z');
+  assert.equal(bookings.length, 1);
+  const mappedBk = mapBookingRow(bookings[0] as unknown as BookingRow);
+  assert.equal(mappedBk.currency, 'SAR');
+  assert.equal(mappedBk.totalPrice, 400);
+  assert.equal(mappedBk.depositRequired, 100);
+
+  // Receipt verification evaluates SAR receipt without falling back to EGP
+  const sarReceiptReport = evaluateReceiptAgainstBooking(
+    { ...mappedBk, receiptUrl: '/api/media/sar_rcpt_1' },
+    mapProviderRow(sarSalon),
+    {
+      status: 'ok',
+      extraction: {
+        isReceiptImage: true,
+        paymentApp: 'bank_transfer',
+        transferStatusText: 'Completed',
+        extractedAmount: 100,
+        extractedCurrency: 'SAR',
+        recipientShown: 'SA1234567890',
+        senderShown: 'Reem',
+        transactionRef: 'TX-SAR-1',
+        transactionTimestamp: '2026-12-26 10:01',
+        notes: '',
+        redFlags: [],
+        confidence: 0.95,
+      },
+    },
+  );
+  assert.equal(sarReceiptReport.verdict, 'valid');
+  assert.equal(sarReceiptReport.checks.currencyMatch, true);
+  assert.equal(sarReceiptReport.checks.inferredCurrency, 'SAR');
+});
+
 

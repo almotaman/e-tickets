@@ -1,14 +1,182 @@
-import type { Booking, CurrencyCode, Provider, Service, TimeSlotOption } from './types.ts';
+import type { Booking, CurrencyCode, CurrencyMode, Provider, Service, TimeSlotOption } from './types.ts';
 
 export const MAX_BOOKING_SERVICES = 10;
+
+export interface CurrencyCatalogItem {
+  code: string;
+  nameEn: string;
+  nameAr: string;
+}
+
+export const WORLD_CURRENCIES: readonly CurrencyCatalogItem[] = [
+  { code: 'EGP', nameEn: 'Egyptian Pound', nameAr: 'جنيه مصري' },
+  { code: 'SDG', nameEn: 'Sudanese Pound', nameAr: 'جنيه سوداني' },
+  { code: 'USD', nameEn: 'US Dollar', nameAr: 'دولار أمريكي' },
+  { code: 'SAR', nameEn: 'Saudi Riyal', nameAr: 'ريال سعودي' },
+  { code: 'AED', nameEn: 'UAE Dirham', nameAr: 'درهم إماراتي' },
+  { code: 'EUR', nameEn: 'Euro', nameAr: 'يورو' },
+  { code: 'GBP', nameEn: 'British Pound', nameAr: 'جنيه إسترليني' },
+  { code: 'QAR', nameEn: 'Qatari Riyal', nameAr: 'ريال قطري' },
+  { code: 'KWD', nameEn: 'Kuwaiti Dinar', nameAr: 'دينار كويتي' },
+  { code: 'BHD', nameEn: 'Bahraini Dinar', nameAr: 'دينار بحريني' },
+  { code: 'OMR', nameEn: 'Omani Rial', nameAr: 'ريال عُماني' },
+  { code: 'JOD', nameEn: 'Jordanian Dinar', nameAr: 'دينار أردني' },
+  { code: 'TRY', nameEn: 'Turkish Lira', nameAr: 'ليرة تركية' },
+  { code: 'MAD', nameEn: 'Moroccan Dirham', nameAr: 'درهم مغربي' },
+  { code: 'TND', nameEn: 'Tunisian Dinar', nameAr: 'دينار تونسي' },
+  { code: 'LYD', nameEn: 'Libyan Dinar', nameAr: 'دينار ليبي' },
+  { code: 'DZD', nameEn: 'Algerian Dinar', nameAr: 'دينار جزائري' },
+  { code: 'LBP', nameEn: 'Lebanese Pound', nameAr: 'ليرة لبنانية' },
+  { code: 'IQD', nameEn: 'Iraqi Dinar', nameAr: 'دينار عراقي' },
+  { code: 'SSP', nameEn: 'South Sudanese Pound', nameAr: 'جنيه جنوب سوداني' },
+  { code: 'ETB', nameEn: 'Ethiopian Birr', nameAr: 'بير إثيوبي' },
+  { code: 'KES', nameEn: 'Kenyan Shilling', nameAr: 'شلن كيني' },
+  { code: 'NGN', nameEn: 'Nigerian Naira', nameAr: 'نايرا نيجيري' },
+  { code: 'ZAR', nameEn: 'South African Rand', nameAr: 'راند جنوب أفريقي' },
+  { code: 'CAD', nameEn: 'Canadian Dollar', nameAr: 'دولار كندي' },
+  { code: 'AUD', nameEn: 'Australian Dollar', nameAr: 'دولار أسترالي' },
+  { code: 'CHF', nameEn: 'Swiss Franc', nameAr: 'فرنك سويسري' },
+  { code: 'INR', nameEn: 'Indian Rupee', nameAr: 'روبية هندية' },
+  { code: 'PKR', nameEn: 'Pakistani Rupee', nameAr: 'روبية باكستانية' },
+  { code: 'MYR', nameEn: 'Malaysian Ringgit', nameAr: 'رينغيت ماليزي' },
+  { code: 'IDR', nameEn: 'Indonesian Rupiah', nameAr: 'روبية إندونيسية' },
+  { code: 'JPY', nameEn: 'Japanese Yen', nameAr: 'ين ياباني' },
+  { code: 'CNY', nameEn: 'Chinese Yuan', nameAr: 'يوان صيني' },
+] as const;
 
 export function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export function cleanCurrencyCode(value: unknown, fallback = ''): string {
+  const stripped = String(value ?? '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\u0000-\u001F\u007F-\u009F{}<>,'"`\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return fallback;
+  const asciiOnly = /^[A-Za-z0-9 .\-]+$/.test(stripped);
+  const normalized = (asciiOnly ? stripped.toUpperCase() : stripped).slice(0, 12).trim();
+  if (!normalized) return fallback;
+  return normalized;
+}
+
+export function parseCurrencyMode(
+  value: unknown,
+  fallback: readonly CurrencyCode[] = ['EGP'],
+): CurrencyCode[] {
+  const rawTokens: string[] = Array.isArray(value)
+    ? value.map((v) => String(v ?? ''))
+    : String(value ?? '').split(/[,/|+\n]+/);
+
+  const seen = new Set<string>();
+  const out: CurrencyCode[] = [];
+  const pushCode = (code: string) => {
+    const clean = cleanCurrencyCode(code);
+    if (!clean) return;
+    if (clean.toUpperCase() === 'BOTH') {
+      pushCode('EGP');
+      pushCode('SDG');
+      return;
+    }
+    if (seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  for (const tok of rawTokens) {
+    pushCode(tok);
+    if (out.length >= 16) break;
+  }
+
+  if (out.length > 0) return out;
+  const cleanFallback = fallback.map((c) => cleanCurrencyCode(c)).filter(Boolean);
+  return cleanFallback.length > 0 ? cleanFallback : ['EGP'];
+}
+
+export function serializeCurrencyMode(
+  codes: readonly unknown[],
+  fallback: CurrencyMode = 'EGP',
+): CurrencyMode {
+  const parsed = parseCurrencyMode(Array.isArray(codes) ? [...codes] : String(codes ?? ''), []);
+  if (parsed.length === 0) return fallback;
+  if (parsed.length === 1) return parsed[0];
+  if (parsed.length === 2 && parsed[0] === 'EGP' && parsed[1] === 'SDG') return 'BOTH';
+  return parsed.join(',');
+}
+
+export function normalizeCurrencyModeInput(
+  value: unknown,
+  fallback: CurrencyMode = 'EGP',
+): CurrencyMode {
+  if (Array.isArray(value)) {
+    return serializeCurrencyMode(value, fallback);
+  }
+  const raw = String(value ?? '').trim();
+  if (!raw) return fallback;
+  return serializeCurrencyMode(parseCurrencyMode(raw, []), fallback);
+}
+
+export function formatCurrencyModeLabel(mode: string): string {
+  return parseCurrencyMode(mode, ['EGP']).join(' / ');
+}
+
+export function normalizeServicePricesInput(input: {
+  prices?: unknown;
+  priceEgp?: unknown;
+  priceSdg?: unknown;
+  existing?: Record<string, number>;
+}): { prices: Record<string, number>; priceEgp: number; priceSdg: number } {
+  const prices: Record<string, number> = {};
+  if (input.existing && typeof input.existing === 'object') {
+    for (const [rawKey, rawVal] of Object.entries(input.existing)) {
+      const code = cleanCurrencyCode(rawKey);
+      const num = Number(rawVal);
+      if (code && Number.isFinite(num) && num >= 0) {
+        prices[code] = roundMoney(num);
+      }
+    }
+  }
+  if (input.prices && typeof input.prices === 'object' && !Array.isArray(input.prices)) {
+    for (const [rawKey, rawVal] of Object.entries(input.prices as Record<string, unknown>)) {
+      const code = cleanCurrencyCode(rawKey);
+      const num = Number(rawVal);
+      if (code && Number.isFinite(num) && num >= 0) {
+        prices[code] = roundMoney(num);
+      }
+    }
+  }
+  if (input.priceEgp !== undefined) {
+    const egp = roundMoney(Math.max(0, Number(input.priceEgp) || 0));
+    prices.EGP = egp;
+  }
+  if (input.priceSdg !== undefined) {
+    const sdg = roundMoney(Math.max(0, Number(input.priceSdg) || 0));
+    prices.SDG = sdg;
+  }
+  const priceEgp = roundMoney(Math.max(0, prices.EGP ?? 0));
+  const priceSdg = roundMoney(Math.max(0, prices.SDG ?? 0));
+  return { prices, priceEgp, priceSdg };
+}
+
+export function getServicePriceForCurrency(
+  service: Pick<Service, 'priceEgp' | 'priceSdg' | 'prices'>,
+  currency: CurrencyCode,
+): number {
+  const code = cleanCurrencyCode(currency);
+  if (!code) return 0;
+  if (service.prices && Object.prototype.hasOwnProperty.call(service.prices, code)) {
+    return Math.max(0, Number(service.prices[code]) || 0);
+  }
+  if (code === 'EGP') return Math.max(0, Number(service.priceEgp) || 0);
+  if (code === 'SDG') return Math.max(0, Number(service.priceSdg) || 0);
+  return 0;
+}
+
 export function formatCurrency(amount: number, currency: CurrencyCode): string {
   const safe = Number.isFinite(amount) ? roundMoney(amount) : 0;
-  return `${new Intl.NumberFormat('en').format(safe)} ${currency}`;
+  const code = cleanCurrencyCode(currency, 'EGP');
+  return `${new Intl.NumberFormat('en').format(safe)} ${code}`;
 }
 
 export function formatDurationLabel(minutes: number): string {
@@ -21,28 +189,42 @@ export function formatDurationLabel(minutes: number): string {
 
 export function getServicePriceLines(
   provider: Pick<Provider, 'currencyMode'>,
-  service: Pick<Service, 'currencyMode' | 'priceEgp' | 'priceSdg'>,
+  service: Pick<Service, 'currencyMode' | 'priceEgp' | 'priceSdg' | 'prices'>,
 ): Array<{ currency: CurrencyCode; amount: number }> {
-  const svcMode = service.currencyMode || provider.currencyMode || 'EGP';
-  const egp = Math.max(0, Number(service.priceEgp) || 0);
-  const sdg = Math.max(0, Number(service.priceSdg) || 0);
+  const providerCurrencies = parseCurrencyMode(provider.currencyMode, ['EGP']);
+  const rawSvcMode = (service.currencyMode || '').trim() || provider.currencyMode || 'EGP';
+  const svcCurrencies = parseCurrencyMode(rawSvcMode, providerCurrencies);
 
-  if (svcMode === 'BOTH') {
-    if (provider.currencyMode === 'EGP') return [{ currency: 'EGP', amount: egp }];
-    if (provider.currencyMode === 'SDG') return [{ currency: 'SDG', amount: sdg }];
-    const out: Array<{ currency: CurrencyCode; amount: number }> = [];
-    if (egp > 0 || sdg === 0) out.push({ currency: 'EGP', amount: egp });
-    if (sdg > 0 || egp === 0) out.push({ currency: 'SDG', amount: sdg });
-    return out;
+  if (rawSvcMode.toUpperCase() === 'BOTH') {
+    const overlap = svcCurrencies.filter((c) => providerCurrencies.includes(c));
+    if (providerCurrencies.length === 1 && overlap.length === 1) {
+      const code = overlap[0];
+      return [{ currency: code, amount: getServicePriceForCurrency(service, code) }];
+    }
+    const targets = overlap.length > 0 ? overlap : svcCurrencies;
+    const positive = targets
+      .map((c) => ({ currency: c, amount: getServicePriceForCurrency(service, c) }))
+      .filter((l) => l.amount > 0);
+    if (positive.length > 0) return positive;
+    return [{ currency: targets[0] || 'EGP', amount: getServicePriceForCurrency(service, targets[0] || 'EGP') }];
   }
 
-  if (svcMode === 'EGP') return [{ currency: 'EGP', amount: egp }];
-  return [{ currency: 'SDG', amount: sdg }];
+  if (svcCurrencies.length > 1) {
+    const lines = svcCurrencies.map((c) => ({
+      currency: c,
+      amount: getServicePriceForCurrency(service, c),
+    }));
+    const positive = lines.filter((l) => l.amount > 0);
+    return positive.length > 0 ? positive : [lines[0]];
+  }
+
+  const singleCode = svcCurrencies[0] || providerCurrencies[0] || 'EGP';
+  return [{ currency: singleCode, amount: getServicePriceForCurrency(service, singleCode) }];
 }
 
 export function resolveDepositForService(
   provider: Pick<Provider, 'depositPercent' | 'currencyMode'>,
-  service: Pick<Service, 'currencyMode' | 'priceEgp' | 'priceSdg' | 'depositAmount'>,
+  service: Pick<Service, 'currencyMode' | 'priceEgp' | 'priceSdg' | 'prices' | 'depositAmount'>,
   priceInCurrency: number,
   currency: CurrencyCode,
 ): number {
@@ -53,7 +235,7 @@ export function resolveDepositForService(
   if (configuredDeposit > 0) {
     const lines = getServicePriceLines(provider, service);
     const baseLine = lines[0];
-    if (baseLine && baseLine.currency !== currency && baseLine.amount > 0 && service.currencyMode === 'BOTH') {
+    if (baseLine && baseLine.currency !== currency && baseLine.amount > 0 && lines.length > 1) {
       rawDeposit = (configuredDeposit / baseLine.amount) * safePrice;
     } else {
       rawDeposit = configuredDeposit;
@@ -78,7 +260,13 @@ export function resolveAvailableCurrencyLines(
   selectedServices: Service[],
 ): QuoteCurrencyLine[] {
   if (selectedServices.length === 0) return [];
-  const candidates: CurrencyCode[] = ['EGP', 'SDG'];
+  const candidateSet = new Set<CurrencyCode>(parseCurrencyMode(provider.currencyMode, []));
+  for (const svc of selectedServices) {
+    for (const line of getServicePriceLines(provider, svc)) {
+      candidateSet.add(line.currency);
+    }
+  }
+  const candidates = [...candidateSet];
   const result: QuoteCurrencyLine[] = [];
 
   for (const currency of candidates) {

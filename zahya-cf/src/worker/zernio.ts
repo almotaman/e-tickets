@@ -19,7 +19,7 @@ import {
   sliceSafeUnicode,
   validateAndSanitizeDmTemplate,
 } from '../shared/dmTemplates.ts';
-import { computeMultiServiceQuote, formatCurrency } from '../shared/pricing.ts';
+import { computeMultiServiceQuote, formatCurrency, parseCurrencyMode } from '../shared/pricing.ts';
 import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../shared/proPlan.ts';
 import type {
   DmHandoffThread,
@@ -1838,10 +1838,11 @@ async function buildTemplatePreviewContext(
   });
   const primarySvc = sampleServices[0];
 
-  let total = provider.currencyMode === 'SDG' ? '25,000 SDG' : '800 EGP';
+  const primaryCurrency = parseCurrencyMode(provider.currencyMode, ['EGP'])[0] || 'EGP';
+  let total = primaryCurrency === 'SDG' ? '25,000 SDG' : formatCurrency(800, primaryCurrency);
   let depositRequired = provider.depositPercent > 0;
-  let depositAmountEn = provider.depositPercent > 0 ? '200 EGP' : 'No deposit needed (pay at visit)';
-  let depositAmountAr = provider.depositPercent > 0 ? '200 EGP' : 'لا يوجد عربون (الدفع عند الحضور)';
+  let depositAmountEn = provider.depositPercent > 0 ? formatCurrency(200, primaryCurrency) : 'No deposit needed (pay at visit)';
+  let depositAmountAr = provider.depositPercent > 0 ? formatCurrency(200, primaryCurrency) : 'لا يوجد عربون (الدفع عند الحضور)';
   let serviceName = primarySvc?.title || 'Signature Session';
 
   if (primarySvc) {

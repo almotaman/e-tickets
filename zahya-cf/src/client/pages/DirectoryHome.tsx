@@ -6,6 +6,7 @@ import { SignUpPromptModal } from '../components/SignUpPromptModal.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import { BUSINESS_VERTICALS, readSavedLang } from '../lib/i18n.ts';
+import { formatCurrencyModeLabel } from '../../shared/pricing.ts';
 import {
   applySiteDocumentMeta,
   fetchLiveSiteConfig,
@@ -321,7 +322,7 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
                     <div className="min-w-0">
                       <h3 className="truncate font-display text-xl font-medium text-ink">{prov.name}</h3>
                       <p className="truncate text-xs text-stone-500">
-                        {prov.servicesCount ?? 0} services · {prov.currencyMode}
+                        {prov.servicesCount ?? 0} services · {formatCurrencyModeLabel(prov.currencyMode)}
                       </p>
                     </div>
                   </div>

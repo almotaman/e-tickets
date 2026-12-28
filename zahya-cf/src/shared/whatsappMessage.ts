@@ -1,4 +1,4 @@
-import { formatCurrency } from './pricing.ts';
+import { formatCurrency, parseCurrencyMode } from './pricing.ts';
 import type { Booking, CurrencyCode, Provider } from './types.ts';
 
 export function normalizeWhatsappDigits(value: string): string {
@@ -42,7 +42,8 @@ export function buildBookingWhatsAppMessage(
   >,
   direction: 'clientToProvider' | 'providerToClient' = 'providerToClient',
 ): string {
-  const currency: CurrencyCode = booking.currency || (provider.currencyMode === 'SDG' ? 'SDG' : 'EGP');
+  const currency: CurrencyCode =
+    booking.currency || parseCurrencyMode(provider.currencyMode, ['EGP'])[0] || 'EGP';
   const dateTime = `${booking.bookingDate} (${booking.startTime}–${booking.endTime})`;
 
   if (booking.bookingStatus === 'cancelled') {

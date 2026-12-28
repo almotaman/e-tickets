@@ -1027,7 +1027,7 @@ export function sanitizeParsedAiExtraction(
       ? parsed.service_hint.trim().slice(0, 80)
       : null;
   // Strip any hallucinated currency amounts, URLs, or handles from service_hint
-  if (serviceHint && /\b\d[\d,.]*\s*(?:EGP|SDG)\b|https?:\/\/|@instapay/i.test(serviceHint)) {
+  if (serviceHint && /\b\d[\d,.]*\s*(?:EGP|SDG|USD|SAR|AED|EUR|GBP|QAR|KWD|BHD|OMR|JOD|TRY)\b|https?:\/\/|@instapay/i.test(serviceHint)) {
     serviceHint = null;
   }
   if (boundedIndex !== null) {
@@ -4228,7 +4228,7 @@ async function processIncomingDmBookingCore(
           lang,
           totalPrice: bkRow.total_price,
           depositRequired: bkRow.deposit_required,
-          currency: (bkRow.currency || provider.currencyMode) as CurrencyCode,
+          currency: (bkRow.currency || provider.currencyMode.split(',')[0] || 'EGP') as CurrencyCode,
           serviceSummary: bkRow.service_summary,
           clientName: bkRow.client_name,
           clientWhatsapp: bkRow.client_whatsapp,

@@ -1,3 +1,8 @@
+import {
+  cleanCurrencyCode,
+  normalizeCurrencyModeInput,
+  normalizeServicePricesInput,
+} from '../shared/pricing.ts';
 import type {
   Booking,
   BookingStatus,
@@ -62,6 +67,7 @@ export interface ServiceRow {
   currency_mode: string;
   price_egp: number;
   price_sdg: number;
+  prices_json?: string;
   deposit_amount: number;
   image_url: string;
   description: string;
@@ -161,7 +167,7 @@ function safeJsonArray(raw: string, fallback: string[]): string[] {
 }
 
 function cleanCurrencyMode(value: string): CurrencyMode {
-  return value === 'SDG' || value === 'BOTH' ? value : 'EGP';
+  return normalizeCurrencyModeInput(value, 'EGP');
 }
 
 export function mapProviderRow(row: ProviderRow): Provider {
@@ -202,6 +208,33 @@ export function mapProviderRow(row: ProviderRow): Provider {
 }
 
 export function mapServiceRow(row: ServiceRow): Service {
+  const mode = cleanCurrencyMode(row.currency_mode);
+  const rawModeUpper = String(row.currency_mode || '').trim().toUpperCase();
+  const modeCodes = new Set(
+    rawModeUpper === 'BOTH'
+      ? ['EGP', 'SDG']
+      : mode.split(',').map((c) => cleanCurrencyCode(c)).filter(Boolean),
+  );
+  let rawPrices: Record<string, unknown> | undefined;
+  if (typeof row.prices_json === 'string' && row.prices_json.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(row.prices_json) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        rawPrices = parsed as Record<string, unknown>;
+      }
+    } catch {
+      rawPrices = undefined;
+    }
+  }
+  const hasEgpInJson = Boolean(rawPrices && 'EGP' in rawPrices);
+  const hasSdgInJson = Boolean(rawPrices && 'SDG' in rawPrices);
+  const legacyEgp = Number(row.price_egp) || 0;
+  const legacySdg = Number(row.price_sdg) || 0;
+  const normalized = normalizeServicePricesInput({
+    prices: rawPrices,
+    priceEgp: !hasEgpInJson && (legacyEgp > 0 || modeCodes.has('EGP')) ? legacyEgp : undefined,
+    priceSdg: !hasSdgInJson && (legacySdg > 0 || modeCodes.has('SDG')) ? legacySdg : undefined,
+  });
   return {
     id: row.id,
     providerId: row.provider_id,
@@ -209,9 +242,10 @@ export function mapServiceRow(row: ServiceRow): Service {
     category: row.category || 'General',
     durationMinutes: Number(row.duration_minutes) || 60,
     bufferMinutes: Number(row.buffer_minutes) || 0,
-    currencyMode: cleanCurrencyMode(row.currency_mode),
-    priceEgp: Number(row.price_egp) || 0,
-    priceSdg: Number(row.price_sdg) || 0,
+    currencyMode: mode,
+    priceEgp: normalized.priceEgp,
+    priceSdg: normalized.priceSdg,
+    prices: normalized.prices,
     depositAmount: Number(row.deposit_amount) || 0,
     imageUrl: row.image_url || '',
     description: row.description || '',
@@ -252,7 +286,7 @@ export function mapBookingRow(row: BookingRow): Booking {
     clientAddress: row.client_address || '',
     totalPrice: Number(row.total_price) || 0,
     depositRequired: Number(row.deposit_required) || 0,
-    currency: (row.currency === 'SDG' ? 'SDG' : 'EGP') as CurrencyCode,
+    currency: cleanCurrencyCode(row.currency, 'EGP') as CurrencyCode,
     receiptUrl: row.receipt_url || '',
     depositStatus: (['unpaid', 'pending_review', 'verified', 'rejected'].includes(row.deposit_status)
       ? row.deposit_status

@@ -43,9 +43,12 @@ import {
 import { isValidImageUrlInput, storeUploadedImageInD1 } from './media.ts';
 import type { WorkersAiBinding } from './receiptVision.ts';
 import {
+  cleanCurrencyCode,
   computeMultiServiceQuote,
   generateAvailableSlots,
   MAX_BOOKING_SERVICES,
+  normalizeCurrencyModeInput,
+  normalizeServicePricesInput,
   roundMoney,
   toHHMM,
   toMinutes,
@@ -180,7 +183,7 @@ function cleanColor(value: string): string {
 }
 
 function cleanCurrencyMode(value: unknown, fallback: CurrencyMode = 'EGP'): CurrencyMode {
-  return value === 'EGP' || value === 'SDG' || value === 'BOTH' ? value : fallback;
+  return normalizeCurrencyModeInput(value, fallback);
 }
 
 export default {
@@ -404,8 +407,8 @@ export default {
           notes = String(fd.get('notes') ?? '').trim();
           requestedStaffId = String(fd.get('staffMemberId') ?? 'any').trim() || 'any';
           igContextToken = String(fd.get('igContextToken') ?? '').trim();
-          const ccy = String(fd.get('currency') ?? '').trim().toUpperCase();
-          requestedCurrency = ccy === 'EGP' || ccy === 'SDG' ? ccy : undefined;
+          const ccy = cleanCurrencyCode(fd.get('currency'));
+          requestedCurrency = ccy || undefined;
           const fileEntry = fd.get('receipt');
           if (fileEntry instanceof File && fileEntry.size > 0) receiptFile = fileEntry;
         } else {
@@ -421,8 +424,8 @@ export default {
           notes = String(body.notes ?? '').trim();
           requestedStaffId = String(body.staffMemberId ?? 'any').trim() || 'any';
           igContextToken = String(body.igContextToken ?? '').trim();
-          const ccy = String(body.currency ?? '').trim().toUpperCase();
-          requestedCurrency = ccy === 'EGP' || ccy === 'SDG' ? ccy : undefined;
+          const ccy = cleanCurrencyCode(body.currency);
+          requestedCurrency = ccy || undefined;
         }
 
         if (!SLUG_PATTERN.test(providerSlug)) {
@@ -1159,9 +1162,15 @@ export default {
           }
           const durationMinutes = Math.max(15, Math.min(720, Math.round(Number(body.durationMinutes) || 60)));
           const bufferMinutes = Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)));
-          const currencyMode = cleanCurrencyMode(body.currencyMode, 'EGP');
-          const priceEgp = roundMoney(Math.max(0, Number(body.priceEgp) || 0));
-          const priceSdg = roundMoney(Math.max(0, Number(body.priceSdg) || 0));
+          const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(authedProvider.currency_mode, 'EGP'));
+          const normalizedPrices = normalizeServicePricesInput({
+            prices: body.prices,
+            priceEgp: body.priceEgp,
+            priceSdg: body.priceSdg,
+          });
+          const priceEgp = normalizedPrices.priceEgp;
+          const priceSdg = normalizedPrices.priceSdg;
+          const pricesJson = JSON.stringify(normalizedPrices.prices);
           const depositAmount = roundMoney(Math.max(0, Number(body.depositAmount) || 0));
           const imageUrl = typeof body.imageUrl === 'string' && isValidImageUrlInput(body.imageUrl) ? body.imageUrl.trim() : '';
           const description = String(body.description ?? '').trim().slice(0, 600);
@@ -1173,9 +1182,9 @@ export default {
           await env.DB.prepare(
             `INSERT INTO services (
               id, provider_id, title, category, duration_minutes, buffer_minutes,
-              currency_mode, price_egp, price_sdg, deposit_amount, image_url, description,
+              currency_mode, price_egp, price_sdg, prices_json, deposit_amount, image_url, description,
               staff_ids, is_active, sort_order, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
           )
             .bind(
               id,
@@ -1187,6 +1196,7 @@ export default {
               currencyMode,
               priceEgp,
               priceSdg,
+              pricesJson,
               depositAmount,
               imageUrl,
               description,
@@ -1235,8 +1245,18 @@ export default {
                 ? Math.max(0, Math.min(180, Math.round(Number(body.bufferMinutes) || 0)))
                 : existing.buffer_minutes;
             const currencyMode = cleanCurrencyMode(body.currencyMode, cleanCurrencyMode(existing.currency_mode));
-            const priceEgp = body.priceEgp !== undefined ? roundMoney(Math.max(0, Number(body.priceEgp) || 0)) : existing.price_egp;
-            const priceSdg = body.priceSdg !== undefined ? roundMoney(Math.max(0, Number(body.priceSdg) || 0)) : existing.price_sdg;
+            const existingMapped = mapServiceRow(existing);
+            const hasExplicitPricesMap =
+              Boolean(body.prices && typeof body.prices === 'object' && !Array.isArray(body.prices));
+            const normalizedPrices = normalizeServicePricesInput({
+              existing: hasExplicitPricesMap ? undefined : existingMapped.prices,
+              prices: hasExplicitPricesMap ? body.prices : undefined,
+              priceEgp: body.priceEgp !== undefined ? body.priceEgp : hasExplicitPricesMap ? undefined : existing.price_egp,
+              priceSdg: body.priceSdg !== undefined ? body.priceSdg : hasExplicitPricesMap ? undefined : existing.price_sdg,
+            });
+            const priceEgp = normalizedPrices.priceEgp;
+            const priceSdg = normalizedPrices.priceSdg;
+            const pricesJson = JSON.stringify(normalizedPrices.prices);
             const depositAmount =
               body.depositAmount !== undefined ? roundMoney(Math.max(0, Number(body.depositAmount) || 0)) : existing.deposit_amount;
             const imageUrl =
@@ -1256,7 +1276,7 @@ export default {
             await env.DB.prepare(
               `UPDATE services SET
                 title = ?, category = ?, duration_minutes = ?, buffer_minutes = ?,
-                currency_mode = ?, price_egp = ?, price_sdg = ?, deposit_amount = ?,
+                currency_mode = ?, price_egp = ?, price_sdg = ?, prices_json = ?, deposit_amount = ?,
                 image_url = ?, description = ?, staff_ids = ?, is_active = ?
                WHERE id = ? AND provider_id = ?`,
             )
@@ -1268,6 +1288,7 @@ export default {
                 currencyMode,
                 priceEgp,
                 priceSdg,
+                pricesJson,
                 depositAmount,
                 imageUrl,
                 description,
@@ -1660,7 +1681,13 @@ export async function handleAdminCreateManualBookingRoute(
     return json({ error: 'One or more selected services do not belong to this studio or are inactive.' }, 400);
   }
 
-  const quote = computeMultiServiceQuote(provider, selected);
+  const requestedCurrency = cleanCurrencyCode(body.currency) || undefined;
+  let quote;
+  try {
+    quote = computeMultiServiceQuote(provider, selected, requestedCurrency);
+  } catch (err) {
+    return json({ error: err instanceof Error ? err.message : 'Unable to calculate service quote.' }, 400);
+  }
   const startMin = toMinutes(startTime);
   const endMin = startMin + quote.totalDurationMinutes;
   if (endMin > 24 * 60) {

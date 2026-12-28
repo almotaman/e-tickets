@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeMultiServiceQuote, generateAvailableSlots } from './pricing.ts';
+import {
+  cleanCurrencyCode,
+  computeMultiServiceQuote,
+  formatCurrency,
+  formatCurrencyModeLabel,
+  generateAvailableSlots,
+  getServicePriceLines,
+  normalizeCurrencyModeInput,
+  normalizeServicePricesInput,
+  parseCurrencyMode,
+  resolveAvailableCurrencyLines,
+  serializeCurrencyMode,
+} from './pricing.ts';
 import { hasDisjointPortfolioCurrencies, parsePortfolioServiceIds, resolveBookablePortfolioServices } from './portfolioLinks.ts';
 import { buildBookingWhatsAppMessage } from './whatsappMessage.ts';
 import type { Booking, Provider, PublicStaffMember, Service } from './types.ts';
@@ -300,3 +312,80 @@ test('generateAvailableSlots supports multi-staff parallel capacity and specific
   });
   assert.equal(Object.fromEntries(slotsFull.map((s) => [s.startTime, s.available]))['11:00'], false);
 });
+
+test('supports any custom or international currency code (USD, SAR, TRY, multi-currency)', () => {
+  assert.equal(cleanCurrencyCode('usd'), 'USD');
+  assert.equal(cleanCurrencyCode('  sar<script> '), 'SAR');
+  assert.deepEqual(parseCurrencyMode('BOTH'), ['EGP', 'SDG']);
+  assert.deepEqual(parseCurrencyMode('usd, SAR, aed'), ['USD', 'SAR', 'AED']);
+  assert.equal(serializeCurrencyMode(['EGP', 'SDG']), 'BOTH');
+  assert.equal(serializeCurrencyMode(['USD', 'SAR']), 'USD,SAR');
+  assert.equal(normalizeCurrencyModeInput('try'), 'TRY');
+  assert.equal(formatCurrencyModeLabel('USD,SAR,AED'), 'USD / SAR / AED');
+
+  const normalized = normalizeServicePricesInput({
+    prices: { USD: 50, sar: 187.5, EGP: 2500 },
+  });
+  assert.equal(normalized.priceEgp, 2500);
+  assert.equal(normalized.priceSdg, 0);
+  assert.deepEqual(normalized.prices, { USD: 50, SAR: 187.5, EGP: 2500 });
+
+  const gulfProvider: Provider = {
+    ...provider,
+    id: 'prov_gulf',
+    currencyMode: 'SAR,USD',
+    depositPercent: 20,
+  };
+  const svc1: Service = {
+    ...svcA,
+    id: 'svc_gulf_1',
+    providerId: 'prov_gulf',
+    currencyMode: 'SAR,USD',
+    priceEgp: 0,
+    priceSdg: 0,
+    prices: { SAR: 300, USD: 80 },
+    depositAmount: 0,
+  };
+  const svc2: Service = {
+    ...svcA,
+    id: 'svc_gulf_2',
+    providerId: 'prov_gulf',
+    currencyMode: 'USD',
+    priceEgp: 0,
+    priceSdg: 0,
+    prices: { USD: 40 },
+    depositAmount: 10,
+  };
+
+  const singleLines = getServicePriceLines(gulfProvider, svc1);
+  assert.deepEqual(singleLines, [
+    { currency: 'SAR', amount: 300 },
+    { currency: 'USD', amount: 80 },
+  ]);
+
+  const shared = resolveAvailableCurrencyLines(gulfProvider, [svc1, svc2]);
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].currency, 'USD');
+  assert.equal(shared[0].totalPrice, 120);
+  // svc1 deposit = 20% of 80 = 16, svc2 fixed deposit = 10 => 26 USD
+  assert.equal(shared[0].depositRequired, 26);
+
+  const qSar = computeMultiServiceQuote(gulfProvider, [svc1], 'SAR');
+  assert.equal(qSar.currency, 'SAR');
+  assert.equal(qSar.totalPrice, 300);
+  assert.equal(formatCurrency(qSar.totalPrice, qSar.currency), '300 SAR');
+  assert.equal(hasDisjointPortfolioCurrencies(gulfProvider, [svc1, svc2]), false);
+
+  const svcTry: Service = {
+    ...svcA,
+    id: 'svc_try',
+    providerId: 'prov_gulf',
+    currencyMode: 'TRY',
+    priceEgp: 0,
+    priceSdg: 0,
+    prices: { TRY: 1500 },
+    depositAmount: 0,
+  };
+  assert.equal(hasDisjointPortfolioCurrencies(gulfProvider, [svc2, svcTry]), true);
+});
+

@@ -1,5 +1,5 @@
-export type CurrencyCode = 'EGP' | 'SDG';
-export type CurrencyMode = 'EGP' | 'SDG' | 'BOTH';
+export type CurrencyCode = string;
+export type CurrencyMode = string;
 export type DmMenuMode = 'chunked' | 'paged';
 export type PlanTier = 'free' | 'pro';
 export type ProPaymentMethod = 'instapay' | 'vodafone_cash' | 'bankak';
@@ -126,6 +126,7 @@ export interface Service {
   currencyMode: CurrencyMode;
   priceEgp: number;
   priceSdg: number;
+  prices?: Record<string, number>;
   depositAmount: number;
   imageUrl: string;
   description: string;
@@ -198,6 +199,7 @@ export interface SuperadminStats {
   proUpgradesWaiting: number;
   revenueEgp: number;
   revenueSdg: number;
+  revenueByCurrency?: Record<string, number>;
 }
 
 export interface SuperadminStoreSummary extends Provider {
@@ -209,6 +211,7 @@ export interface SuperadminStoreSummary extends Provider {
   bookingsCount: number;
   revenueEgp: number;
   revenueSdg: number;
+  revenueByCurrency?: Record<string, number>;
   clerkLinked: boolean;
 }
 

@@ -31,6 +31,7 @@ import {
 } from '../components/AdminScheduleCalendar.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
+import { CurrencyPicker } from '../components/CurrencyControls.tsx';
 import { DmMessageEditorCard } from '../components/DmMessageEditorCard.tsx';
 import { InstagramConnectCard } from '../components/InstagramConnectCard.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
@@ -44,7 +45,7 @@ import {
   parsePortfolioServiceIds,
   resolvePortfolioLinkedServices,
 } from '../../shared/portfolioLinks.ts';
-import { formatCurrency, formatDurationLabel, getServicePriceLines } from '../../shared/pricing.ts';
+import { formatCurrency, formatDurationLabel, getServicePriceLines, parseCurrencyMode } from '../../shared/pricing.ts';
 import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../../shared/proPlan.ts';
 import type {
   Booking,
@@ -803,14 +804,15 @@ function ServicesTab({
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [bufferMinutes, setBufferMinutes] = useState(0);
   const [currencyMode, setCurrencyMode] = useState<CurrencyMode>(provider.currencyMode);
-  const [priceEgp, setPriceEgp] = useState(0);
-  const [priceSdg, setPriceSdg] = useState(0);
+  const [servicePrices, setServicePrices] = useState<Record<string, number>>({});
   const [depositAmount, setDepositAmount] = useState(0);
   const [imageUrl, setImageUrl] = useState('');
   const [description, setDescription] = useState('');
   const [staffIds, setStaffIds] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const activeServiceCurrencies = useMemo(() => parseCurrencyMode(currencyMode, ['EGP']), [currencyMode]);
 
   function openNew() {
     setEditing(null);
@@ -819,8 +821,7 @@ function ServicesTab({
     setDurationMinutes(60);
     setBufferMinutes(0);
     setCurrencyMode(provider.currencyMode);
-    setPriceEgp(0);
-    setPriceSdg(0);
+    setServicePrices({});
     setDepositAmount(0);
     setImageUrl('');
     setDescription('');
@@ -835,8 +836,11 @@ function ServicesTab({
     setDurationMinutes(svc.durationMinutes);
     setBufferMinutes(svc.bufferMinutes);
     setCurrencyMode(svc.currencyMode);
-    setPriceEgp(svc.priceEgp);
-    setPriceSdg(svc.priceSdg);
+    setServicePrices({
+      ...(svc.prices ?? {}),
+      ...(svc.priceEgp > 0 ? { EGP: svc.priceEgp } : {}),
+      ...(svc.priceSdg > 0 ? { SDG: svc.priceSdg } : {}),
+    });
     setDepositAmount(svc.depositAmount);
     setImageUrl(svc.imageUrl);
     setDescription(svc.description);
@@ -850,14 +854,19 @@ function ServicesTab({
     setSaving(true);
     onError('');
     try {
+      const pricesPayload: Record<string, number> = {};
+      for (const code of activeServiceCurrencies) {
+        pricesPayload[code] = Math.max(0, Number(servicePrices[code]) || 0);
+      }
       const payload = {
         title,
         category,
         durationMinutes,
         bufferMinutes,
         currencyMode,
-        priceEgp,
-        priceSdg,
+        prices: pricesPayload,
+        priceEgp: pricesPayload.EGP ?? 0,
+        priceSdg: pricesPayload.SDG ?? 0,
         depositAmount,
         imageUrl,
         description,
@@ -941,48 +950,31 @@ function ServicesTab({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="field-label">Currency Mode</label>
-              <div className="grid grid-cols-3 gap-2 text-xs font-semibold">
-                {(['EGP', 'SDG', 'BOTH'] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setCurrencyMode(m)}
-                    className={`rounded-xl border py-2 ${currencyMode === m ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-stone-50'}`}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
+              <label className="field-label">Currencies for this service</label>
+              <CurrencyPicker
+                value={currencyMode}
+                onChange={setCurrencyMode}
+                extraSuggestedCodes={parseCurrencyMode(provider.currencyMode)}
+                helperText="Toggle currencies or add any world/custom currency code for this service."
+              />
             </div>
 
-            {currencyMode !== 'SDG' && (
-              <div>
-                <label className="field-label">Price (EGP)</label>
+            {activeServiceCurrencies.map((code) => (
+              <div key={code}>
+                <label className="field-label">Price ({code})</label>
                 <input
                   type="number"
                   min="0"
                   step="0.01"
-                  value={priceEgp}
-                  onChange={(e) => setPriceEgp(Number(e.target.value) || 0)}
+                  value={servicePrices[code] ?? 0}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value) || 0;
+                    setServicePrices((prev) => ({ ...prev, [code]: nextVal }));
+                  }}
                   className="field-input"
                 />
               </div>
-            )}
-
-            {currencyMode !== 'EGP' && (
-              <div>
-                <label className="field-label">Price (SDG)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={priceSdg}
-                  onChange={(e) => setPriceSdg(Number(e.target.value) || 0)}
-                  className="field-input"
-                />
-              </div>
-            )}
+            ))}
 
             <div>
               <label className="field-label">Duration (minutes)</label>
@@ -995,7 +987,9 @@ function ServicesTab({
               />
             </div>
             <div>
-              <label className="field-label">Deposit Amount (0 = store default %)</label>
+              <label className="field-label">
+                Deposit Amount ({activeServiceCurrencies[0] || 'EGP'} · 0 = store {provider.depositPercent}%)
+              </label>
               <input
                 type="number"
                 min="0"
@@ -1303,7 +1297,7 @@ function PortfolioTab({
           </div>
           {hasDisjointPortfolioCurrencies(provider, selectedServiceObjs) && (
             <p className="mt-2 text-xs text-amber-800">
-              Warning: selected services do not share EGP or SDG currency.
+              Warning: selected services do not share a common currency.
             </p>
           )}
         </div>
@@ -1583,13 +1577,13 @@ function SettingsTab({
         <label className="field-label">Default Deposit %</label>
         <input type="number" min="0" max="100" value={depositPercent} onChange={(e) => setDepositPercent(Number(e.target.value) || 0)} className="field-input" />
       </div>
-      <div>
-        <label className="field-label">Currency Mode</label>
-        <select value={currencyMode} onChange={(e) => setCurrencyMode(e.target.value as CurrencyMode)} className="field-input">
-          <option value="EGP">EGP</option>
-          <option value="SDG">SDG</option>
-          <option value="BOTH">BOTH (EGP & SDG)</option>
-        </select>
+      <div className="sm:col-span-2">
+        <label className="field-label">Accepted Store Currencies</label>
+        <CurrencyPicker
+          value={currencyMode}
+          onChange={setCurrencyMode}
+          helperText="Pick or add any currencies your studio accepts (e.g. EGP, SDG, USD, SAR, AED, EUR, GBP, TRY…)."
+        />
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>

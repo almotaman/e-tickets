@@ -25,7 +25,12 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatCancelledRemaining, isCancelledExpired } from '../../shared/bookingLifecycle.ts';
-import { computeMultiServiceQuote, formatCurrency } from '../../shared/pricing.ts';
+import {
+  computeMultiServiceQuote,
+  formatCurrency,
+  getServicePriceLines,
+  resolveAvailableCurrencyLines,
+} from '../../shared/pricing.ts';
 import { getEligibleStaffForServices } from '../../shared/staffAllocation.ts';
 import { bookingWhatsAppUrl, buildBookingWhatsAppMessage } from '../../shared/whatsappMessage.ts';
 import type {
@@ -54,6 +59,7 @@ export interface ManualBookingInput {
   bookingDate: string;
   startTime: string;
   staffMemberId: string;
+  currency?: string;
   locationMode: 'studio' | 'home';
   clientAddress: string;
   bookingStatus: 'confirmed' | 'pending';
@@ -358,6 +364,7 @@ export function AdminScheduleCalendar({
   const [manualDate, setManualDate] = useState(() => cairoTodayInfo().date);
   const [manualTime, setManualTime] = useState('12:00');
   const [manualStaffId, setManualStaffId] = useState('any');
+  const [manualCurrency, setManualCurrency] = useState('');
   const [manualLocationMode, setManualLocationMode] = useState<'studio' | 'home'>('studio');
   const [manualAddress, setManualAddress] = useState('');
   const [manualBookingStatus, setManualBookingStatus] = useState<'confirmed' | 'pending'>('confirmed');
@@ -388,14 +395,22 @@ export function AdminScheduleCalendar({
     [activeServices, manualServiceIds],
   );
 
+  const manualCurrencyLines = useMemo(
+    () => resolveAvailableCurrencyLines(provider, manualSelectedServices),
+    [provider, manualSelectedServices],
+  );
+
   const manualQuote = useMemo(() => {
     if (manualSelectedServices.length === 0) return null;
     try {
-      return computeMultiServiceQuote(provider, manualSelectedServices);
+      const picked = manualCurrencyLines.some((l) => l.currency === manualCurrency)
+        ? manualCurrency
+        : manualCurrencyLines[0]?.currency;
+      return computeMultiServiceQuote(provider, manualSelectedServices, picked);
     } catch {
       return null;
     }
-  }, [provider, manualSelectedServices]);
+  }, [provider, manualSelectedServices, manualCurrencyLines, manualCurrency]);
 
   function openManualModal(prefill?: {
     clientName?: string;
@@ -416,6 +431,7 @@ export function AdminScheduleCalendar({
     setManualDate(prefill?.date || cursorDate || cairoNow.date);
     setManualTime(prefill?.time || '12:00');
     setManualStaffId('any');
+    setManualCurrency('');
     setManualLocationMode('studio');
     setManualAddress('');
     setManualBookingStatus('confirmed');
@@ -454,6 +470,7 @@ export function AdminScheduleCalendar({
         bookingDate: manualDate,
         startTime: manualTime,
         staffMemberId: manualStaffId,
+        currency: manualQuote?.currency,
         locationMode: manualLocationMode,
         clientAddress: manualAddress.trim(),
         bookingStatus: manualBookingStatus,
@@ -1905,13 +1922,12 @@ export function AdminScheduleCalendar({
                               <span>{svc.title}</span>
                             </span>
                             <span className="text-[11px] text-stone-500 tabular-nums">
-                              {provider.currencyMode === 'SDG'
-                                ? svc.priceSdg > 0
-                                  ? formatCurrency(svc.priceSdg, 'SDG')
-                                  : 'Quoted'
-                                : svc.priceEgp > 0
-                                  ? formatCurrency(svc.priceEgp, 'EGP')
-                                  : 'Quoted'}{' '}
+                              {(() => {
+                                const priceLines = getServicePriceLines(provider, svc).filter((l) => l.amount > 0);
+                                return priceLines.length > 0
+                                  ? priceLines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')
+                                  : 'Quoted';
+                              })()}{' '}
                               · {svc.durationMinutes}m
                             </span>
                           </label>
@@ -1920,6 +1936,26 @@ export function AdminScheduleCalendar({
                     </div>
                   )}
                 </div>
+
+                {manualCurrencyLines.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[11px]">
+                    <span className="font-medium text-stone-600">Currency:</span>
+                    {manualCurrencyLines.map((line) => (
+                      <button
+                        key={line.currency}
+                        type="button"
+                        onClick={() => setManualCurrency(line.currency)}
+                        className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                          manualQuote?.currency === line.currency
+                            ? 'bg-ink text-white'
+                            : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                        }`}
+                      >
+                        {line.currency}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {manualQuote && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-[11px] text-stone-700">
