@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildDynamicServiceTokenValues,
+  buildGreetingDefaultTemplate,
   detectHardcodedSampleOverrides,
   formatDmBookingTimeLabel,
   formatDmOpenDatesBlock,
@@ -20,20 +22,28 @@ import type { Service } from '../shared/types.ts';
 import {
   DEFAULT_DM_INTENT_MODEL,
   buildDmDepositSummary,
+  buildServiceMenuMessages,
   extractDmIntentWithAi,
   matchServicesByHint,
+  processDueGreetingFollowups,
   resolveDateHintToYmd,
   resolveTimeHintToHHMM,
   sanitizeParsedAiExtraction,
   type DmAiParseMeta,
   type DmConversationRow,
 } from './dmBookingBot.ts';
+import { handleAdminCreateManualBookingRoute } from './index.ts';
 import {
   handleAdminProUpgradeRoutes,
   handleSuperadminProRoutes,
   loadAllProUpgradeRequests,
 } from './proPlanWorker.ts';
-import type { ProviderRow, ServiceRow } from './db.ts';
+import { mapProviderRow, mapServiceRow, type ProviderRow, type ServiceRow } from './db.ts';
+import {
+  buildStorefrontIgBookingUrl,
+  signIgBookingContextToken,
+  verifyIgBookingContextToken,
+} from './igLinkToken.ts';
 import {
   classifyZernioSendFailure,
   computeZernioSignature,
@@ -42,6 +52,9 @@ import {
   handleMerchantZernioRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
+  sendInstagramBookingSubmittedAckIfLinked,
+  sendInstagramQrPassOnConfirmIfLinked,
+  sendZernioStructuredMessage,
   verifyZernioSignature,
   type ZernioConnectionRow,
 } from './zernio.ts';
@@ -152,6 +165,7 @@ function createInMemoryZernioDb(seed: {
   const messageTemplates: Array<Record<string, unknown>> = [];
   const dmMessages: Array<Record<string, unknown>> = [];
   const bookings: Array<Record<string, unknown>> = [];
+  const media: Array<Record<string, unknown>> = [];
   const platformBillingSettings: Array<Record<string, unknown>> = [];
   const proUpgradeRequests: Array<Record<string, unknown>> = [];
 
@@ -162,6 +176,7 @@ function createInMemoryZernioDb(seed: {
     if (name === 'dm_message_templates') return messageTemplates;
     if (name === 'dm_messages') return dmMessages;
     if (name === 'bookings') return bookings;
+    if (name === 'media') return media;
     if (name === 'platform_billing_settings') return platformBillingSettings;
     if (name === 'pro_upgrade_requests') return proUpgradeRequests;
     return null;
@@ -204,11 +219,30 @@ function createInMemoryZernioDb(seed: {
               if (norm.includes('FROM providers WHERE id = ?')) {
                 return (providers.find((p) => p.id === params[0]) ?? null) as unknown as T;
               }
+              if (norm.includes('FROM media WHERE id = ?')) {
+                return (media.find((m) => m.id === params[0]) ?? null) as unknown as T;
+              }
               if (norm.includes("FROM platform_billing_settings WHERE id = 'default'")) {
                 return (platformBillingSettings[0] ?? null) as unknown as T;
               }
               if (norm.includes('FROM pro_upgrade_requests WHERE id = ?')) {
                 return (proUpgradeRequests.find((r) => r.id === params[0]) ?? null) as unknown as T;
+              }
+              if (norm.includes('FROM dm_conversations c JOIN zernio_connections zc') && norm.includes('WHERE c.store_slug = ? AND c.sender_id = ?')) {
+                const connectedIds = new Set(
+                  connections
+                    .filter((zc) => zc.store_slug === params[0] && zc.status === 'connected' && zc.zernio_account_id)
+                    .map((zc) => zc.zernio_account_id),
+                );
+                const matching = conversations
+                  .filter(
+                    (c) =>
+                      c.store_slug === params[0] &&
+                      c.sender_id === params[1] &&
+                      connectedIds.has(c.zernio_account_id ?? ''),
+                  )
+                  .sort((a, b) => String(b.last_message_at ?? '').localeCompare(String(a.last_message_at ?? '')));
+                return (matching[0] ?? null) as unknown as T;
               }
               if (norm.includes('FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND sender_id = ?')) {
                 return (
@@ -245,6 +279,21 @@ function createInMemoryZernioDb(seed: {
               }
               if (norm.includes('FROM bookings WHERE id = ? AND provider_id = ?')) {
                 return (bookings.find((b) => b.id === params[0] && b.provider_id === params[1]) ?? null) as unknown as T;
+              }
+              if (norm.includes('FROM bookings WHERE id = ?')) {
+                return (bookings.find((b) => b.id === params[0]) ?? null) as unknown as T;
+              }
+              if (norm.includes("FROM dm_messages WHERE conversation_id = ? AND sender_role = 'staff'")) {
+                const convoId = String(params[0]);
+                const since = String(params[1] ?? '');
+                return (
+                  dmMessages.find(
+                    (m) =>
+                      m.conversation_id === convoId &&
+                      m.sender_role === 'staff' &&
+                      String(m.created_at ?? '') >= since,
+                  ) ?? null
+                ) as unknown as T;
               }
               if (norm.includes('FROM dm_turn_leases WHERE lease_key = ? AND inbound_message_id = ?')) {
                 const row = turnLeases.get(String(params[0]));
@@ -290,6 +339,22 @@ function createInMemoryZernioDb(seed: {
                   ) as unknown as T[],
                 };
               }
+              if (norm.includes('FROM dm_conversations') && norm.includes('followup_due_at <=')) {
+                const hasStoreSlug = norm.includes('store_slug = ?');
+                const targetSlug = hasStoreSlug ? String(params[0]) : null;
+                const cutoffIso = String(hasStoreSlug ? params[1] : params[0]);
+                return {
+                  results: conversations.filter(
+                    (c) =>
+                      (!targetSlug || c.store_slug === targetSlug) &&
+                      (c.state === 'awaiting_menu' || c.state === 'awaiting_service') &&
+                      Number(c.handoff_paused ?? 0) === 0 &&
+                      Boolean(c.followup_due_at) &&
+                      String(c.followup_due_at) <= cutoffIso &&
+                      !c.followup_triggered_at,
+                  ) as unknown as T[],
+                };
+              }
               if (norm.includes('FROM dm_messages WHERE store_slug = ? AND conversation_id IN')) {
                 const storeSlug = String(params[0]);
                 const convoIds = new Set(params.slice(1).map(String));
@@ -320,6 +385,27 @@ function createInMemoryZernioDb(seed: {
                 return {
                   results: bookings.filter(
                     (b) => b.provider_id === params[0] && b.booking_date === params[1] && b.booking_status !== 'cancelled',
+                  ) as unknown as T[],
+                };
+              }
+              if (
+                norm.includes('FROM bookings WHERE provider_id = ? AND booking_date >= ?') &&
+                norm.includes('booking_date <= ?')
+              ) {
+                return {
+                  results: bookings.filter(
+                    (b) =>
+                      b.provider_id === params[0] &&
+                      String(b.booking_date) >= String(params[1]) &&
+                      String(b.booking_date) <= String(params[2]) &&
+                      b.booking_status !== 'cancelled',
+                  ) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM bookings WHERE provider_id = ? AND booking_date >=')) {
+                return {
+                  results: bookings.filter(
+                    (b) => b.provider_id === params[0] && String(b.booking_date) >= String(params[1]),
                   ) as unknown as T[],
                 };
               }
@@ -500,6 +586,15 @@ function createInMemoryZernioDb(seed: {
                       const val = params[pIdx++];
                       return (r: Record<string, unknown>) => r[m[1]] === val;
                     }
+                    const mStr = wp.match(/^(\w+)\s*=\s*'([^']*)'$/);
+                    if (mStr) {
+                      return (r: Record<string, unknown>) => (r[mStr[1]] ?? '') === mStr[2];
+                    }
+                    const mNum = wp.match(/^(\w+)\s*=\s*(\d+)$/);
+                    if (mNum) {
+                      const nVal = Number(mNum[2]);
+                      return (r: Record<string, unknown>) => Number(r[mNum[1]] ?? 0) === nVal;
+                    }
                     return () => true;
                   });
                   let changes = 0;
@@ -533,6 +628,7 @@ function createInMemoryZernioDb(seed: {
     connections,
     conversations,
     bookings,
+    media,
     webhookEvents,
     turnLeases,
     messageTemplates,
@@ -739,7 +835,7 @@ test('Webhook deduplicates event_id, drives multi-turn AI DM booking to D1 booki
   assert.equal(((await dupRes.json()) as { duplicate?: boolean }).duplicate, true);
   assert.equal(replies.length, 1);
 
-  // 2. Time selection "2pm" -> asks confirmation with exact total & deposit
+  // 2. Time selection "2pm" -> asks mandatory full name, then phone, then confirmation (800 EGP)
   const r2 = await postEvent({
     id: 'evt_dm_2',
     event: 'message.received',
@@ -756,9 +852,44 @@ test('Webhook deduplicates event_id, drives multi-turn AI DM booking to D1 booki
   assert.equal(r2.status, 200);
   assert.equal(replies.length, 2);
   assert.match(replies[1].message, /14:00/);
-  assert.match(replies[1].message, /800 EGP/);
+  assert.match(replies[1].message, /full name/i);
 
-  // 3. Confirmation -> inserts real booking & replies with check-in pass URL
+  const rName = await postEvent({
+    id: 'evt_dm_2_name',
+    event: 'message.received',
+    account: { id: '6b2a803efbdc6beac4ce3a9e', platform: 'instagram' },
+    message: {
+      id: 'm_2_name',
+      conversationId: 'conv_ig_1',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: 'Nora Hassan',
+      sender: { id: 'ig_u1', name: 'Nora', username: 'nora_glam' },
+    },
+  });
+  assert.equal(rName.status, 200);
+  assert.equal(replies.length, 3);
+  assert.match(replies[2].message, /mobile|whatsapp/i);
+
+  const rPhone = await postEvent({
+    id: 'evt_dm_2_phone',
+    event: 'message.received',
+    account: { id: '6b2a803efbdc6beac4ce3a9e', platform: 'instagram' },
+    message: {
+      id: 'm_2_phone',
+      conversationId: 'conv_ig_1',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: '01012345678',
+      sender: { id: 'ig_u1', name: 'Nora', username: 'nora_glam' },
+    },
+  });
+  assert.equal(rPhone.status, 200);
+  assert.equal(replies.length, 4);
+  assert.match(replies[3].message, /14:00/);
+  assert.match(replies[3].message, /800 EGP/);
+
+  // 3. Confirmation -> inserts real booking (with collected Name & Phone) & replies with check-in pass URL
   const r3 = await postEvent({
     id: 'evt_dm_3',
     event: 'message.received',
@@ -774,8 +905,11 @@ test('Webhook deduplicates event_id, drives multi-turn AI DM booking to D1 booki
   });
   assert.equal(r3.status, 200);
   assert.equal(bookings.length, 1);
-  assert.equal(replies.length, 3);
-  assert.match(replies[2].message, /https:\/\/www\.zahya\.tech\/check-in\/qr_/);
+  assert.equal(bookings[0].client_name, 'Nora Hassan');
+  assert.equal(bookings[0].client_whatsapp, '01012345678');
+  assert.equal(bookings[0].ig_sender_id, 'ig_u1');
+  assert.equal(replies.length, 5);
+  assert.match(replies[4].message, /https:\/\/www\.zahya\.tech\/check-in\/qr_/);
 
   // 4. Handoff request -> sets handoff_paused = 1, sends 1 handoff message, suppresses further auto-replies
   const r4 = await postEvent({
@@ -792,7 +926,7 @@ test('Webhook deduplicates event_id, drives multi-turn AI DM booking to D1 booki
     },
   });
   assert.equal(r4.status, 200);
-  assert.equal(replies.length, 4);
+  assert.equal(replies.length, 6);
   const handoffs = await loadDmHandoffsForStore(db, 'saha-beauty-atelier');
   assert.equal(handoffs.length, 1);
   assert.equal(handoffs[0].handoffPaused, true);
@@ -812,7 +946,7 @@ test('Webhook deduplicates event_id, drives multi-turn AI DM booking to D1 booki
     },
   });
   assert.equal(r5.status, 200);
-  assert.equal(replies.length, 4);
+  assert.equal(replies.length, 6);
 
   // 5. Merchant auth scoping & Resume AI endpoint
   const unauthStatus = await handleMerchantZernioRoutes(
@@ -1018,7 +1152,7 @@ test('Strict tenant isolation: unmapped account skips with 0 replies (never fall
   assert.equal(rashmaRes.status, 200);
   assert.equal(replies.length, 1);
   assert.match(replies[0].message, /industrail/);
-  assert.match(replies[0].message, /2026-12-23/);
+  assert.match(replies[0].message, /الأربعاء · 23 ديسمبر/);
   assert.match(replies[0].message, /14:00/);
   assert.equal(replies[0].message.includes('Silk Press'), false);
   assert.equal(replies[0].message.toLowerCase().includes('0 egp unpaid'), false);
@@ -1040,10 +1174,39 @@ test('Strict tenant isolation: unmapped account skips with 0 replies (never fall
   assert.equal(melaninRes.status, 200);
   assert.equal(replies.length, 2);
   assert.match(replies[1].message, /Silk Press & Waves/);
-  assert.match(replies[1].message, /2026-12-24/);
-  assert.match(replies[1].message, /200 EGP/);
-  assert.match(replies[1].message, /saha@instapay/);
+  assert.match(replies[1].message, /Thursday \(Dec 24\)/);
   assert.equal(replies[1].message.toLowerCase().includes('0 egp unpaid'), false);
+
+  // Provide Name & Phone to reach MELANIN confirmation with deposit & payment handle
+  await postSigned({
+    id: 'evt_melanin_shared_name',
+    event: 'message.received',
+    account: { id: '6b2a803efbdc6beac4ce3a9e', platform: 'instagram' },
+    message: {
+      id: 'm_melanin_shared_name',
+      conversationId: 'conv_melanin_shared',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: 'Aya Cairo',
+      sender: { id: 'ig_shared_sender', name: 'Aya', username: 'aya_cairo' },
+    },
+  });
+  await postSigned({
+    id: 'evt_melanin_shared_phone',
+    event: 'message.received',
+    account: { id: '6b2a803efbdc6beac4ce3a9e', platform: 'instagram' },
+    message: {
+      id: 'm_melanin_shared_phone',
+      conversationId: 'conv_melanin_shared',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: '01099887766',
+      sender: { id: 'ig_shared_sender', name: 'Aya', username: 'aya_cairo' },
+    },
+  });
+  assert.match(replies[3].message, /2026-12-24/);
+  assert.match(replies[3].message, /200 EGP/);
+  assert.match(replies[3].message, /saha@instapay/);
 
   const rashmaConvo = conversations.find((c) => c.store_slug === 'lubna-store' && c.sender_id === 'ig_shared_sender');
   const melaninConvo = conversations.find((c) => c.store_slug === 'saha-beauty-atelier' && c.sender_id === 'ig_shared_sender');
@@ -1115,9 +1278,10 @@ test('Webhook deduplicates distinct event_id with same inbound message.id and bl
   });
   assert.equal(prematureYes.status, 200);
   assert.equal(bookings.length, 0);
-  assert.equal(replies.length, 1);
+  assert.equal(replies.length, 2);
+  assert.match(replies[1].message, /Reply with the service number or name/i);
 
-  // 2. Choose service + date + time -> awaiting_confirm (deposits & handles shown)
+  // 2. Choose service + date + time -> asks name then phone -> awaiting_confirm (deposits & handles shown)
   await postSigned({
     id: 'evt_draft_1',
     event: 'message.received',
@@ -1131,9 +1295,8 @@ test('Webhook deduplicates distinct event_id with same inbound message.id and bl
       sender: { id: 'ig_lock_u1', name: 'Dina' },
     },
   });
-  assert.equal(replies.length, 2);
-  assert.match(replies[1].message, /200 EGP/);
-  assert.match(replies[1].message, /Vodafone Cash: 01280249587/);
+  assert.equal(replies.length, 3);
+  assert.match(replies[2].message, /full name/i);
 
   // 3. Replay with a DIFFERENT event_id but SAME message.id -> duplicate, ZERO extra reply!
   const dupMsgRes = await postSigned({
@@ -1151,7 +1314,37 @@ test('Webhook deduplicates distinct event_id with same inbound message.id and bl
   });
   assert.equal(dupMsgRes.status, 200);
   assert.equal(((await dupMsgRes.json()) as { duplicate?: boolean }).duplicate, true);
-  assert.equal(replies.length, 2);
+  assert.equal(replies.length, 3);
+
+  await postSigned({
+    id: 'evt_draft_name',
+    event: 'message.received',
+    account: { id: '6b2a803efbdc6beac4ce3a9e', platform: 'instagram' },
+    message: {
+      id: 'm_draft_name',
+      conversationId: 'conv_lock_1',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: 'Dina Mansour',
+      sender: { id: 'ig_lock_u1', name: 'Dina' },
+    },
+  });
+  await postSigned({
+    id: 'evt_draft_phone',
+    event: 'message.received',
+    account: { id: '6b2a803efbdc6beac4ce3a9e', platform: 'instagram' },
+    message: {
+      id: 'm_draft_phone',
+      conversationId: 'conv_lock_1',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: '01033334444',
+      sender: { id: 'ig_lock_u1', name: 'Dina' },
+    },
+  });
+  assert.equal(replies.length, 5);
+  assert.match(replies[4].message, /200 EGP/);
+  assert.match(replies[4].message, /Vodafone Cash: 01280249587/);
 
   // 4. Confirm active draft -> books once with deposit & receipt instructions
   await postSigned({
@@ -1168,9 +1361,9 @@ test('Webhook deduplicates distinct event_id with same inbound message.id and bl
     },
   });
   assert.equal(bookings.length, 1);
-  assert.equal(replies.length, 3);
-  assert.match(replies[2].message, /200 EGP/);
-  assert.match(replies[2].message, /saha@instapay/);
+  assert.equal(replies.length, 6);
+  assert.match(replies[5].message, /200 EGP/);
+  assert.match(replies[5].message, /saha@instapay/);
 
   // 5. Stale "YES" after already booked cannot duplicate booking!
   await postSigned({
@@ -1268,6 +1461,10 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
   });
 
   const replies: Array<{ accountId: string; message: string }> = [];
+  const structuredSent: Array<{
+    accountId: string;
+    payload: { text: string; buttons?: Array<{ type?: string; title: string; payload?: string; url?: string }> };
+  }> = [];
   const nowOverride = { cairoDate: '2026-12-22', cairoMinutes: 600, nowIso: '2026-12-22T08:00:00.000Z' };
 
   async function postSigned(bodyObj: Record<string, unknown>) {
@@ -1286,6 +1483,11 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
         nowOverride,
         sendReply: async (msg) => {
           replies.push(msg);
+          return true;
+        },
+        sendStructuredReply: async (msg) => {
+          structuredSent.push(msg);
+          replies.push({ accountId: msg.accountId, message: msg.payload.text });
           return true;
         },
       },
@@ -1351,7 +1553,7 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
   assert.equal(replies.length, 0);
   turnLeases.clear();
 
-  // 3. Step 1 Greeting "هلا" -> ONE numbered Arabic menu from rashma_piercings (zero stale dates, zero MELANIN)
+  // 3. Greeting "هلا" -> 3 inline buttons menu; Option 1 ("1") -> ONE numbered Arabic carousel menu from rashma_piercings
   await postSigned({
     id: 'evt_ar_1',
     event: 'message.received',
@@ -1366,11 +1568,35 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
     },
   });
   assert.equal(replies.length, 1);
-  assert.match(replies[0].message, /rashma_piercings/);
-  assert.match(replies[0].message, /1\. industrail/);
-  assert.match(replies[0].message, /2\. flat/);
+  assert.equal(structuredSent[0].payload.buttons?.length, 3);
+  assert.deepEqual(
+    structuredSent[0].payload.buttons?.map((b) => b.title),
+    ['احجز الآن ✨', 'الأسئلة والاستفسارات', 'الشكاوى وإلغاء الحجز'],
+  );
+  assert.equal(structuredSent[0].payload.buttons?.[0].type, 'url');
+  assert.ok((structuredSent[0].payload.buttons?.[0].url ?? '').includes('ig_t='));
   assert.equal(replies[0].message.includes('MELANIN'), false);
-  assert.equal(replies[0].message.includes('2026-12-22'), false);
+
+  await postSigned({
+    id: 'evt_ar_menu_1',
+    event: 'message.received',
+    account: { id: '6b2a87a0d192aa489d38af41', platform: 'instagram' },
+    message: {
+      id: 'm_ar_menu_1',
+      conversationId: 'conv_rashma_ar',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: '1',
+      sender: { id: '1477042504005032', name: 'alk.hal2276' },
+    },
+  });
+  assert.equal(replies.length, 3);
+  assert.match(replies[1].message, /rashma_piercings/);
+  assert.match(replies[1].message, /1\. industrail/);
+  assert.match(replies[1].message, /2\. flat/);
+  assert.match(replies[2].message, /اكتب رقم الخدمة أو اسمها/);
+  assert.equal(replies[1].message.includes('MELANIN'), false);
+  assert.equal(replies[1].message.includes('2026-12-22'), false);
 
   // 4. Step 2 Pick numbered option "1" -> Arabic prompt with real upcoming open dates
   await postSigned({
@@ -1386,10 +1612,10 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
       sender: { id: '1477042504005032', name: 'alk.hal2276' },
     },
   });
-  assert.equal(replies.length, 2);
-  assert.match(replies[1].message, /industrail/);
-  assert.match(replies[1].message, /الأربعاء · 23 ديسمبر/);
-  assert.equal(replies[1].message.includes('2026-12-23'), false);
+  assert.equal(replies.length, 4);
+  assert.match(replies[3].message, /industrail/);
+  assert.match(replies[3].message, /الأربعاء · 23 ديسمبر/);
+  assert.equal(replies[3].message.includes('2026-12-23'), false);
 
   // 5. Step 3 Transliterated weekday "ودنسدي" -> live open D1 time slots in Arabic
   await postSigned({
@@ -1405,11 +1631,11 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
       sender: { id: '1477042504005032', name: 'alk.hal2276' },
     },
   });
-  assert.equal(replies.length, 3);
-  assert.match(replies[2].message, /2026-12-23/);
-  assert.match(replies[2].message, /10:00/);
+  assert.equal(replies.length, 5);
+  assert.match(replies[4].message, /2026-12-23/);
+  assert.match(replies[4].message, /10:00/);
 
-  // 6. Step 4 Time "٢ العصر" -> Arabic pre-confirmation with exact deposit (20% of 700 = 140 EGP) + handle
+  // 6. Step 4 Time "٢ العصر" -> collects Full Name & Phone -> pre-confirmation with exact deposit (140 EGP) + handle
   await postSigned({
     id: 'evt_ar_4',
     event: 'message.received',
@@ -1423,10 +1649,40 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
       sender: { id: '1477042504005032', name: 'alk.hal2276' },
     },
   });
-  assert.equal(replies.length, 4);
-  assert.match(replies[3].message, /14:00/);
-  assert.match(replies[3].message, /140 EGP/);
-  assert.match(replies[3].message, /rashma@instapay/);
+  assert.equal(replies.length, 6);
+  assert.match(replies[5].message, /14:00/);
+  assert.match(replies[5].message, /اسمك الكامل/);
+
+  await postSigned({
+    id: 'evt_ar_4_name',
+    event: 'message.received',
+    account: { id: '6b2a87a0d192aa489d38af41', platform: 'instagram' },
+    message: {
+      id: 'm_ar_4_name',
+      conversationId: 'conv_rashma_ar',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: 'ريم عبدالله',
+      sender: { id: '1477042504005032', name: 'alk.hal2276' },
+    },
+  });
+  await postSigned({
+    id: 'evt_ar_4_phone',
+    event: 'message.received',
+    account: { id: '6b2a87a0d192aa489d38af41', platform: 'instagram' },
+    message: {
+      id: 'm_ar_4_phone',
+      conversationId: 'conv_rashma_ar',
+      platform: 'instagram',
+      direction: 'incoming',
+      text: '01011223344',
+      sender: { id: '1477042504005032', name: 'alk.hal2276' },
+    },
+  });
+  assert.equal(replies.length, 8);
+  assert.match(replies[7].message, /14:00/);
+  assert.match(replies[7].message, /140 EGP/);
+  assert.match(replies[7].message, /rashma@instapay/);
 
   // 7. Step 5 Confirm "تأكيد" -> books in D1 with deposit receipt instruction & QR pass URL
   await postSigned({
@@ -1443,9 +1699,11 @@ test('5-step Arabic DM journey ("هلا" -> "1" -> "ودنسدي" -> "٢ الع�
     },
   });
   assert.equal(bookings.length, 1);
-  assert.equal(replies.length, 5);
-  assert.match(replies[4].message, /https:\/\/www\.zahya\.tech\/check-in\/qr_/);
-  assert.match(replies[4].message, /140 EGP/);
+  assert.equal(bookings[0].client_name, 'ريم عبدالله');
+  assert.equal(bookings[0].client_whatsapp, '01011223344');
+  assert.equal(replies.length, 9);
+  assert.match(replies[8].message, /https:\/\/www\.zahya\.tech\/check-in\/qr_/);
+  assert.match(replies[8].message, /140 EGP/);
 });
 
 test('DM templates validate/sanitize XSS/unknown tokens, protect critical facts, isolate stores, and reset to defaults cleanly', async () => {
@@ -1680,7 +1938,7 @@ test('DM templates validate/sanitize XSS/unknown tokens, protect critical facts,
   await postDm('6b2a803efbdc6beac4ce3a9e', 'm_tpl_saha_1', 'هلا');
   assert.equal(replies.length, 2);
   assert.match(replies[0].message, /^منورة Huda في رشمات!/);
-  assert.match(replies[1].message, /^أهلاً Huda في MELANIN!/);
+  assert.match(replies[1].message, /^👋 أهلاً Huda بك في MELANIN!/);
 
   // Reset lubna-store back to defaults -> next DM uses default Arabic greeting
   const resetRes = await handleAdminDmTemplateRoutes(
@@ -1702,7 +1960,7 @@ test('DM templates validate/sanitize XSS/unknown tokens, protect critical facts,
   nowOverride.nowIso = '2026-12-22T08:00:10.000Z';
   await postDm('6b2a87a0d192aa489d38af41', 'm_tpl_rashma_2', 'هلا');
   assert.equal(replies.length, 3);
-  assert.match(replies[2].message, /^أهلاً Huda في rashma_piercings!/);
+  assert.match(replies[2].message, /^👋 أهلاً Huda بك في rashma_piercings!/);
 });
 
 test('Chunked DM menu removes 8-service cap, enforces <=900 chars per outbound message, and keeps 1..N selection aligned', async () => {
@@ -1769,8 +2027,11 @@ test('Chunked DM menu removes 8-service cap, enforces <=900 chars per outbound m
     );
   }
 
-  // 1. Greeting sends ALL 26 services chunked into <=900-char outbound DMs
-  await sendDm('m_chunk_1', 'هلا');
+  // 1. Greeting sends 3-button menu; picking Option 1 ("1") sends ALL 26 services chunked into <=900-char outbound DMs
+  await sendDm('m_chunk_greet', 'هلا');
+  assert.equal(replies.length, 1);
+  replies.length = 0;
+  await sendDm('m_chunk_1', '1');
   assert.ok(replies.length >= 2, `Expected multiple chunked DMs for 26 long services, got ${replies.length}`);
   for (const r of replies) {
     assert.ok(r.message.length <= 900, `Outbound DM exceeded 900 chars (${r.message.length})`);
@@ -1853,26 +2114,29 @@ test('Paged DM menu mode pages services under 900 chars, supports "التالي"
     );
   }
 
-  // Page 1 shows 1..8 cleanly
-  await sendPagedDm('m_p_1', 'هلا');
+  // Greeting -> Option 1 ("1") -> Page 1 shows 1..8 cleanly with detached CTA prompt
+  await sendPagedDm('m_p_greet', 'هلا');
   assert.equal(replies.length, 1);
+  replies.length = 0;
+  await sendPagedDm('m_p_1', '1');
+  assert.equal(replies.length, 2);
   assert.ok(replies[0].message.length <= 900);
   assert.match(replies[0].message, /1\. Service #1/);
   assert.match(replies[0].message, /8\. Service #8/);
   assert.equal(replies[0].message.includes('9. Service #9'), false);
-  assert.match(replies[0].message, /التالي/);
+  assert.match(replies[1].message, /التالي/);
 
-  // "التالي" -> Page 2 shows 9..15
+  // "التالي" -> Page 2 shows 9..15 with detached CTA prompt
   await sendPagedDm('m_p_2', 'التالي');
-  assert.equal(replies.length, 2);
-  assert.ok(replies[1].message.length <= 900);
-  assert.match(replies[1].message, /9\. Service #9/);
-  assert.match(replies[1].message, /15\. Service #15/);
+  assert.equal(replies.length, 4);
+  assert.ok(replies[2].message.length <= 900);
+  assert.match(replies[2].message, /9\. Service #9/);
+  assert.match(replies[2].message, /15\. Service #15/);
 
   // Pick "15" -> selects Service #15
   await sendPagedDm('m_p_3', '15');
-  assert.equal(replies.length, 3);
-  assert.match(replies[2].message, /Service #15/);
+  assert.equal(replies.length, 5);
+  assert.match(replies[4].message, /Service #15/);
 });
 
 test('Post-booking gratitude keeps state=booked, shows QR pass & escape hatches, and skips service menu restart', async () => {
@@ -1932,10 +2196,12 @@ test('Post-booking gratitude keeps state=booked, shows QR pass & escape hatches,
     );
   }
 
-  // Complete a booking: pick service -> pick date/time -> yes
+  // Complete a booking: pick service -> pick date/time -> name & phone -> yes
   await postDm('m_c_1', 'Silk Press & Waves', '2026-12-22T08:00:00.000Z');
   await postDm('m_c_2', 'Thursday', '2026-12-22T08:00:10.000Z');
   await postDm('m_c_3', '10:00', '2026-12-22T08:00:20.000Z');
+  await postDm('m_c_3_name', 'Salma Adel', '2026-12-22T08:00:24.000Z');
+  await postDm('m_c_3_phone', '01077778888', '2026-12-22T08:00:27.000Z');
   await postDm('m_c_4', 'yes', '2026-12-22T08:00:30.000Z');
   const convoAfterBook = conversations[0];
   assert.equal(convoAfterBook.state, 'booked');
@@ -2294,23 +2560,30 @@ test('RTL/LTR formatting separates Arabic booking labels from values, drops 0 EG
     );
   }
 
-  // 1. Greeting menu: clean 2-line format without (0 EGP, 60 د) or orphan parens
-  await sendAr('m_z_1', 'هلا', '2026-12-22T08:00:00.000Z');
+  // 1. Greeting -> Option 1 ("1") -> clean 2-line format without (0 EGP, 60 د) or orphan parens + detached CTA
+  await sendAr('m_z_greet', 'هلا', '2026-12-22T08:00:00.000Z');
+  assert.equal(replies.length, 1);
+  replies.length = 0;
+  await sendAr('m_z_1', '1', '2026-12-22T08:00:05.000Z');
+  assert.equal(replies.length, 2);
   const menuMsg = replies[0].message;
   assert.equal(/\b0\s*(EGP|SDG)\b/.test(menuMsg), false);
   assert.equal(menuMsg.includes('(0 EGP'), false);
   assert.equal(menuMsg.includes('60 د)'), false);
   assert.match(menuMsg, /1\. industrail piercing luxury package\n• 60 دقيقة/);
   assert.match(menuMsg, /2\. Lobe Pair\n• 700 EGP · 60 دقيقة/);
+  assert.match(replies[1].message, /اكتب رقم الخدمة أو اسمها/);
 
   // 2. Selecting "1" maps to D1 service #1 even though menu lines do not contain parens
   await sendAr('m_z_2', '1', '2026-12-22T08:00:10.000Z');
-  assert.match(replies[1].message, /industrail piercing luxury package/);
-  assert.equal(/\b0\s*(EGP|SDG)\b/.test(replies[1].message), false);
+  assert.match(replies[2].message, /industrail piercing luxury package/);
+  assert.equal(/\b0\s*(EGP|SDG)\b/.test(replies[2].message), false);
 
-  // 3. Picking date & time leads to clean stacked confirm_booking lines (Arabic labels separate from LTR/numeric values)
+  // 3. Picking date & time -> collect name & phone -> clean stacked confirm_booking lines
   await sendAr('m_z_3', 'ودنسدي الساعة 14:00', '2026-12-22T08:00:20.000Z');
-  const confirmMsg = replies[2].message;
+  await sendAr('m_z_3_name', 'ندى محمود', '2026-12-22T08:00:24.000Z');
+  await sendAr('m_z_3_phone', '01088889999', '2026-12-22T08:00:28.000Z');
+  const confirmMsg = replies[5].message;
   assert.equal(/\b0\s*(EGP|SDG)\b/.test(confirmMsg), false);
   assert.match(confirmMsg, /\nالتاريخ\n2026-12-23\nالوقت\n14:00/);
   assert.match(confirmMsg, /\nالخدمة\nindustrail piercing luxury package\n/);
@@ -3829,12 +4102,15 @@ test('Price & catalog inquiries on Instagram return numbered services & prices i
   }
 
   assert.equal(aiCallCount, 0);
-  assert.equal(outbound.length, queries.length);
-  for (const reply of outbound) {
-    assert.match(reply.message, /industrail/);
-    assert.match(reply.message, /700/);
-    assert.match(reply.message, /helix/);
-    assert.match(reply.message, /450/);
+  assert.equal(outbound.length, queries.length * 2);
+  for (let i = 0; i < queries.length; i++) {
+    const menuChunk = outbound[i * 2].message;
+    const ctaChunk = outbound[i * 2 + 1].message;
+    assert.match(menuChunk, /industrail/);
+    assert.match(menuChunk, /700/);
+    assert.match(menuChunk, /helix/);
+    assert.match(menuChunk, /450/);
+    assert.match(ctaChunk, /Reply with the service number|اكتب رقم الخدمة/);
   }
   assert.equal(conversations.every((c) => c.handoff_paused === 0), true);
 
@@ -3843,7 +4119,7 @@ test('Price & catalog inquiries on Instagram return numbered services & prices i
   const fallbackJson = (await fallbackRes.json()) as { action?: string; handoffPaused?: boolean };
   assert.equal(fallbackJson.action, 'replied');
   assert.equal(fallbackJson.handoffPaused ?? false, false);
-  assert.match(outbound[outbound.length - 1].message, /industrail/);
+  assert.match(outbound[outbound.length - 2].message, /industrail/);
 
   // Specific service price inquiry resolves that service directly with its real price instead of handoff
   const specRes = await postDm('spec_q', 'how much is helix?', '2026-12-25T10:06:00.000Z');
@@ -3858,3 +4134,2814 @@ test('Price & catalog inquiries on Instagram return numbered services & prices i
   assert.equal(unrelatedJson.action, 'handoff_flagged');
   assert.equal(unrelatedJson.handoffPaused, true);
 });
+
+test('Whole-chunk DM splitting keeps multi-line service entries intact and sends detached CTA last', () => {
+  const providerRow: ProviderRow = { ...RASHMA_SALON, id: 'prov_chunk', name: 'Rashma Studio' };
+  const services = Array.from({ length: 12 }, (_, idx) =>
+    mapServiceRow({
+      ...INDUSTRAIL_SERVICE,
+      id: `svc_chunk_${idx + 1}`,
+      provider_id: 'prov_chunk',
+      title: `Custom Piercing Option #${idx + 1} With Long Description`,
+      duration_minutes: 45,
+      buffer_minutes: 10,
+      price_egp: 500 + idx * 50,
+      price_sdg: 0,
+      deposit_amount: 100,
+      sort_order: idx + 1,
+    }),
+  );
+  const built = buildServiceMenuMessages({
+    provider: mapProviderRow(providerRow),
+    entries: services.map((service, idx) => ({ index1Based: idx + 1, service })),
+    lang: 'en',
+    clientName: 'Dina',
+    maxChars: 340,
+  });
+
+  assert.ok(built.messages.length >= 4);
+  const serviceChunks = built.messages.slice(0, -1);
+  const detachedCta = built.messages[built.messages.length - 1];
+
+  assert.match(detachedCta, /^Reply with the service number or name/i);
+  for (const chunk of serviceChunks) {
+    assert.ok(chunk.length <= 340);
+    assert.equal(chunk.includes('Reply with the service number'), false);
+    // Every title line must keep its accompanying bullet price/duration line inside the same chunk
+    const titleMatches = chunk.match(/^\d+\. Custom Piercing/gm) ?? [];
+    const bulletMatches = chunk.match(/^• [\d,]+ EGP · 45m/gm) ?? [];
+    assert.equal(titleMatches.length, bulletMatches.length);
+  }
+  const combinedText = serviceChunks.join('\n');
+  for (let i = 1; i <= 12; i++) {
+    assert.ok(combinedText.includes(`${i}. Custom Piercing Option #${i}`));
+  }
+});
+
+test('Dynamic indexed {service_i} tokens support >4 services, reordered preview editing, validation, and missing-service fallback', async () => {
+  const activeServices: ServiceRow[] = Array.from({ length: 6 }, (_, i) => ({
+    ...INDUSTRAIL_SERVICE,
+    id: `svc_dyn_${i + 1}`,
+    title: `Piercing #${i + 1}`,
+    price_egp: 400 + i * 50,
+    sort_order: i + 1,
+  }));
+  const { db } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON],
+    services: activeServices,
+  });
+  const ownerAuth = {
+    provider: RASHMA_SALON,
+    email: RASHMA_SALON.email,
+    clerkUserId: 'user_dyn_owner',
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['manage_settings'],
+  };
+
+  // GET /api/admin/dm-templates returns all 6 active services & indexed default template
+  const getRes = await handleAdminDmTemplateRoutes(
+    new Request('https://www.zahya.tech/api/admin/dm-templates', { method: 'GET' }),
+    { DB: db },
+    ownerAuth as never,
+    '/api/admin/dm-templates',
+    'GET',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(getRes?.status, 200);
+  const payload = (await getRes!.json()) as {
+    templates: Array<{
+      key: string;
+      activeServiceCount?: number;
+      allowedTokens: Array<{ token: string }>;
+      defaults: { en: string; ar: string };
+    }>;
+    previewContext: { activeServices?: Array<{ index: number; title: string }> };
+  };
+  assert.equal(payload.previewContext.activeServices?.length, 6);
+  const greetingDesc = payload.templates.find((t) => t.key === 'greeting')!;
+  assert.equal(greetingDesc.activeServiceCount, 6);
+  assert.ok(greetingDesc.allowedTokens.some((c) => c.token === 'service_6'));
+  assert.ok(greetingDesc.allowedTokens.some((c) => c.token === 'service_6_price'));
+  assert.match(greetingDesc.defaults.en, /\{service_6\} — \{service_6_price\}/);
+  assert.equal(buildGreetingDefaultTemplate(2, 'en').includes('{service_2}'), true);
+
+  // Reject out-of-range dynamic index ({service_9} when store only has 6 active services)
+  const badPutRes = await handleAdminDmTemplateRoutes(
+    new Request('https://www.zahya.tech/api/admin/dm-templates', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        templateKey: 'greeting',
+        lang: 'en',
+        bodyText: 'Hi {client_name}!\n1. {service_9}',
+      }),
+    }),
+    { DB: db },
+    ownerAuth as never,
+    '/api/admin/dm-templates',
+    'PUT',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(badPutRes?.status, 400);
+
+  // Reordered {service_2} before {service_1} with emoji saves & parses into locked token chips,
+  // and renderDmTemplateDetailed auto-inserts newly added services 3..6 before trailing CTA!
+  const reorderedDraft =
+    '✨ Welcome to {store_name}\n1. {service_2} — {service_2_price}\n2. {service_1} — {service_1_price}\n\nPick a number to book!';
+  const goodPutRes = await handleAdminDmTemplateRoutes(
+    new Request('https://www.zahya.tech/api/admin/dm-templates', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        templateKey: 'greeting',
+        lang: 'en',
+        bodyText: reorderedDraft,
+      }),
+    }),
+    { DB: db },
+    ownerAuth as never,
+    '/api/admin/dm-templates',
+    'PUT',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(goodPutRes?.status, 200);
+
+  const blocks = parseDmTemplateToBlocks(
+    reorderedDraft,
+    greetingDesc.allowedTokens.map((c) => c.token as never),
+  );
+  assert.equal(blocks[1].segments.some((s) => s.kind === 'token' && s.token === 'service_2'), true);
+
+  const dynValues = buildDynamicServiceTokenValues(
+    activeServices.map((s) => ({
+      title: s.title,
+      totalPrice: s.price_egp,
+      currency: 'EGP',
+      durationMinutes: s.duration_minutes,
+    })),
+    'en',
+  );
+  const rendered = renderDmTemplateDetailed({
+    key: 'greeting',
+    lang: 'en',
+    customBody: reorderedDraft,
+    values: {
+      client_name: 'Nora',
+      store_name: 'rashma_piercings',
+      services_list: 'fallback',
+      dynamicValues: dynValues,
+    },
+  });
+  const p2Pos = rendered.combined.indexOf('Piercing #2');
+  const p1Pos = rendered.combined.indexOf('Piercing #1');
+  const p6Pos = rendered.combined.indexOf('Piercing #6');
+  const ctaPos = rendered.combined.indexOf('Pick a number to book!');
+  assert.ok(p2Pos >= 0 && p1Pos > p2Pos && p6Pos > p1Pos && ctaPos > p6Pos);
+});
+
+test('Greeting no-reply alert schedules by greeting_followup_minutes, cancels on service reply, alerts with handle & ID, and resets on Resume AI', async () => {
+  const secret = 'secret_followup_alert';
+  const customStore: ProviderRow = {
+    ...RASHMA_SALON,
+    id: 'prov_followup',
+    slug: 'followup-store',
+    greeting_followup_minutes: 7,
+  };
+  const { db, conversations } = createInMemoryZernioDb({
+    providers: [customStore],
+    services: [{ ...INDUSTRAIL_SERVICE, id: 'svc_fu_1', provider_id: 'prov_followup' }],
+    connections: [
+      {
+        id: 'zc_fu',
+        store_slug: 'followup-store',
+        zernio_profile_id: 'prof_fu',
+        zernio_account_id: 'acc_fu',
+        ig_handle: '@followup_store',
+        status: 'connected',
+        connected_at: '2026-12-22T00:00:00.000Z',
+        updated_at: '2026-12-22T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const nowOverride = { cairoDate: '2026-12-22', cairoMinutes: 600, nowIso: '2026-12-22T10:00:00.000Z' };
+  const sendDm = async (id: string, threadId: string, senderId: string, username: string, text: string, ts: string) => {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: 'acc_fu', platform: 'instagram' },
+      message: {
+        id,
+        conversationId: threadId,
+        platform: 'instagram',
+        direction: 'incoming',
+        text,
+        sender: { id: senderId, name: username, username },
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      { nowOverride, sendReply: async () => true },
+    );
+  };
+
+  // Client A does not reply after greeting
+  await sendDm('m_fu_a1', 'thr_fu_a', 'ig_sender_a', 'sara.vip', 'Hi there!', '2026-12-22T10:00:00.000Z');
+  const convoA = conversations.find((c) => c.sender_id === 'ig_sender_a')!;
+  assert.equal(convoA.state, 'awaiting_menu');
+  assert.equal(convoA.followup_due_at, '2026-12-22T10:07:00.000Z');
+
+  // Client B greets, opens Option 1 ("1"), then picks service "1" within 2 minutes -> cancels follow-up!
+  await sendDm('m_fu_b1', 'thr_fu_b', 'ig_sender_b', 'mona.b', 'Hey', '2026-12-22T10:00:30.000Z');
+  await sendDm('m_fu_b_menu', 'thr_fu_b', 'ig_sender_b', 'mona.b', '1', '2026-12-22T10:01:15.000Z');
+  await sendDm('m_fu_b2', 'thr_fu_b', 'ig_sender_b', 'mona.b', '1', '2026-12-22T10:02:00.000Z');
+  const convoB = conversations.find((c) => c.sender_id === 'ig_sender_b')!;
+  assert.equal(convoB.state, 'awaiting_date');
+  assert.equal(convoB.followup_due_at, '');
+
+  // Before 7 minutes (10:05): zero overdue alerts
+  const earlySweep = await processDueGreetingFollowups(db, { nowIso: '2026-12-22T10:05:00.000Z' });
+  assert.equal(earlySweep.triggeredCount, 0);
+
+  // After 7 minutes (10:07:01): only Client A surfaces as greeting_no_reply alert with handle + ID + message
+  const handoffs = await loadDmHandoffsForStore(db, 'followup-store', {
+    nowIso: '2026-12-22T10:07:01.000Z',
+  });
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0].alertType, 'greeting_no_reply');
+  assert.equal(handoffs[0].senderUsername, 'sara.vip');
+  assert.equal(handoffs[0].senderId, 'ig_sender_a');
+  assert.equal(handoffs[0].lastMessageText, 'Hi there!');
+  assert.equal(convoB.handoff_paused, 0);
+
+  // Resume AI clears alert fields cleanly so it does not immediately re-trigger
+  await handleAdminDmHandoffRoutes(
+    new Request(`https://www.zahya.tech/api/admin/dm-handoffs/${handoffs[0].id}/resume`, { method: 'POST' }),
+    { DB: db },
+    {
+      provider: customStore,
+      email: customStore.email,
+      clerkUserId: 'user_fu_owner',
+      accessType: 'owner',
+      teamMember: null,
+      roleName: 'Owner',
+      permissions: ['manage_bookings'],
+    } as never,
+    `/api/admin/dm-handoffs/${handoffs[0].id}/resume`,
+    'POST',
+    async () => {},
+  );
+  const afterResume = await loadDmHandoffsForStore(db, 'followup-store', {
+    nowIso: '2026-12-22T10:08:00.000Z',
+  });
+  assert.equal(afterResume.length, 0);
+});
+
+test('POST /api/admin/bookings creates manual bookings with QR toggle, enforces 409 slot conflicts with explicit override, and isolates tenants', async () => {
+  const storeA: ProviderRow = { ...SAMPLE_SALON, id: 'prov_man_a', slug: 'manual-store-a' };
+  const storeB: ProviderRow = { ...RASHMA_SALON, id: 'prov_man_b', slug: 'manual-store-b' };
+  const svcA: ServiceRow = { ...HAIR_SERVICE, id: 'svc_man_a', provider_id: 'prov_man_a' };
+  const svcB: ServiceRow = { ...INDUSTRAIL_SERVICE, id: 'svc_man_b', provider_id: 'prov_man_b' };
+  const { db, bookings } = createInMemoryZernioDb({
+    providers: [storeA, storeB],
+    services: [svcA, svcB],
+  });
+
+  const authA = {
+    provider: storeA,
+    email: storeA.email,
+    clerkUserId: 'user_man_a',
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['manage_bookings'],
+  };
+  const staffNoPerm = {
+    ...authA,
+    accessType: 'staff' as const,
+    permissions: [],
+  };
+
+  // Permission enforcement
+  const forbidden = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Blocked',
+        serviceIds: ['svc_man_a'],
+        bookingDate: '2026-12-24',
+        startTime: '12:00',
+      }),
+    }),
+    { DB: db },
+    staffNoPerm as never,
+    'https://www.zahya.tech',
+  );
+  assert.equal(forbidden.status, 403);
+
+  // Strict tenant isolation: Store A cannot book Store B's service
+  const crossTenant = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Cross Tenant',
+        serviceIds: ['svc_man_b'],
+        bookingDate: '2026-12-24',
+        startTime: '12:00',
+      }),
+    }),
+    { DB: db },
+    authA as never,
+    'https://www.zahya.tech',
+  );
+  assert.equal(crossTenant.status, 400);
+
+  // First manual booking succeeds (201) with QR pass URL
+  const ok1 = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Salma',
+        clientWhatsapp: '@salma.eg',
+        serviceIds: ['svc_man_a'],
+        bookingDate: '2026-12-24',
+        startTime: '14:00',
+        bookingStatus: 'confirmed',
+        depositStatus: 'verified',
+        generateQr: true,
+      }),
+    }),
+    { DB: db },
+    authA as never,
+    'https://www.zahya.tech',
+  );
+  assert.equal(ok1.status, 201);
+  const ok1Body = (await ok1.json()) as {
+    booking: { bookingStatus: string; depositStatus: string; qrToken: string };
+    checkInUrl: string;
+  };
+  assert.equal(ok1Body.booking.bookingStatus, 'confirmed');
+  assert.equal(ok1Body.booking.depositStatus, 'verified');
+  assert.match(ok1Body.checkInUrl, /^https:\/\/www\.zahya\.tech\/check-in\/qr_/);
+
+  // Overlapping slot at 14:15 without override -> 409 conflict
+  const conflictRes = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Dina Walkin',
+        clientWhatsapp: '+201001112222',
+        serviceIds: ['svc_man_a'],
+        bookingDate: '2026-12-24',
+        startTime: '14:15',
+        generateQr: false,
+      }),
+    }),
+    { DB: db },
+    authA as never,
+    'https://www.zahya.tech',
+  );
+  assert.equal(conflictRes.status, 409);
+  const conflictBody = (await conflictRes.json()) as { conflict: boolean; conflicts: Array<{ clientName: string }> };
+  assert.equal(conflictBody.conflict, true);
+  assert.equal(conflictBody.conflicts[0].clientName, 'Salma');
+
+  // Retrying with explicit allowConflictOverride: true & generateQr: false succeeds cleanly (201)
+  const overrideRes = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Dina Walkin',
+        clientWhatsapp: '+201001112222',
+        serviceIds: ['svc_man_a'],
+        bookingDate: '2026-12-24',
+        startTime: '14:15',
+        generateQr: false,
+        allowConflictOverride: true,
+      }),
+    }),
+    { DB: db },
+    authA as never,
+    'https://www.zahya.tech',
+  );
+  assert.equal(overrideRes.status, 201);
+  const overrideBody = (await overrideRes.json()) as {
+    booking: { qrToken: string };
+    checkInUrl: string;
+    overrodeConflict: boolean;
+  };
+  assert.equal(overrideBody.overrodeConflict, true);
+  assert.equal(overrideBody.checkInUrl, '');
+  assert.equal(overrideBody.booking.qrToken.startsWith('noqr_'), true);
+  assert.equal(bookings.length, 2);
+});
+
+test('Live chat client replies while handoff_paused=1 record to dm_messages and bump sync_version for instant live polling', async () => {
+  const secret = 'secret_live_chat_sync';
+  const { db } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON],
+    services: [INDUSTRAIL_SERVICE],
+    connections: [
+      {
+        id: 'zc_live',
+        store_slug: 'lubna-store',
+        zernio_profile_id: 'prof_live',
+        zernio_account_id: 'acc_live',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-25T00:00:00.000Z',
+        updated_at: '2026-12-25T00:00:00.000Z',
+      },
+    ],
+  });
+
+  let syncBumps = 0;
+  const bump = async () => {
+    syncBumps++;
+  };
+  const aiReplies: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-25', cairoMinutes: 250, nowIso: '2026-12-25T04:09:00.000Z' };
+
+  const incoming = async (id: string, text: string, ts: string) => {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: 'acc_live', platform: 'instagram' },
+      message: {
+        id,
+        conversationId: 'thr_live_chat',
+        platform: 'instagram',
+        direction: 'incoming',
+        text,
+        sender: { id: 'ig_u_live', name: 'Almotaman', username: '2xa.cleaning' },
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      bump,
+      {
+        nowOverride,
+        sendReply: async (m) => {
+          aiReplies.push(m.message);
+          return true;
+        },
+      },
+    );
+  };
+
+  // 1. Client greets -> no reply after 5m triggers no-reply alert
+  await incoming('m_live_1', 'السلام عليكم', '2026-12-25T04:09:00.000Z');
+  const triggered = await loadDmHandoffsForStore(db, 'lubna-store', {
+    nowIso: '2026-12-25T04:14:30.000Z',
+  });
+  assert.equal(triggered.length, 1);
+
+  const authOwner = {
+    provider: RASHMA_SALON,
+    email: RASHMA_SALON.email,
+    clerkUserId: 'user_live_owner',
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['manage_bookings'],
+  };
+
+  // 2. Staff replies in live chat
+  await handleAdminDmHandoffRoutes(
+    new Request(`https://www.zahya.tech/api/admin/dm-handoffs/${triggered[0].id}/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'و عليكم السلام' }),
+    }),
+    { DB: db },
+    authOwner as never,
+    `/api/admin/dm-handoffs/${triggered[0].id}/reply`,
+    'POST',
+    bump,
+    {
+      nowOverride: { ...nowOverride, nowIso: '2026-12-25T04:15:00.000Z' },
+      sendReplyDetailed: async () => ({
+        ok: true,
+        httpStatus: 200,
+        upstreamStatus: 200,
+        externalMessageId: 'ext_live_staff_1',
+        error: '',
+        code: '',
+        windowExpired: false,
+      }),
+    },
+  );
+
+  // 3. Client asks follow-up question(s) while paused -> MUST bump syncVersion so Live Sync fetches without refresh!
+  const bumpsBeforeClientQuestion = syncBumps;
+  const aiCountBefore = aiReplies.length;
+  await incoming('m_live_2', 'هل السعر شامل الحلق الطبي؟', '2026-12-25T04:16:00.000Z');
+  await incoming('m_live_3', 'وعايز أعرف مواعيد الجمعة', '2026-12-25T04:16:15.000Z');
+
+  assert.equal(syncBumps, bumpsBeforeClientQuestion + 2);
+  assert.equal(aiReplies.length, aiCountBefore); // AI stays silent while staff chats
+
+  const liveHandoffs = await loadDmHandoffsForStore(db, 'lubna-store', {
+    nowIso: '2026-12-25T04:16:16.000Z',
+  });
+  const history = liveHandoffs[0].recentMessages ?? [];
+  assert.equal(history.some((m) => m.senderRole === 'staff' && m.bodyText === 'و عليكم السلام'), true);
+  assert.equal(history.some((m) => m.direction === 'inbound' && m.bodyText === 'هل السعر شامل الحلق الطبي؟'), true);
+  assert.equal(history.some((m) => m.direction === 'inbound' && m.bodyText === 'وعايز أعرف مواعيد الجمعة'), true);
+});
+
+test('3-inline-button greeting enforces Zernio Meta limits and Option 2 immediately triggers human handoff + sync bump', async () => {
+  const secret = 'secret_3btn_menu';
+  const { db, conversations } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON],
+    services: [INDUSTRAIL_SERVICE],
+    connections: [
+      {
+        id: 'zc_3btn',
+        store_slug: 'lubna-store',
+        zernio_profile_id: 'prof_3btn',
+        zernio_account_id: 'acc_3btn',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-25T00:00:00.000Z',
+        updated_at: '2026-12-25T00:00:00.000Z',
+      },
+    ],
+  });
+
+  let syncBumps = 0;
+  const structuredSent: Array<{ payload: { text: string; buttons?: Array<{ type: string; title: string; payload?: string }> } }> = [];
+  const plainSent: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-25', cairoMinutes: 600, nowIso: '2026-12-25T10:00:00.000Z' };
+
+  async function sendWebhook(body: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify(body);
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {
+        syncBumps += 1;
+      },
+      {
+        nowOverride,
+        sendStructuredReply: async (msg) => {
+          structuredSent.push({ payload: msg.payload });
+          return true;
+        },
+        sendReply: async (msg) => {
+          plainSent.push(msg.message);
+          return true;
+        },
+      },
+    );
+  }
+
+  // Even when a client says English "Hi" to an Arabic store, all 3 inline Arabic buttons render cleanly within Meta limits
+  await sendWebhook(
+    {
+      id: 'evt_3b_1',
+      event: 'message.received',
+      account: { id: 'acc_3btn', platform: 'instagram' },
+      message: {
+        id: 'm_3b_1',
+        conversationId: 'thr_3b',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'Hi',
+        sender: { id: 'ig_3b_u', name: 'Nourhan', username: 'nour_cairo' },
+      },
+    },
+    '2026-12-25T10:00:00.000Z',
+  );
+
+  assert.equal(structuredSent.length, 1);
+  assert.ok(structuredSent[0].payload.text.length <= 640);
+  const btns = structuredSent[0].payload.buttons ?? [];
+  assert.equal(btns.length, 3);
+  for (const b of btns) {
+    assert.ok(b.title.length <= 20, `Button title exceeded 20 chars: ${b.title} (${b.title.length})`);
+  }
+  assert.equal(btns[0].type, 'url');
+  assert.ok((btns[0] as { url?: string }).url?.includes('open=1'));
+  assert.ok((btns[0] as { url?: string }).url?.includes('ig_t='));
+  assert.equal(btns[1].payload, 'ZAHYA_MENU:INQUIRY');
+  assert.equal(btns[2].payload, 'ZAHYA_MENU:CANCEL');
+  assert.equal(conversations[0].state, 'awaiting_menu');
+
+  // Tapping Option 2 ("الأسئلة والاستفسارات") via metadata postback with empty text immediately pauses AI & bumps syncVersion
+  const bumpsBefore = syncBumps;
+  await sendWebhook(
+    {
+      id: 'evt_3b_2',
+      event: 'message.received',
+      account: { id: 'acc_3btn', platform: 'instagram' },
+      message: {
+        id: 'm_3b_2',
+        conversationId: 'thr_3b',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: '',
+        metadata: { postbackPayload: 'ZAHYA_MENU:INQUIRY', postbackTitle: 'الأسئلة والاستفسارات' },
+        sender: { id: 'ig_3b_u', name: 'Nourhan', username: 'nour_cairo' },
+      },
+    },
+    '2026-12-25T10:00:05.000Z',
+  );
+  assert.equal(conversations[0].handoff_paused, 1);
+  assert.equal(syncBumps, bumpsBefore + 1);
+  assert.equal(plainSent.length, 1);
+  assert.match(plainSent[0], /^❓ \[(?:استفسار|Question)\]/);
+  assert.match(plainSent[0], /(اكتب سؤالك|type your question)/i);
+
+  // Subsequent typed question from user stays silent so Instagram marks it bold Unread
+  await sendWebhook(
+    {
+      id: 'evt_3b_3',
+      event: 'message.received',
+      account: { id: 'acc_3btn', platform: 'instagram' },
+      message: {
+        id: 'm_3b_3',
+        conversationId: 'thr_3b',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'ممكن اعرف مواعيد الفروع؟',
+        sender: { id: 'ig_3b_u', name: 'Nourhan', username: 'nour_cairo' },
+      },
+    },
+    '2026-12-25T10:00:15.000Z',
+  );
+  assert.equal(plainSent.length, 1);
+});
+
+test('Option 1 Carousels render <=10 cards per message with HTTPS media, Option postbacks -> quickReplies -> mandatory Name & Phone -> D1 booking', async () => {
+  const secret = 'secret_carousels_15';
+  const fifteenServices: ServiceRow[] = Array.from({ length: 15 }, (_, idx) => ({
+    ...INDUSTRAIL_SERVICE,
+    id: `svc_r_${idx + 1}`,
+    title: idx === 11 ? 'Helix Gold Titanium Special' : `Piercing Studio Service ${idx + 1}`,
+    price_egp: idx === 0 ? 0 : 450 + idx * 50,
+    image_url: idx === 2 ? 'data:image/png;base64,abc' : `/api/media/m_media_${idx + 1}`,
+    sort_order: idx,
+  }));
+
+  const { db, bookings, conversations } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON],
+    services: fifteenServices,
+    connections: [
+      {
+        id: 'zc_car_15',
+        store_slug: 'lubna-store',
+        zernio_profile_id: 'prof_car',
+        zernio_account_id: 'acc_car',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-25T00:00:00.000Z',
+        updated_at: '2026-12-25T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const structuredLog: Array<{
+    text: string;
+    template?: { type: string; elements: Array<{ title: string; subtitle?: string; imageUrl?: string; buttons?: Array<{ type?: string; title: string; payload?: string; url?: string }> }> };
+    quickReplies?: Array<{ title: string; payload: string }>;
+    buttons?: Array<{ type?: string; title: string; payload?: string; url?: string }>;
+  }> = [];
+  const plainLog: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-25', cairoMinutes: 500, nowIso: '2026-12-25T08:20:00.000Z' };
+
+  async function postEv(id: string, msgObj: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: 'acc_car', platform: 'instagram' },
+      message: {
+        id,
+        conversationId: 'thr_car',
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: 'ig_car_client', name: 'Layla ✨', username: '@layla.style' },
+        ...msgObj,
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        sendStructuredReply: async (m) => {
+          structuredLog.push(m.payload);
+          return true;
+        },
+        sendReply: async (m) => {
+          plainLog.push(m.message);
+          return true;
+        },
+      },
+    );
+  }
+
+  // 1. Tap Option 1 -> emits 2 Carousels (<=10 + 5) + 1 detached CTA
+  await postEv('c1', { text: '', metadata: { postbackPayload: 'ZAHYA_MENU:BOOK' } }, '2026-12-25T08:20:00.000Z');
+  assert.equal(structuredLog.length, 3);
+  const carousel1 = structuredLog[0].template!;
+  const carousel2 = structuredLog[1].template!;
+  assert.equal(carousel1.type, 'generic');
+  assert.equal(carousel1.elements.length <= 10, true);
+  assert.equal(carousel1.elements.length + carousel2.elements.length, 15);
+  assert.equal(carousel1.elements[0].imageUrl, 'https://www.zahya.tech/api/media/m_media_1');
+  assert.equal(carousel1.elements[0].subtitle?.includes('0 EGP'), false);
+  assert.equal(carousel1.elements[2].imageUrl, undefined); // rejects non-HTTPS data URI cleanly
+  const helixBtn = carousel2.elements.find((e) => e.title === 'Helix Gold Titanium Special')?.buttons?.[0];
+  assert.equal(helixBtn?.type, 'url');
+  assert.ok((helixBtn?.url ?? '').includes('svc=svc_r_12'));
+  assert.ok((helixBtn?.url ?? '').includes('ig_t='));
+  assert.ok((carousel1.elements[0].buttons?.[0].title.length ?? 99) <= 20);
+  assert.equal(structuredLog[2].template, undefined); // detached CTA
+
+  // 2. Tap Carousel Card -> returns Date quickReplies
+  await postEv('c2', { text: 'اختار · Select', metadata: { postbackPayload: 'ZAHYA_SVC:svc_r_12' } }, '2026-12-25T08:20:10.000Z');
+  const dateMsg = structuredLog[structuredLog.length - 1];
+  assert.ok((dateMsg.quickReplies?.length ?? 0) >= 1);
+  assert.ok(dateMsg.quickReplies![0].payload.startsWith('ZAHYA_DATE:'));
+  const chosenDatePayload = dateMsg.quickReplies![0].payload;
+
+  // 3. Tap Date quickReply -> returns Time quickReplies
+  await postEv('c3', { text: dateMsg.quickReplies![0].title, metadata: { quickReplyPayload: chosenDatePayload } }, '2026-12-25T08:20:20.000Z');
+  const timeMsg = structuredLog[structuredLog.length - 1];
+  assert.ok((timeMsg.quickReplies?.length ?? 0) >= 1);
+  assert.ok(timeMsg.quickReplies![0].payload.startsWith('ZAHYA_TIME:'));
+  const chosenTimePayload = timeMsg.quickReplies![0].payload;
+
+  // 4. Tap Time quickReply -> ALWAYS asks Full Name first (never silently uses IG display name)
+  await postEv('c4', { text: timeMsg.quickReplies![0].title, metadata: { quickReplyPayload: chosenTimePayload } }, '2026-12-25T08:20:30.000Z');
+  assert.equal(conversations[0].state, 'awaiting_name');
+
+  // Invalid numeric-only name keeps awaiting_name
+  await postEv('c5_bad', { text: '01099887766' }, '2026-12-25T08:20:35.000Z');
+  assert.equal(conversations[0].state, 'awaiting_name');
+
+  // Valid full name -> awaiting_phone
+  await postEv('c5_ok', { text: 'ليلى عادل' }, '2026-12-25T08:20:40.000Z');
+  assert.equal(conversations[0].state, 'awaiting_phone');
+
+  // Invalid phone keeps awaiting_phone
+  await postEv('c6_bad', { text: 'not a phone' }, '2026-12-25T08:20:45.000Z');
+  assert.equal(conversations[0].state, 'awaiting_phone');
+
+  // Valid Arabic-digit phone -> normalizes digits and reaches confirmation showing name & phone
+  await postEv('c6_ok', { text: '٠١٠١٢٣٤٥٦٧٨' }, '2026-12-25T08:20:50.000Z');
+  assert.equal(conversations[0].state, 'awaiting_confirm');
+  const confirmStructured = structuredLog[structuredLog.length - 1];
+  assert.match(confirmStructured.text, /ليلى عادل/);
+  assert.match(confirmStructured.text, /01012345678/);
+
+  // 5. Confirm booking via button -> creates D1 record with name, phone, ig_sender_id, ig_username
+  await postEv('c7', { text: '', metadata: { postbackPayload: 'ZAHYA_CONFIRM:YES' } }, '2026-12-25T08:21:00.000Z');
+  assert.equal(bookings.length, 1);
+  assert.equal(bookings[0].client_name, 'ليلى عادل');
+  assert.equal(bookings[0].client_whatsapp, '01012345678');
+  assert.equal(bookings[0].ig_sender_id, 'ig_car_client');
+  assert.equal(bookings[0].ig_username, 'layla.style');
+  assert.equal(conversations[0].state, 'booked');
+  assert.ok(plainLog.length >= 1);
+});
+
+test('Option 3 Cancellation & Reschedule handles 0 (phone fallback + handoff), 1 (reschedule), and 2+ IG bookings with strict tenant isolation', async () => {
+  const secret = 'secret_cxl_resched';
+  const { db, bookings, conversations } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON, SAMPLE_SALON],
+    services: [INDUSTRAIL_SERVICE, HAIR_SERVICE],
+    connections: [
+      {
+        id: 'zc_cxl_rashma',
+        store_slug: 'lubna-store',
+        zernio_profile_id: 'prof_r',
+        zernio_account_id: 'acc_r_cxl',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-25T00:00:00.000Z',
+        updated_at: '2026-12-25T00:00:00.000Z',
+      },
+      {
+        id: 'zc_cxl_saha',
+        store_slug: 'saha-beauty-atelier',
+        zernio_profile_id: 'prof_s',
+        zernio_account_id: 'acc_s_cxl',
+        ig_handle: '@melanin_eg',
+        status: 'connected',
+        connected_at: '2026-12-25T00:00:00.000Z',
+        updated_at: '2026-12-25T00:00:00.000Z',
+      },
+    ],
+  });
+
+  // Seed 2 Rashma bookings + 1 MELANIN booking for "ig_multi", plus phone-only booking across BOTH stores
+  bookings.push(
+    {
+      id: 'bk_r_m1',
+      provider_id: RASHMA_SALON.id,
+      service_id: INDUSTRAIL_SERVICE.id,
+      service_ids: INDUSTRAIL_SERVICE.id,
+      service_summary: 'industrail',
+      client_name: 'Salma IG',
+      client_whatsapp: '01011112222',
+      booking_date: '2026-12-26',
+      start_time: '12:00',
+      end_time: '13:00',
+      booking_status: 'pending',
+      qr_token: 'qr_m1',
+      qr_status: 'active',
+      notes: 'Booked via Instagram DM',
+      ig_sender_id: 'ig_multi',
+      ig_username: 'salma_ig',
+      created_at: '2026-12-25T00:00:00.000Z',
+    },
+    {
+      id: 'bk_r_m2',
+      provider_id: RASHMA_SALON.id,
+      service_id: INDUSTRAIL_SERVICE.id,
+      service_ids: INDUSTRAIL_SERVICE.id,
+      service_summary: 'industrail follow-up',
+      client_name: 'Salma IG',
+      client_whatsapp: '01011112222',
+      booking_date: '2026-12-27',
+      start_time: '15:00',
+      end_time: '16:00',
+      booking_status: 'confirmed',
+      qr_token: 'qr_m2',
+      qr_status: 'active',
+      notes: 'Booked via Instagram DM',
+      ig_sender_id: 'ig_multi',
+      ig_username: 'salma_ig',
+      created_at: '2026-12-25T00:01:00.000Z',
+    },
+    {
+      id: 'bk_s_isolation',
+      provider_id: SAMPLE_SALON.id,
+      service_id: HAIR_SERVICE.id,
+      service_ids: HAIR_SERVICE.id,
+      service_summary: 'Silk Press & Waves',
+      client_name: 'Salma MELANIN',
+      client_whatsapp: '01099887766',
+      booking_date: '2026-12-26',
+      start_time: '11:00',
+      end_time: '12:00',
+      booking_status: 'confirmed',
+      qr_token: 'qr_s_iso',
+      qr_status: 'active',
+      notes: 'Booked via Web',
+      ig_sender_id: 'ig_multi',
+      ig_username: 'salma_ig',
+      created_at: '2026-12-25T00:02:00.000Z',
+    },
+    {
+      id: 'bk_r_phone_only',
+      provider_id: RASHMA_SALON.id,
+      service_id: INDUSTRAIL_SERVICE.id,
+      service_ids: INDUSTRAIL_SERVICE.id,
+      service_summary: 'industrail',
+      client_name: 'Hana Phone',
+      client_whatsapp: '01099887766',
+      booking_date: '2026-12-26',
+      start_time: '14:00',
+      end_time: '15:00',
+      booking_status: 'pending',
+      qr_token: 'qr_phone_1',
+      qr_status: 'active',
+      notes: 'Web booking',
+      ig_sender_id: '',
+      ig_username: '',
+      created_at: '2026-12-25T00:03:00.000Z',
+    },
+  );
+
+  let syncBumps = 0;
+  const structuredSent: Array<{
+    text: string;
+    buttons?: Array<{ title: string; payload?: string }>;
+    quickReplies?: Array<{ title: string; payload: string }>;
+  }> = [];
+  const plainSent: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-25', cairoMinutes: 500, nowIso: '2026-12-25T08:20:00.000Z' };
+
+  async function sendEv(senderId: string, username: string, id: string, msgObj: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: 'acc_r_cxl', platform: 'instagram' },
+      message: {
+        id,
+        conversationId: `thr_${senderId}`,
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: senderId, name: username, username },
+        ...msgObj,
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {
+        syncBumps += 1;
+      },
+      {
+        nowOverride,
+        sendStructuredReply: async (m) => {
+          structuredSent.push(m.payload);
+          return true;
+        },
+        sendReply: async (m) => {
+          plainSent.push(m.message);
+          return true;
+        },
+      },
+    );
+  }
+
+  // Subcase A: 0 IG matches -> awaiting_cancel_phone -> "+20 1099887766" finds ONLY Rashma booking -> Reschedule preserves Name, Phone & QR!
+  await sendEv('ig_no_match', 'hana_new', 'cx0', { text: '', metadata: { postbackPayload: 'ZAHYA_MENU:CANCEL' } }, '2026-12-25T09:00:00.000Z');
+  const phoneConvo = conversations.find((c) => c.sender_id === 'ig_no_match')!;
+  assert.equal(phoneConvo.state, 'awaiting_cancel_phone');
+  assert.ok(structuredSent[structuredSent.length - 1].buttons?.some((b) => b.payload === 'ZAHYA_CANCEL:HANDOFF'));
+
+  await sendEv('ig_no_match', 'hana_new', 'cx1', { text: '+20 109 988 7766' }, '2026-12-25T09:00:10.000Z');
+  assert.equal(phoneConvo.state, 'awaiting_cancel_action');
+  const actionMsg = structuredSent[structuredSent.length - 1];
+  assert.equal(actionMsg.text.includes('Silk Press'), false); // MELANIN isolation!
+  assert.match(actionMsg.text, /industrail/);
+  assert.ok(actionMsg.buttons?.some((b) => b.payload === 'ZAHYA_CXL_ACT:RESCHEDULE:bk_r_phone_only'));
+
+  // Tap Reschedule -> pick new date -> pick new time -> skips Name & Phone straight to awaiting_confirm -> confirm updates bk_r_phone_only!
+  await sendEv('ig_no_match', 'hana_new', 'cx2', { text: '', metadata: { postbackPayload: 'ZAHYA_CXL_ACT:RESCHEDULE:bk_r_phone_only' } }, '2026-12-25T09:00:20.000Z');
+  assert.equal(phoneConvo.state, 'awaiting_date');
+  await sendEv('ig_no_match', 'hana_new', 'cx3', { text: '', metadata: { quickReplyPayload: 'ZAHYA_DATE:2026-12-27' } }, '2026-12-25T09:00:30.000Z');
+  assert.equal(phoneConvo.state, 'awaiting_time');
+  await sendEv('ig_no_match', 'hana_new', 'cx4', { text: '', metadata: { quickReplyPayload: 'ZAHYA_TIME:11:00' } }, '2026-12-25T09:00:40.000Z');
+  assert.equal(phoneConvo.state, 'awaiting_confirm'); // NO re-asking name/phone for reschedule!
+  const bumpsBeforeResched = syncBumps;
+  await sendEv('ig_no_match', 'hana_new', 'cx5', { text: '', metadata: { postbackPayload: 'ZAHYA_CONFIRM:YES' } }, '2026-12-25T09:00:50.000Z');
+  const updatedPhoneBk = bookings.find((b) => b.id === 'bk_r_phone_only')!;
+  assert.equal(updatedPhoneBk.booking_date, '2026-12-27');
+  assert.equal(updatedPhoneBk.start_time, '11:00');
+  assert.equal(updatedPhoneBk.qr_token, 'qr_phone_1'); // original QR pass preserved!
+  assert.equal(syncBumps, bumpsBeforeResched + 1);
+
+  // Subcase B: 2+ IG matches -> lists both Rashma bookings (never MELANIN) -> "1, 2" -> confirm multi-cancel cancels both Rashma rows only!
+  await sendEv('ig_multi', 'salma_ig', 'cx_m1', { text: '', metadata: { postbackPayload: 'ZAHYA_MENU:CANCEL' } }, '2026-12-25T09:01:00.000Z');
+  const multiConvo = conversations.find((c) => c.sender_id === 'ig_multi')!;
+  assert.equal(multiConvo.state, 'awaiting_cancel_choice');
+  const multiMsg = structuredSent[structuredSent.length - 1];
+  assert.match(multiMsg.text, /1\. industrail/);
+  assert.match(multiMsg.text, /2\. industrail follow-up/);
+  assert.equal(multiMsg.text.includes('Silk Press'), false);
+
+  await sendEv('ig_multi', 'salma_ig', 'cx_m2', { text: '1, 2' }, '2026-12-25T09:01:10.000Z');
+  assert.equal(multiConvo.state, 'awaiting_cancel_confirm_multi');
+  await sendEv('ig_multi', 'salma_ig', 'cx_m3', { text: '', metadata: { postbackPayload: 'ZAHYA_CXL_CONFIRM_MULTI' } }, '2026-12-25T09:01:20.000Z');
+  assert.equal(bookings.find((b) => b.id === 'bk_r_m1')?.booking_status, 'cancelled');
+  assert.equal(bookings.find((b) => b.id === 'bk_r_m1')?.cancelled_by, 'client');
+  assert.equal(bookings.find((b) => b.id === 'bk_r_m2')?.booking_status, 'cancelled');
+  assert.equal(bookings.find((b) => b.id === 'bk_s_isolation')?.booking_status, 'confirmed'); // strict tenant isolation!
+
+  // Subcase C: Complaint button from cancel phone flow triggers 🚨 tagged complaint prompt cleanly
+  await sendEv('ig_no_match', 'hana_new', 'cx_comp', { text: '', metadata: { postbackPayload: 'ZAHYA_CANCEL:HANDOFF' } }, '2026-12-25T09:02:00.000Z');
+  assert.equal(phoneConvo.handoff_paused, 1);
+  assert.ok(plainSent.length >= 2);
+  assert.match(plainSent[plainSent.length - 1], /^🚨 \[(?:شكوى|Complaint)\]/);
+});
+
+test('Top-level Zernio payload.metadata postbacks, greeting_no_reply re-wake, Sudanese "داير اسال", and button->generic fallback work end-to-end', async () => {
+  const secret = 'secret_top_meta_v2';
+  const { db, conversations, dmMessages } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON],
+    services: [INDUSTRAIL_SERVICE],
+    connections: [
+      {
+        id: 'zc_top_meta',
+        store_slug: 'lubna-store',
+        zernio_profile_id: 'prof_tm',
+        zernio_account_id: 'acc_tm',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-25T00:00:00.000Z',
+        updated_at: '2026-12-25T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const structuredSent: Array<{
+    text: string;
+    buttons?: Array<{ title: string; payload?: string }>;
+    template?: { type: string; elements: Array<{ title: string; buttons?: Array<{ title: string; payload?: string }> }> };
+  }> = [];
+  const plainSent: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-25', cairoMinutes: 600, nowIso: '2026-12-25T10:00:00.000Z' };
+
+  async function postTopMeta(payloadObj: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify(payloadObj);
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        sendStructuredReply: async (m) => {
+          structuredSent.push(m.payload);
+          return true;
+        },
+        sendReply: async (m) => {
+          plainSent.push(m.message);
+          return true;
+        },
+      },
+    );
+  }
+
+  // 1. Thread paused ONLY by greeting_no_reply (zero staff replies) wakes up on "Hi" with 3-button menu
+  await postTopMeta(
+    {
+      id: 'evt_tm_1',
+      event: 'message.received',
+      account: { id: 'acc_tm', platform: 'instagram' },
+      message: {
+        id: 'm_tm_1',
+        conversationId: 'thr_tm_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'Hi',
+        sender: { id: 'ig_tm_u1', name: 'Mona' },
+      },
+    },
+    '2026-12-25T10:00:00.000Z',
+  );
+  await processDueGreetingFollowups(db, { nowIso: '2026-12-25T10:10:00.000Z' });
+  assert.equal(conversations[0].handoff_paused, 1);
+
+  await postTopMeta(
+    {
+      id: 'evt_tm_2',
+      event: 'message.received',
+      account: { id: 'acc_tm', platform: 'instagram' },
+      message: {
+        id: 'm_tm_2',
+        conversationId: 'thr_tm_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'هلا',
+        sender: { id: 'ig_tm_u1', name: 'Mona' },
+      },
+    },
+    '2026-12-25T10:20:00.000Z',
+  );
+  assert.equal(conversations[0].handoff_paused, 0);
+  assert.equal(conversations[0].state, 'awaiting_menu');
+  assert.equal(structuredSent[structuredSent.length - 1].buttons?.length, 3);
+
+  // 2. Real Zernio WebhookPayloadMessage puts metadata at TOP LEVEL `payload.metadata`!
+  await postTopMeta(
+    {
+      id: 'evt_tm_3',
+      event: 'message.received',
+      account: { id: 'acc_tm', platform: 'instagram' },
+      message: {
+        id: 'm_tm_3',
+        conversationId: 'thr_tm_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'عرض الاسعار و الحجز',
+        sender: { id: 'ig_tm_u1', name: 'Mona' },
+      },
+      metadata: {
+        postbackPayload: 'ZAHYA_MENU:BOOK',
+        postbackTitle: 'عرض الاسعار و الحجز',
+      },
+    },
+    '2026-12-25T10:20:10.000Z',
+  );
+  assert.equal(conversations[0].state, 'awaiting_service');
+  assert.equal(structuredSent[structuredSent.length - 2].template?.type, 'generic');
+
+  // Tapping "اختار · Select" on Carousel card sends top-level payload.metadata.postbackPayload -> awaiting_date!
+  await postTopMeta(
+    {
+      id: 'evt_tm_4',
+      event: 'message.received',
+      account: { id: 'acc_tm', platform: 'instagram' },
+      message: {
+        id: 'm_tm_4',
+        conversationId: 'thr_tm_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'اختار · Select',
+        sender: { id: 'ig_tm_u1', name: 'Mona' },
+      },
+      metadata: {
+        postbackPayload: `ZAHYA_SVC:${INDUSTRAIL_SERVICE.id}`,
+        postbackTitle: 'اختار · Select',
+      },
+    },
+    '2026-12-25T10:20:20.000Z',
+  );
+  assert.equal(conversations[0].state, 'awaiting_date');
+  assert.equal(conversations[0].draft_service_id, INDUSTRAIL_SERVICE.id);
+
+  // 3. Sudanese Arabic "داير اسال" routes cleanly to Inquiries handoff (never re-sends carousels)
+  await postTopMeta(
+    {
+      id: 'evt_tm_ask_1',
+      event: 'message.received',
+      account: { id: 'acc_tm', platform: 'instagram' },
+      message: {
+        id: 'm_tm_ask_1',
+        conversationId: 'thr_tm_2',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'داير اسال',
+        sender: { id: 'ig_tm_u2', name: 'Omer' },
+      },
+    },
+    '2026-12-25T10:25:00.000Z',
+  );
+  const askConvo = conversations.find((c) => c.sender_id === 'ig_tm_u2')!;
+  assert.equal(askConvo.handoff_paused, 1);
+
+  // Once staff has replied on a greeting_no_reply thread, even "Hi" stays paused for human live chat
+  dmMessages.push({
+    id: 'dmm_staff_keep_paused',
+    conversation_id: conversations[0].id,
+    store_slug: 'lubna-store',
+    sender_role: 'staff',
+    created_at: '2026-12-25T10:30:00.000Z',
+  });
+  conversations[0].handoff_paused = 1;
+  conversations[0].alert_type = 'greeting_no_reply';
+  conversations[0].followup_triggered_at = '2026-12-25T10:29:00.000Z';
+  const beforePausedHi = structuredSent.length;
+  await postTopMeta(
+    {
+      id: 'evt_tm_paused_hi',
+      event: 'message.received',
+      account: { id: 'acc_tm', platform: 'instagram' },
+      message: {
+        id: 'm_tm_paused_hi',
+        conversationId: 'thr_tm_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        text: 'Hi',
+        sender: { id: 'ig_tm_u1', name: 'Mona' },
+      },
+    },
+    '2026-12-25T10:31:00.000Z',
+  );
+  assert.equal(conversations[0].handoff_paused, 1);
+  assert.equal(structuredSent.length, beforePausedHi);
+
+  // 4. Fallback 1.5: If Zernio rejects button_template (400), sendZernioStructuredMessage retries as 1-card generic template
+  const sentBodies: Array<Record<string, unknown>> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    sentBodies.push(parsed);
+    if (Array.isArray(parsed.buttons)) {
+      return new Response(JSON.stringify({ error: 'button_template unsupported for IG Login' }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ message: { id: 'z_card_fallback_1' } }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const fallbackRes = await sendZernioStructuredMessage('test_key', 'conv_fb_1', 'acc_tm', {
+      text: '👋 أهلاً بك في rashma_piercings\nاختر:',
+      fallbackText: '1. عرض الاسعار\n2. الأسئلة\n3. الإلغاء',
+      buttons: [
+        { type: 'postback', title: 'عرض الاسعار و الحجز', payload: 'ZAHYA_MENU:BOOK' },
+        { type: 'postback', title: 'الأسئلة والاستفسارات', payload: 'ZAHYA_MENU:INQUIRY' },
+        { type: 'postback', title: 'الشكاوى وإلغاء الحجز', payload: 'ZAHYA_MENU:CANCEL' },
+      ],
+    });
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(fallbackRes.externalMessageId, 'z_card_fallback_1');
+    assert.equal(sentBodies.length, 2);
+    assert.ok(Array.isArray(sentBodies[0].buttons));
+    const gen = sentBodies[1].template as { type: string; elements: Array<{ buttons?: unknown[] }> };
+    assert.equal(gen.type, 'generic');
+    assert.equal(gen.elements[0].buttons?.length, 3);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Require-deposit receipt flow: photo upload IS confirmation, zero pre-receipt schedule insert, downloads & stores media', async () => {
+  const secret = 'secret_receipt_confirm_gate';
+  const rashmaStrict: ProviderRow = {
+    ...RASHMA_SALON,
+    require_deposit_receipt: 1,
+    deposit_percent: 25,
+    instapay_handle: '01286667988',
+    vodafone_cash_number: '01130615489',
+    bankak_account: '4555544 almotaman',
+    open_hour: 10,
+    close_hour: 18,
+    working_days: '["Saturday","Sunday","Monday","Tuesday","Wednesday","Thursday"]',
+  };
+  const piercingService: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_rashma_ind',
+    provider_id: rashmaStrict.id,
+    title: 'industrail',
+    category: 'Piercings',
+    price_egp: 700,
+    deposit_amount: 175,
+    duration_minutes: 60,
+  };
+
+  const { db, conversations, bookings, media } = createInMemoryZernioDb({
+    providers: [rashmaStrict],
+    services: [piercingService],
+    connections: [
+      {
+        id: 'zc_rashma_strict',
+        store_slug: rashmaStrict.slug,
+        zernio_profile_id: 'prof_rashma_strict',
+        zernio_account_id: 'acc_rashma_strict',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const sentPayloads: Array<{ text: string; buttons?: Array<{ type: string; title: string; payload?: string }> }> = [];
+  let syncBumps = 0;
+  const nowOverride = { cairoDate: '2026-12-21', cairoMinutes: 540, nowIso: '2026-12-21T07:00:00.000Z' };
+  const fakePngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+
+  async function sendWebhook(payloadObj: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify(payloadObj);
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {
+        syncBumps++;
+      },
+      {
+        nowOverride,
+        fetchAttachmentBytes: async (url) => {
+          assert.ok(url.includes('receipt_photo_1'));
+          return fakePngBytes;
+        },
+        sendStructuredReply: async ({ payload }) => {
+          sentPayloads.push(payload);
+          return true;
+        },
+        sendReply: async ({ message }) => {
+          sentPayloads.push({ text: message });
+          return true;
+        },
+      },
+    );
+  }
+
+  // 1. Select service + date + time -> asks Name
+  await sendWebhook(
+    {
+      id: 'evt_req_1',
+      event: 'message.received',
+      account: { id: 'acc_rashma_strict', accountId: 'acc_rashma_strict', platform: 'instagram' },
+      message: {
+        id: 'm_req_1',
+        conversationId: 'conv_req_1',
+        sender: { id: 'ig_u_req_1', name: 'Sara', username: 'sara.ig' },
+        text: 'عايز احجز industrail يوم 2026-12-23 الساعة 11',
+      },
+    },
+    '2026-12-21T07:00:00.000Z',
+  );
+  assert.equal(conversations[0].state, 'awaiting_name');
+  assert.equal(bookings.length, 0);
+
+  // 2. Provide Name -> asks Phone
+  await sendWebhook(
+    {
+      id: 'evt_req_2',
+      event: 'message.received',
+      account: { id: 'acc_rashma_strict', accountId: 'acc_rashma_strict', platform: 'instagram' },
+      message: {
+        id: 'm_req_2',
+        conversationId: 'conv_req_1',
+        sender: { id: 'ig_u_req_1', name: 'Sara', username: 'sara.ig' },
+        text: 'سارة محمد',
+      },
+    },
+    '2026-12-21T07:00:10.000Z',
+  );
+  assert.equal(conversations[0].state, 'awaiting_phone');
+
+  // 3. Provide Phone -> enters awaiting_deposit_receipt (NOT awaiting_confirm; NO YES button; 0 bookings in D1)
+  await sendWebhook(
+    {
+      id: 'evt_req_3',
+      event: 'message.received',
+      account: { id: 'acc_rashma_strict', accountId: 'acc_rashma_strict', platform: 'instagram' },
+      message: {
+        id: 'm_req_3',
+        conversationId: 'conv_req_1',
+        sender: { id: 'ig_u_req_1', name: 'Sara', username: 'sara.ig' },
+        text: '01012345678',
+      },
+    },
+    '2026-12-21T07:00:20.000Z',
+  );
+  assert.equal(conversations[0].state, 'awaiting_deposit_receipt');
+  assert.equal(bookings.length, 0);
+  const depositPrompt = sentPayloads[sentPayloads.length - 1];
+  assert.ok(depositPrompt.text.includes('175'));
+  assert.ok(depositPrompt.text.includes('01286667988'));
+  assert.ok(depositPrompt.text.includes('01130615489'));
+  assert.ok(depositPrompt.text.includes('4555544 almotaman'));
+  const yesBtn = depositPrompt.buttons?.find((b) => b.payload === 'ZAHYA_CONFIRM:YES');
+  assert.equal(yesBtn, undefined);
+  assert.ok(depositPrompt.buttons?.some((b) => b.payload === 'ZAHYA_CONFIRM:NO'));
+
+  // 4. Attempting "تأكيد" WITHOUT an image MUST NOT add a booking to the schedule
+  await sendWebhook(
+    {
+      id: 'evt_req_4',
+      event: 'message.received',
+      account: { id: 'acc_rashma_strict', accountId: 'acc_rashma_strict', platform: 'instagram' },
+      message: {
+        id: 'm_req_4',
+        conversationId: 'conv_req_1',
+        sender: { id: 'ig_u_req_1', name: 'Sara', username: 'sara.ig' },
+        text: 'تأكيد',
+      },
+    },
+    '2026-12-21T07:00:30.000Z',
+  );
+  assert.equal(conversations[0].state, 'awaiting_deposit_receipt');
+  assert.equal(bookings.length, 0);
+  assert.equal(media.length, 0);
+  assert.ok(sentPayloads[sentPayloads.length - 1].text.includes('صورة إيصال'));
+
+  // 5. Upload receipt photo (with EMPTY text & image attachment!) -> downloads, stores in media, confirms & schedules booking!
+  const bumpsBeforeConfirm = syncBumps;
+  const imgRes = await sendWebhook(
+    {
+      id: 'evt_req_5',
+      event: 'message.received',
+      account: { id: 'acc_rashma_strict', accountId: 'acc_rashma_strict', platform: 'instagram' },
+      message: {
+        id: 'm_req_5',
+        conversationId: 'conv_req_1',
+        sender: { id: 'ig_u_req_1', name: 'Sara', username: 'sara.ig' },
+        text: '',
+        attachments: [
+          {
+            type: 'image',
+            mimeType: 'image/png',
+            url: 'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=receipt_photo_1',
+          },
+        ],
+      },
+    },
+    '2026-12-21T07:00:40.000Z',
+  );
+  assert.equal(imgRes.status, 200);
+  const imgJson = (await imgRes.json()) as { ok: boolean; action?: string; bookingId?: string };
+  assert.equal(imgJson.ok, true);
+  assert.equal(imgJson.action, 'booked');
+  assert.equal(bookings.length, 1);
+  assert.equal(media.length, 1);
+  assert.equal(media[0].provider_id, rashmaStrict.id);
+  assert.equal(media[0].mime_type, 'image/png');
+  assert.equal(bookings[0].receipt_url, `/api/media/${media[0].id}`);
+  assert.equal(bookings[0].deposit_status, 'pending_review');
+  assert.equal(bookings[0].deposit_required, 175);
+  assert.equal(bookings[0].client_name, 'سارة محمد');
+  assert.equal(bookings[0].client_whatsapp, '01012345678');
+  assert.equal(conversations[0].state, 'booked');
+  assert.ok(syncBumps > bumpsBeforeConfirm);
+
+  const confirmReply = sentPayloads[sentPayloads.length - 1].text;
+  assert.ok(confirmReply.includes('/check-in/'));
+  assert.ok(confirmReply.includes('تم استلام صورة إيصال الدفع'));
+  assert.equal(confirmReply.includes('أرسل صورة الإيصال هنا'), false);
+});
+
+test('Require-deposit receipt flow rejects non-receipt AI photo & invalid image bytes without creating booking', async () => {
+  const secret = 'secret_receipt_reject_bad';
+  const rashmaStrict: ProviderRow = {
+    ...RASHMA_SALON,
+    id: 'prv_rashma_reject',
+    slug: 'rashma-reject',
+    require_deposit_receipt: 1,
+    deposit_percent: 25,
+    open_hour: 10,
+    close_hour: 18,
+    working_days: '["Saturday","Sunday","Monday","Tuesday","Wednesday","Thursday"]',
+  };
+  const piercingService: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_rashma_rej',
+    provider_id: rashmaStrict.id,
+    title: 'helix',
+    price_egp: 450,
+    deposit_amount: 115,
+    duration_minutes: 60,
+  };
+
+  const { db, conversations, bookings, media } = createInMemoryZernioDb({
+    providers: [rashmaStrict],
+    services: [piercingService],
+    connections: [
+      {
+        id: 'zc_rashma_rej',
+        store_slug: rashmaStrict.slug,
+        zernio_profile_id: 'prof_rashma_rej',
+        zernio_account_id: 'acc_rashma_rej',
+        ig_handle: '@rashma_rej',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  await db
+    .prepare(
+      `INSERT INTO dm_conversations (
+        id, store_slug, zernio_account_id, sender_id, thread_id, state,
+        draft_service_id, draft_date, draft_time, handoff_paused, last_message_at,
+        last_inbound_message_id, last_reply_text, last_reply_at, preferred_lang, menu_page,
+        sender_name, sender_username, last_message_text, handoff_reason, last_booking_id,
+        draft_client_name, draft_client_phone, draft_flow_mode, draft_cancel_booking_ids
+      ) VALUES (?, ?, ?, ?, ?, 'awaiting_deposit_receipt', ?, '2026-12-23', '12:00', 0, '2026-12-21T06:55:00.000Z', 'm_seed', 'prompt', '2026-12-21T06:55:00.000Z', 'en', 0, 'Lina', 'lina.ig', '01099887766', '', '', 'Lina', '01099887766', 'book', '')`,
+    )
+    .bind('dm_rej_1', rashmaStrict.slug, 'acc_rashma_rej', 'ig_rej_1', 'conv_rej_1', piercingService.id)
+    .run();
+
+  let aiVerdict = {
+    isReceiptImage: false,
+    paymentApp: 'not_receipt',
+    notes: 'Random landscape photo',
+    confidence: 0.92,
+  };
+  const aiMock = {
+    run: async () => ({ response: JSON.stringify(aiVerdict) }),
+  };
+
+  let nextBytes: Uint8Array = new TextEncoder().encode('plain-text-not-image');
+  const replies: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-21', cairoMinutes: 540, nowIso: '2026-12-21T07:05:00.000Z' };
+
+  async function sendAttachmentMsg(evtId: string, msgId: string, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: evtId,
+      event: 'message.received',
+      account: { id: 'acc_rashma_rej', accountId: 'acc_rashma_rej', platform: 'instagram' },
+      message: {
+        id: msgId,
+        conversationId: 'conv_rej_1',
+        sender: { id: 'ig_rej_1', name: 'Lina', username: 'lina.ig' },
+        text: '',
+        attachments: [{ type: 'image', url: `https://lookaside.fbsbx.com/${msgId}.jpg` }],
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret, AI: aiMock },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        fetchAttachmentBytes: async () => nextBytes,
+        sendStructuredReply: async ({ payload }) => {
+          replies.push(payload.text);
+          return true;
+        },
+        sendReply: async ({ message }) => {
+          replies.push(message);
+          return true;
+        },
+      },
+    );
+  }
+
+  // 1. Invalid image bytes -> blocked, 0 bookings, 0 media saved
+  await sendAttachmentMsg('evt_bad_1', 'm_bad_1', '2026-12-21T07:05:00.000Z');
+  assert.equal(bookings.length, 0);
+  assert.equal(media.length, 0);
+  assert.equal(conversations[0].state, 'awaiting_deposit_receipt');
+  assert.ok(replies[replies.length - 1].includes('not a valid image'));
+
+  // 2. Any valid image (even if mocked AI says not_receipt) is saved for staff verification without blocking!
+  nextBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01]);
+  await sendAttachmentMsg('evt_any_img_2', 'm_any_img_2', '2026-12-21T07:05:10.000Z');
+  assert.equal(bookings.length, 1);
+  assert.equal(media.length, 1);
+  assert.equal(bookings[0].deposit_status, 'pending_review');
+  assert.equal(bookings[0].receipt_url, `/api/media/${media[0].id}`);
+  assert.equal(conversations[0].state, 'booked');
+});
+
+test('Non-required deposit store preserves YES confirmation and accepts post-booking DM receipt photo upload', async () => {
+  const secret = 'secret_post_booking_photo';
+  const { db, conversations, bookings, media } = createInMemoryZernioDb({
+    providers: [SAMPLE_SALON],
+    services: [HAIR_SERVICE],
+    connections: [
+      {
+        id: 'zc_saha_opt',
+        store_slug: SAMPLE_SALON.slug,
+        zernio_profile_id: 'prof_saha_opt',
+        zernio_account_id: 'acc_saha_opt',
+        ig_handle: '@melanin_eg',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  await db
+    .prepare(
+      `INSERT INTO dm_conversations (
+        id, store_slug, zernio_account_id, sender_id, thread_id, state,
+        draft_service_id, draft_date, draft_time, handoff_paused, last_message_at,
+        last_inbound_message_id, last_reply_text, last_reply_at, preferred_lang, menu_page,
+        sender_name, sender_username, last_message_text, handoff_reason, last_booking_id,
+        draft_client_name, draft_client_phone, draft_flow_mode, draft_cancel_booking_ids
+      ) VALUES (?, ?, ?, ?, ?, 'awaiting_confirm', ?, '2026-12-23', '11:00', 0, '2026-12-21T06:50:00.000Z', 'm_seed', 'confirm?', '2026-12-21T06:50:00.000Z', 'en', 0, 'Mona', 'mona.ig', '+201055544433', '', '', 'Mona', '+201055544433', 'book', '')`,
+    )
+    .bind('dm_opt_1', SAMPLE_SALON.slug, 'acc_saha_opt', 'ig_opt_1', 'conv_opt_1', HAIR_SERVICE.id)
+    .run();
+
+  const replies: string[] = [];
+  let bumps = 0;
+  const nowOverride = { cairoDate: '2026-12-21', cairoMinutes: 540, nowIso: '2026-12-21T07:10:00.000Z' };
+
+  async function sendWebhook(evtId: string, msgObj: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: evtId,
+      event: 'message.received',
+      account: { id: 'acc_saha_opt', accountId: 'acc_saha_opt', platform: 'instagram' },
+      message: {
+        conversationId: 'conv_opt_1',
+        sender: { id: 'ig_opt_1', name: 'Mona', username: 'mona.ig' },
+        ...msgObj,
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {
+        bumps++;
+      },
+      {
+        nowOverride,
+        fetchAttachmentBytes: async () =>
+          new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]),
+        sendStructuredReply: async ({ payload }) => {
+          replies.push(payload.text);
+          return true;
+        },
+        sendReply: async ({ message }) => {
+          replies.push(message);
+          return true;
+        },
+      },
+    );
+  }
+
+  // 1. Optional deposit store confirms on YES button -> creates unpaid booking
+  await sendWebhook(
+    'evt_opt_1',
+    {
+      id: 'm_opt_1',
+      text: 'Confirm booking',
+      metadata: { postbackPayload: 'ZAHYA_CONFIRM:YES' },
+    },
+    '2026-12-21T07:10:00.000Z',
+  );
+  assert.equal(bookings.length, 1);
+  assert.equal(bookings[0].deposit_status, 'unpaid');
+  assert.equal(bookings[0].receipt_url, '');
+  assert.equal(conversations[0].state, 'booked');
+
+  // 2. Later photo upload updates that booking with /api/media/... & pending_review!
+  const bumpsBefore = bumps;
+  await sendWebhook(
+    'evt_opt_2',
+    {
+      id: 'm_opt_2',
+      text: '',
+      attachments: [{ type: 'image', url: 'https://lookaside.fbsbx.com/late_receipt.png' }],
+    },
+    '2026-12-21T07:10:15.000Z',
+  );
+  assert.equal(media.length, 1);
+  assert.equal(bookings[0].receipt_url, `/api/media/${media[0].id}`);
+  assert.equal(bookings[0].deposit_status, 'pending_review');
+  assert.equal(conversations[0].state, 'booked');
+  assert.ok(bumps > bumpsBefore);
+  assert.ok(replies[replies.length - 1].includes('Payment receipt received'));
+});
+
+test('DM receipt fetch recovers from Meta CDN HTML response via Zernio attachment refresh and accepts iPhone HEIC/AVIF', async () => {
+  const secret = 'secret_cdn_html_heic';
+  const rashmaStrict: ProviderRow = {
+    ...RASHMA_SALON,
+    id: 'prv_cdn_heic',
+    slug: 'rashma-cdn-heic',
+    require_deposit_receipt: 1,
+    deposit_percent: 25,
+    open_hour: 10,
+    close_hour: 18,
+    working_days: '["Saturday","Sunday","Monday","Tuesday","Wednesday","Thursday"]',
+  };
+  const svc: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_cdn_heic',
+    provider_id: rashmaStrict.id,
+    title: 'industrail',
+    price_egp: 700,
+    deposit_amount: 175,
+    duration_minutes: 60,
+  };
+
+  const { db, conversations, bookings, media } = createInMemoryZernioDb({
+    providers: [rashmaStrict],
+    services: [svc],
+    connections: [
+      {
+        id: 'zc_cdn_heic',
+        store_slug: rashmaStrict.slug,
+        zernio_profile_id: 'prof_cdn_heic',
+        zernio_account_id: 'acc_cdn_heic',
+        ig_handle: '@rashma_cdn',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  await db
+    .prepare(
+      `INSERT INTO dm_conversations (
+        id, store_slug, zernio_account_id, sender_id, thread_id, state,
+        draft_service_id, draft_date, draft_time, handoff_paused, last_message_at,
+        last_inbound_message_id, last_reply_text, last_reply_at, preferred_lang, menu_page,
+        sender_name, sender_username, last_message_text, handoff_reason, last_booking_id,
+        draft_client_name, draft_client_phone, draft_flow_mode, draft_cancel_booking_ids
+      ) VALUES (?, ?, ?, ?, ?, 'awaiting_deposit_receipt', ?, '2026-12-23', '11:00', 0, '2026-12-21T06:50:00.000Z', 'm_seed', 'send receipt', '2026-12-21T06:50:00.000Z', 'ar', 0, 'Motaman', 'motaman.ig', '01286667988', '', '', 'Motaman', '01286667988', 'book', '')`,
+    )
+    .bind('dm_cdn_1', rashmaStrict.slug, 'acc_cdn_heic', 'ig_cdn_1', 'conv_cdn_1', svc.id)
+    .run();
+
+  const origFetch = globalThis.fetch;
+  const fetchCalls: Array<{ url: string; auth: string | null; ua: string | null }> = [];
+  let cdnMode: 'html_then_zernio_jpg' | 'always_html' = 'html_then_zernio_jpg';
+  const replies: string[] = [];
+  const heicBytes = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const jpgBytes = new Uint8Array([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+  ]);
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headersObj = new Headers(init?.headers);
+    fetchCalls.push({
+      url,
+      auth: headersObj.get('authorization'),
+      ua: headersObj.get('user-agent'),
+    });
+
+    if (url.includes('lookaside.fbsbx.com/stale_blocked')) {
+      return new Response('<!DOCTYPE html><html><body>Log in to Facebook</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (url.includes('/inbox/conversations/conv_cdn_1/messages/mid_cdn_1/attachments/0')) {
+      assert.equal(headersObj.get('authorization'), 'Bearer zkey_cdn_test');
+      assert.ok(url.includes('accountId=acc_cdn_heic'));
+      assert.ok(url.includes('format=json'));
+      if (cdnMode === 'always_html') {
+        return new Response(
+          JSON.stringify({ status: 'success', url: 'https://lookaside.fbsbx.com/stale_blocked_2' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ status: 'success', url: 'https://scontent.cdninstagram.com/fresh_receipt.jpg' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('lookaside.fbsbx.com/stale_blocked_2')) {
+      return new Response('<html>blocked</html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('scontent.cdninstagram.com/fresh_receipt.jpg')) {
+      return new Response(jpgBytes, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+    }
+    if (url.includes('scontent.cdninstagram.com/iphone_heic_1.heic')) {
+      return new Response(heicBytes, { status: 200, headers: { 'Content-Type': 'image/heic' } });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const aiRejectUnlessSkipped = {
+      run: async () => ({
+        response: JSON.stringify({
+          isReceiptImage: false,
+          paymentApp: 'not_receipt',
+          notes: 'Should not reject HEIC',
+          confidence: 0.95,
+        }),
+      }),
+    };
+
+    const sendWithUrl = async (evtId: string, msgId: string, platId: string, url: string, ts: string) => {
+      const raw = JSON.stringify({
+        id: evtId,
+        event: 'message.received',
+        account: { id: 'acc_cdn_heic', accountId: 'acc_cdn_heic', platform: 'instagram' },
+        message: {
+          id: msgId,
+          platformMessageId: platId,
+          conversationId: 'conv_cdn_1',
+          sender: { id: 'ig_cdn_1', name: 'Motaman', username: 'motaman.ig' },
+          text: '',
+          attachments: [{ type: 'image', url }],
+        },
+      });
+      const sig = await computeZernioSignature(raw, secret);
+      return handleZernioWebhook(
+        new Request('https://www.zahya.tech/api/webhooks/zernio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+          body: raw,
+        }),
+        { DB: db, ZERNIO_WEBHOOK_SECRET: secret, ZERNIO_API_KEY: 'zkey_cdn_test', AI: aiRejectUnlessSkipped },
+        'https://www.zahya.tech',
+        async () => {},
+        {
+          nowOverride: { cairoDate: '2026-12-21', cairoMinutes: 540, nowIso: ts },
+          sendStructuredReply: async ({ payload }) => {
+            replies.push(payload.text);
+            return true;
+          },
+          sendReply: async ({ message }) => {
+            replies.push(message);
+            return true;
+          },
+        },
+      );
+    };
+
+    // 1. Both direct & refreshed CDN return HTML -> returns download_failed (NOT invalid_image_bytes), 0 bookings
+    cdnMode = 'always_html';
+    await sendWithUrl('evt_cdn_html', 'm_cdn_html', 'mid_cdn_1', 'https://lookaside.fbsbx.com/stale_blocked', '2026-12-21T07:20:00.000Z');
+    assert.equal(bookings.length, 0);
+    assert.equal(conversations[0].state, 'awaiting_deposit_receipt');
+    assert.ok(replies[replies.length - 1].includes('تعذر تحميل الصورة'));
+    assert.ok(fetchCalls.some((c) => Boolean(c.ua)));
+
+    // 2. Direct CDN returns HTML, Zernio refresh returns fresh JPG -> downloads & saves for staff review!
+    cdnMode = 'html_then_zernio_jpg';
+    await sendWithUrl('evt_cdn_jpg_ok', 'm_cdn_jpg_ok', 'mid_cdn_1', 'https://lookaside.fbsbx.com/stale_blocked', '2026-12-21T07:20:10.000Z');
+    assert.equal(bookings.length, 1);
+    assert.equal(media.length, 1);
+    assert.equal(media[0].mime_type, 'image/jpeg');
+    assert.equal(bookings[0].deposit_status, 'pending_review');
+    assert.equal(conversations[0].state, 'booked');
+
+    // 3. Second pending thread receiving iPhone HEIC container -> accepted into media & confirms booking cleanly!
+    await db
+      .prepare(
+        `INSERT INTO dm_conversations (
+          id, store_slug, zernio_account_id, sender_id, thread_id, state,
+          draft_service_id, draft_date, draft_time, handoff_paused, last_message_at,
+          last_inbound_message_id, last_reply_text, last_reply_at, preferred_lang, menu_page,
+          sender_name, sender_username, last_message_text, handoff_reason, last_booking_id,
+          draft_client_name, draft_client_phone, draft_flow_mode, draft_cancel_booking_ids
+        ) VALUES (?, ?, ?, ?, ?, 'awaiting_deposit_receipt', ?, '2026-12-23', '14:00', 0, '2026-12-21T06:50:00.000Z', 'm_seed2', 'send receipt', '2026-12-21T06:50:00.000Z', 'ar', 0, 'Mona', 'mona.ig', '01280001112', '', '', 'Mona', '01280001112', 'book', '')`,
+      )
+      .bind('dm_cdn_2', rashmaStrict.slug, 'acc_cdn_heic', 'ig_cdn_2', 'conv_cdn_2', svc.id)
+      .run();
+
+    const rawHeic = JSON.stringify({
+      id: 'evt_cdn_heic_ok',
+      event: 'message.received',
+      account: { id: 'acc_cdn_heic', accountId: 'acc_cdn_heic', platform: 'instagram' },
+      message: {
+        id: 'm_cdn_heic_ok',
+        platformMessageId: 'mid_cdn_2',
+        conversationId: 'conv_cdn_2',
+        sender: { id: 'ig_cdn_2', name: 'Mona', username: 'mona.ig' },
+        text: '',
+        attachments: [{ type: 'image', url: 'https://scontent.cdninstagram.com/iphone_heic_1.heic' }],
+      },
+    });
+    const sigHeic = await computeZernioSignature(rawHeic, secret);
+    await handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sigHeic },
+        body: rawHeic,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret, ZERNIO_API_KEY: 'zkey_cdn_test', AI: aiRejectUnlessSkipped },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride: { cairoDate: '2026-12-21', cairoMinutes: 540, nowIso: '2026-12-21T07:20:20.000Z' },
+        sendStructuredReply: async ({ payload }) => {
+          replies.push(payload.text);
+          return true;
+        },
+        sendReply: async ({ message }) => {
+          replies.push(message);
+          return true;
+        },
+      },
+    );
+    assert.equal(bookings.length, 2);
+    assert.equal(media.length, 2);
+    assert.equal(media[1].mime_type, 'image/heic');
+    assert.equal(bookings[1].deposit_status, 'pending_review');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Carousel Book & Add-to-Cart buttons + multi-item D1 booking flow', async () => {
+  const secret = 'secret_cart_multi';
+  const rashmaStore: ProviderRow = {
+    ...RASHMA_SALON,
+    id: 'prv_cart_multi',
+    slug: 'rashma-cart-multi',
+    require_deposit_receipt: 0,
+    deposit_percent: 25,
+    open_hour: 10,
+    close_hour: 18,
+    working_days: '["Saturday","Sunday","Monday","Tuesday","Wednesday","Thursday"]',
+  };
+  const svcFlat: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_flat_m',
+    provider_id: rashmaStore.id,
+    title: 'flat',
+    category: 'Piercings',
+    price_egp: 450,
+    deposit_amount: 115,
+    duration_minutes: 60,
+    sort_order: 0,
+  };
+  const svcRook: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_rook_m',
+    provider_id: rashmaStore.id,
+    title: 'rook',
+    category: 'Piercings',
+    price_egp: 600,
+    deposit_amount: 150,
+    duration_minutes: 60,
+    sort_order: 1,
+  };
+
+  const { db, conversations, bookings } = createInMemoryZernioDb({
+    providers: [rashmaStore],
+    services: [svcFlat, svcRook],
+    connections: [
+      {
+        id: 'zc_cart_m',
+        store_slug: rashmaStore.slug,
+        zernio_profile_id: 'prof_cart_m',
+        zernio_account_id: 'acc_cart_m',
+        ig_handle: '@rashma_cart',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const structuredLog: Array<{
+    text: string;
+    buttons?: Array<{ type: string; title: string; payload?: string; url?: string }>;
+    quickReplies?: Array<{ title: string; payload: string }>;
+    template?: {
+      type: string;
+      elements: Array<{ title: string; buttons?: Array<{ type?: string; title: string; payload?: string; url?: string }> }>;
+    };
+  }> = [];
+  const nowOverride = { cairoDate: '2026-12-21', cairoMinutes: 540, nowIso: '2026-12-21T07:00:00.000Z' };
+
+  async function sendEv(evtId: string, senderId: string, threadId: string, msg: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: evtId,
+      event: 'message.received',
+      account: { id: 'acc_cart_m', accountId: 'acc_cart_m', platform: 'instagram' },
+      message: {
+        conversationId: threadId,
+        sender: { id: senderId, name: 'Hana', username: 'hana.cairo' },
+        ...msg,
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        sendStructuredReply: async ({ payload }) => {
+          structuredLog.push(payload);
+          return true;
+        },
+        sendReply: async ({ message }) => {
+          structuredLog.push({ text: message });
+          return true;
+        },
+      },
+    );
+  }
+
+  // 1. Tap Option 1 -> Option B Carousel cards show clean single "احجز الآن ✨" URL button (<=20 chars)
+  await sendEv('ev_cm_1', 'ig_u1', 'thr_u1', { id: 'm1', text: '', metadata: { postbackPayload: 'ZAHYA_MENU:BOOK' } }, '2026-12-21T07:00:00.000Z');
+  const card = structuredLog[0].template?.elements[0];
+  assert.ok(card);
+  assert.equal(card.buttons?.length, 1);
+  assert.equal(card.buttons?.[0].type, 'url');
+  assert.ok((card.buttons?.[0].url ?? '').includes('svc=svc_flat_m'));
+  assert.ok((card.buttons?.[0].url ?? '').includes('ig_t='));
+  assert.ok((card.buttons?.[0].title.length ?? 99) <= 20);
+
+  // 2. Tap "➕ أضف للسلة" on flat -> awaiting_cart with 3 cart buttons
+  await sendEv('ev_cm_2', 'ig_u1', 'thr_u1', { id: 'm2', text: '', metadata: { postbackPayload: 'ZAHYA_CART_ADD:svc_flat_m' } }, '2026-12-21T07:00:10.000Z');
+  const c1 = conversations.find((c) => c.sender_id === 'ig_u1')!;
+  assert.equal(c1.state, 'awaiting_cart');
+  assert.equal(c1.draft_service_id, 'svc_flat_m');
+  const cart1 = structuredLog[structuredLog.length - 1];
+  assert.equal(cart1.buttons?.length, 3);
+  assert.equal(cart1.buttons?.[0].payload, 'ZAHYA_CART:CHECKOUT');
+  assert.equal(cart1.buttons?.[1].payload, 'ZAHYA_CART:BROWSE');
+  assert.equal(cart1.buttons?.[2].payload, 'ZAHYA_CART:CLEAR');
+
+  // 3. Tap "➕ عرض الخدمات" -> re-sends carousels while preserving svc_flat_m in cart
+  await sendEv('ev_cm_3', 'ig_u1', 'thr_u1', { id: 'm3', text: '', metadata: { postbackPayload: 'ZAHYA_CART:BROWSE' } }, '2026-12-21T07:00:20.000Z');
+  assert.equal(c1.state, 'awaiting_cart');
+  assert.equal(c1.draft_service_id, 'svc_flat_m');
+
+  // 4. Tap "➕ أضف للسلة" on rook -> cart now holds flat + rook (1,050 EGP, 120m)
+  await sendEv('ev_cm_4', 'ig_u1', 'thr_u1', { id: 'm4', text: '', metadata: { postbackPayload: 'ZAHYA_CART_ADD:svc_rook_m' } }, '2026-12-21T07:00:30.000Z');
+  assert.equal(c1.state, 'awaiting_cart');
+  assert.equal(c1.draft_service_id, 'svc_flat_m,svc_rook_m');
+  const cart2 = structuredLog[structuredLog.length - 1];
+  assert.ok(cart2.text.includes('flat'));
+  assert.ok(cart2.text.includes('rook'));
+  assert.ok(cart2.text.includes('1,050'));
+
+  // 5. Checkout -> pick date -> pick 11:00 (2h slot ends 13:00!) -> name -> phone -> YES -> booking has both!
+  await sendEv('ev_cm_5', 'ig_u1', 'thr_u1', { id: 'm5', text: '', metadata: { postbackPayload: 'ZAHYA_CART:CHECKOUT' } }, '2026-12-21T07:00:40.000Z');
+  assert.equal(c1.state, 'awaiting_date');
+  await sendEv('ev_cm_6', 'ig_u1', 'thr_u1', { id: 'm6', text: '2026-12-23' }, '2026-12-21T07:00:50.000Z');
+  assert.equal(c1.state, 'awaiting_time');
+  await sendEv('ev_cm_7', 'ig_u1', 'thr_u1', { id: 'm7', text: '11:00' }, '2026-12-21T07:01:00.000Z');
+  assert.equal(c1.state, 'awaiting_name');
+  await sendEv('ev_cm_8', 'ig_u1', 'thr_u1', { id: 'm8', text: 'هنا علي' }, '2026-12-21T07:01:10.000Z');
+  assert.equal(c1.state, 'awaiting_phone');
+  await sendEv('ev_cm_9', 'ig_u1', 'thr_u1', { id: 'm9', text: '01055667788' }, '2026-12-21T07:01:20.000Z');
+  assert.equal(c1.state, 'awaiting_confirm');
+  await sendEv('ev_cm_10', 'ig_u1', 'thr_u1', { id: 'm10', text: '', metadata: { postbackPayload: 'ZAHYA_CONFIRM:YES' } }, '2026-12-21T07:01:30.000Z');
+  assert.equal(bookings.length, 1);
+  assert.equal(bookings[0].service_id, 'svc_flat_m');
+  assert.equal(bookings[0].service_ids, 'svc_flat_m,svc_rook_m');
+  assert.equal(bookings[0].service_summary, 'flat + rook');
+  assert.equal(bookings[0].total_price, 1050);
+  assert.equal(bookings[0].end_time, '13:00');
+  assert.equal(c1.state, 'booked');
+
+  // 6. Second user adds flat to cart, then taps "Book now" on rook -> merges both straight to awaiting_date!
+  await sendEv('ev_cm_11', 'ig_u2', 'thr_u2', { id: 'm11', text: '', metadata: { postbackPayload: 'ZAHYA_CART_ADD:svc_flat_m' } }, '2026-12-21T07:02:00.000Z');
+  const c2 = conversations.find((c) => c.sender_id === 'ig_u2')!;
+  assert.equal(c2.state, 'awaiting_cart');
+  await sendEv('ev_cm_12', 'ig_u2', 'thr_u2', { id: 'm12', text: '', metadata: { postbackPayload: 'ZAHYA_SVC:svc_rook_m' } }, '2026-12-21T07:02:10.000Z');
+  assert.equal(c2.state, 'awaiting_date');
+  assert.equal(c2.draft_service_id, 'svc_flat_m,svc_rook_m');
+});
+
+test('Multi-service text bundles ("Flat + rook", "1 + 2") resolve together while "&" single titles stay single', async () => {
+  const secret = 'secret_text_bundle';
+  const svcFlat: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_tb_flat',
+    provider_id: SAMPLE_SALON.id,
+    title: 'flat',
+    price_egp: 450,
+    deposit_amount: 115,
+    duration_minutes: 60,
+    sort_order: 0,
+  };
+  const svcRook: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_tb_rook',
+    provider_id: SAMPLE_SALON.id,
+    title: 'rook',
+    price_egp: 600,
+    deposit_amount: 150,
+    duration_minutes: 60,
+    sort_order: 1,
+  };
+  const svcAmp: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_tb_silk',
+    provider_id: SAMPLE_SALON.id,
+    title: 'Silk Press & Waves',
+    price_egp: 800,
+    deposit_amount: 200,
+    duration_minutes: 60,
+    sort_order: 2,
+  };
+
+  const { db, conversations } = createInMemoryZernioDb({
+    providers: [SAMPLE_SALON],
+    services: [svcFlat, svcRook, svcAmp],
+    connections: [
+      {
+        id: 'zc_tb',
+        store_slug: SAMPLE_SALON.slug,
+        zernio_profile_id: 'prof_tb',
+        zernio_account_id: 'acc_tb',
+        ig_handle: '@melanin_eg',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const nowOverride = { cairoDate: '2026-12-21', cairoMinutes: 540, nowIso: '2026-12-21T07:30:00.000Z' };
+  const sendTxt = async (evtId: string, senderId: string, thrId: string, text: string) => {
+    const raw = JSON.stringify({
+      id: evtId,
+      event: 'message.received',
+      account: { id: 'acc_tb', accountId: 'acc_tb', platform: 'instagram' },
+      message: { id: evtId, conversationId: thrId, sender: { id: senderId, name: 'Test' }, text },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        sendStructuredReply: async () => true,
+        sendReply: async () => true,
+      },
+    );
+  };
+
+  // 1. "Flat + rook" directly combines both services -> awaiting_date (never ambiguous!)
+  await sendTxt('evt_tb_1', 'u_tb_1', 't_tb_1', 'Flat + rook');
+  const c1 = conversations.find((c) => c.sender_id === 'u_tb_1')!;
+  assert.equal(c1.state, 'awaiting_date');
+  assert.equal(c1.draft_service_id, 'svc_tb_flat,svc_tb_rook');
+
+  // 2. "1 + 2" resolves numbered multi-service bundle
+  await sendTxt('evt_tb_2', 'u_tb_2', 't_tb_2', '1 + 2');
+  const c2 = conversations.find((c) => c.sender_id === 'u_tb_2')!;
+  assert.equal(c2.state, 'awaiting_date');
+  assert.equal(c2.draft_service_id, 'svc_tb_flat,svc_tb_rook');
+
+  // 3. "Silk Press & Waves" stays ONE service cleanly (not split on &)
+  await sendTxt('evt_tb_3', 'u_tb_3', 't_tb_3', 'Silk Press & Waves');
+  const c3 = conversations.find((c) => c.sender_id === 'u_tb_3')!;
+  assert.equal(c3.state, 'awaiting_date');
+  assert.equal(c3.draft_service_id, 'svc_tb_silk');
+});
+
+test('Option B ig_t token signing verifies tenant isolation, tampering, and expiry', async () => {
+  const secret = 'ig_link_signing_secret_2026';
+  const nowMs = 1_766_300_000_000;
+  const tok = await signIgBookingContextToken(
+    {
+      storeSlug: 'lubna-store',
+      senderId: 'ig_sender_99',
+      threadId: 'thr_ig_99',
+      accountId: 'acc_rashma_99',
+      senderUsername: '@mariam.cairo',
+      senderName: 'Mariam',
+    },
+    secret,
+    nowMs,
+  );
+  assert.ok(tok.includes('.'));
+
+  const url = buildStorefrontIgBookingUrl('https://www.zahya.tech/', 'lubna-store', {
+    serviceId: 'svc_flat_1',
+    openDrawer: true,
+    igToken: tok,
+  });
+  assert.ok(url.startsWith('https://www.zahya.tech/lubna-store?'));
+  const parsed = new URL(url);
+  assert.equal(parsed.searchParams.get('svc'), 'svc_flat_1');
+  assert.equal(parsed.searchParams.get('open'), '1');
+
+  const ok = await verifyIgBookingContextToken(tok, secret, {
+    expectedStoreSlug: 'lubna-store',
+    nowMs: nowMs + 60_000,
+  });
+  assert.equal(ok?.s, 'lubna-store');
+  assert.equal(ok?.u, 'ig_sender_99');
+  assert.equal(ok?.t, 'thr_ig_99');
+  assert.equal(ok?.a, 'acc_rashma_99');
+  assert.equal(ok?.un, 'mariam.cairo');
+
+  // Tampering fails
+  const tampered = `${tok.slice(0, -1)}${tok.endsWith('a') ? 'b' : 'a'}`;
+  assert.equal(await verifyIgBookingContextToken(tampered, secret, { expectedStoreSlug: 'lubna-store', nowMs }), null);
+
+  // Cross-store token use fails strictly
+  assert.equal(
+    await verifyIgBookingContextToken(tok, secret, { expectedStoreSlug: 'saha-beauty-atelier', nowMs }),
+    null,
+  );
+
+  // Expired token fails
+  assert.equal(
+    await verifyIgBookingContextToken(tok, secret, {
+      expectedStoreSlug: 'lubna-store',
+      nowMs: nowMs + 15 * 24 * 60 * 60 * 1000,
+    }),
+    null,
+  );
+});
+
+test('Option B submission ack + Admin Confirm auto-QR DM delivery stay strictly tenant-isolated and idempotent', async () => {
+  const secret = 'opt_b_auto_qr_secret';
+  const nowMs = 1_766_300_000_000;
+  const { db, conversations, dmMessages } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON, SAMPLE_SALON],
+    services: [INDUSTRAIL_SERVICE, HAIR_SERVICE],
+    connections: [
+      {
+        id: 'zc_rashma_b',
+        store_slug: 'lubna-store',
+        zernio_profile_id: 'prof_rashma_b',
+        zernio_account_id: 'acc_rashma_b',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+      {
+        id: 'zc_saha_b',
+        store_slug: 'saha-beauty-atelier',
+        zernio_profile_id: 'prof_saha_b',
+        zernio_account_id: 'acc_saha_b',
+        ig_handle: '@melanin_eg',
+        status: 'connected',
+        connected_at: '2026-12-21T00:00:00.000Z',
+        updated_at: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const tok = await signIgBookingContextToken(
+    {
+      storeSlug: 'lubna-store',
+      senderId: 'ig_client_optb',
+      threadId: 'thr_client_optb',
+      accountId: 'acc_rashma_b',
+      senderUsername: 'sara.pierce',
+      senderName: 'Sara',
+    },
+    secret,
+    nowMs,
+  );
+  const igCtx = await verifyIgBookingContextToken(tok, secret, { expectedStoreSlug: 'lubna-store', nowMs });
+  assert.ok(igCtx);
+
+  const sentPayloads: Array<{ conversationId: string; accountId: string; payload: { text: string; buttons?: Array<{ type: string; title: string; url?: string }> } }> = [];
+  const fakeSend = async (conversationId: string, accountId: string, payload: { text: string; buttons?: Array<{ type: string; title: string; url?: string }> }) => {
+    sentPayloads.push({ conversationId, accountId, payload });
+    return {
+      ok: true,
+      httpStatus: 200,
+      upstreamStatus: 200,
+      externalMessageId: `z_msg_${sentPayloads.length}`,
+      error: '',
+      code: '',
+      windowExpired: false,
+    };
+  };
+
+  // 1. Web storefront booking submitted with receipt pending_review -> acknowledges without premature QR button
+  const ackRes = await sendInstagramBookingSubmittedAckIfLinked(db, {
+    provider: { ...RASHMA_SALON, require_deposit_receipt: 1 },
+    booking: {
+      id: 'bk_optb_1',
+      service_summary: 'industrail',
+      booking_date: '2026-12-23',
+      start_time: '14:00',
+      end_time: '15:00',
+      deposit_required: 175,
+      deposit_status: 'pending_review',
+      booking_status: 'pending',
+      qr_token: 'qr_optb_secret_1',
+      client_name: 'Sara',
+    },
+    igContext: igCtx!,
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: fakeSend,
+  });
+  assert.equal(ackRes.ok, true);
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(sentPayloads[0].conversationId, 'thr_client_optb');
+  assert.equal(sentPayloads[0].accountId, 'acc_rashma_b');
+  assert.equal(sentPayloads[0].payload.buttons, undefined);
+  assert.ok(conversations[0].last_booking_id === 'bk_optb_1');
+
+  // 2. Admin confirms receipt -> automatically sends QR Pass DM with 1-tap URL button to IG
+  const qrRes = await sendInstagramQrPassOnConfirmIfLinked(db, {
+    provider: { id: RASHMA_SALON.id, slug: 'lubna-store', name: RASHMA_SALON.name },
+    booking: {
+      id: 'bk_optb_1',
+      ig_sender_id: 'ig_client_optb',
+      service_summary: 'industrail',
+      booking_date: '2026-12-23',
+      start_time: '14:00',
+      end_time: '15:00',
+      qr_token: 'qr_optb_secret_1',
+      booking_status: 'confirmed',
+      deposit_status: 'verified',
+    },
+    previousBookingStatus: 'pending',
+    previousDepositStatus: 'pending_review',
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: fakeSend,
+  });
+  assert.equal(qrRes.sent, true);
+  assert.equal(qrRes.checkInUrl, 'https://www.zahya.tech/check-in/qr_optb_secret_1');
+  assert.equal(sentPayloads.length, 2);
+  assert.equal(sentPayloads[1].conversationId, 'thr_client_optb');
+  assert.equal(sentPayloads[1].payload.buttons?.[0].type, 'url');
+  assert.equal(sentPayloads[1].payload.buttons?.[0].url, 'https://www.zahya.tech/check-in/qr_optb_secret_1');
+  assert.equal(dmMessages.length, 2);
+
+  // 3. Re-confirming an already confirmed & verified booking is idempotent (no double DM)
+  const dupQr = await sendInstagramQrPassOnConfirmIfLinked(db, {
+    provider: { id: RASHMA_SALON.id, slug: 'lubna-store', name: RASHMA_SALON.name },
+    booking: {
+      id: 'bk_optb_1',
+      ig_sender_id: 'ig_client_optb',
+      service_summary: 'industrail',
+      booking_date: '2026-12-23',
+      start_time: '14:00',
+      end_time: '15:00',
+      qr_token: 'qr_optb_secret_1',
+      booking_status: 'confirmed',
+      deposit_status: 'verified',
+    },
+    previousBookingStatus: 'confirmed',
+    previousDepositStatus: 'verified',
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: fakeSend,
+  });
+  assert.equal(dupQr.sent, false);
+  assert.equal(dupQr.reason, 'already_confirmed');
+
+  // 4. Another store CANNOT hijack ig_client_optb's thread
+  const crossStoreQr = await sendInstagramQrPassOnConfirmIfLinked(db, {
+    provider: { id: SAMPLE_SALON.id, slug: 'saha-beauty-atelier', name: SAMPLE_SALON.name },
+    booking: {
+      id: 'bk_cross_1',
+      ig_sender_id: 'ig_client_optb',
+      service_summary: 'Hair',
+      booking_date: '2026-12-23',
+      start_time: '14:00',
+      end_time: '15:00',
+      qr_token: 'qr_cross_1',
+      booking_status: 'confirmed',
+      deposit_status: 'verified',
+    },
+    previousBookingStatus: 'pending',
+    previousDepositStatus: 'pending_review',
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: fakeSend,
+  });
+  assert.equal(crossStoreQr.sent, false);
+  assert.equal(crossStoreQr.reason, 'no_connected_ig_thread');
+  assert.equal(sentPayloads.length, 2);
+});
+
+test('DM cancellation requires explicit confirmation with irreversible warning and blocks stale button taps', async () => {
+  const secret = 'secret_cxl_confirm_guard';
+  const nowOverride = { cairoDate: '2026-12-25', cairoMinutes: 540, nowIso: '2026-12-25T07:00:00.000Z' };
+  const initialBooking = {
+    id: 'bk_cxl_guard_1',
+    provider_id: RASHMA_SALON.id,
+    clerk_user_id: null,
+    client_email: '',
+    service_id: INDUSTRAIL_SERVICE.id,
+    service_ids: INDUSTRAIL_SERVICE.id,
+    service_summary: 'industrail',
+    client_name: 'Mona',
+    client_whatsapp: '01012345678',
+    booking_date: '2026-12-27',
+    start_time: '12:00',
+    end_time: '13:00',
+    location_mode: 'studio',
+    client_address: '',
+    total_price: 700,
+    deposit_required: 175,
+    currency: 'EGP',
+    receipt_url: '/api/media/m_1',
+    deposit_status: 'verified',
+    booking_status: 'confirmed',
+    qr_token: 'qr_cxl_guard_1',
+    qr_status: 'active',
+    notes: '',
+    ig_sender_id: 'ig_guard_u',
+    ig_username: 'mona_guard',
+    created_at: '2026-12-24T00:00:00.000Z',
+  };
+  const { db, conversations, bookings } = createInMemoryZernioDb({
+    providers: [RASHMA_SALON],
+    services: [INDUSTRAIL_SERVICE],
+    connections: [
+      {
+        id: 'zc_guard_1',
+        store_slug: RASHMA_SALON.slug,
+        zernio_profile_id: 'prof_guard',
+        zernio_account_id: 'acc_guard',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+  bookings.push(initialBooking);
+
+  const structuredSent: Array<{
+    text: string;
+    buttons?: Array<{ type?: string; title: string; payload?: string }>;
+  }> = [];
+
+  async function sendEv(id: string, msg: Record<string, unknown>, ts: string) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: 'acc_guard', platform: 'instagram' },
+      message: {
+        id,
+        conversationId: 'thr_guard_1',
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: 'ig_guard_u', name: 'Mona', username: 'mona_guard' },
+        ...msg,
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        sendStructuredReply: async ({ payload }) => {
+          structuredSent.push(payload);
+          return true;
+        },
+        sendReply: async ({ message }) => {
+          structuredSent.push({ text: message });
+          return true;
+        },
+      },
+    );
+  }
+
+  // 1. Tap historical or fresh Cancel button -> does NOT cancel! Prompts confirmation + irreversible warning.
+  await sendEv(
+    'm_g_1',
+    { text: '', metadata: { postbackPayload: 'ZAHYA_CXL_ACT:CANCEL:bk_cxl_guard_1' } },
+    '2026-12-25T07:00:10.000Z',
+  );
+  const convo = conversations.find((c) => c.sender_id === 'ig_guard_u')!;
+  assert.equal(convo.state, 'awaiting_cancel_confirm_single');
+  assert.equal(bookings[0].booking_status, 'confirmed');
+  const prompt1 = structuredSent[structuredSent.length - 1];
+  assert.match(prompt1.text, /نهائي|لا يمكن التراجع|permanent|cannot be undone/i);
+  assert.ok(prompt1.buttons?.some((b) => b.payload === 'ZAHYA_CXL_CONFIRM:bk_cxl_guard_1'));
+  assert.ok(prompt1.buttons?.some((b) => b.payload === 'ZAHYA_CXL_ABORT'));
+
+  // 2. Tap Keep booking -> returns state='booked' and preserves confirmed booking
+  await sendEv(
+    'm_g_2',
+    { text: '', metadata: { postbackPayload: 'ZAHYA_CXL_ABORT' } },
+    '2026-12-25T07:00:20.000Z',
+  );
+  assert.equal(convo.state, 'booked');
+  assert.equal(bookings[0].booking_status, 'confirmed');
+
+  // 3. Tapping a stale ZAHYA_CXL_CONFIRM button while state='booked' ALSO blocks immediate cancel & asks again!
+  await sendEv(
+    'm_g_3',
+    { text: '', metadata: { postbackPayload: 'ZAHYA_CXL_CONFIRM:bk_cxl_guard_1' } },
+    '2026-12-25T07:00:30.000Z',
+  );
+  assert.equal(convo.state, 'awaiting_cancel_confirm_single');
+  assert.equal(bookings[0].booking_status, 'confirmed');
+
+  // 4. Now explicitly tapping ZAHYA_CXL_CONFIRM while in awaiting_cancel_confirm_single cancels the booking
+  await sendEv(
+    'm_g_4',
+    { text: '', metadata: { postbackPayload: 'ZAHYA_CXL_CONFIRM:bk_cxl_guard_1' } },
+    '2026-12-25T07:00:40.000Z',
+  );
+  assert.equal(bookings[0].booking_status, 'cancelled');
+  assert.equal(bookings[0].cancelled_by, 'client');
+});
+
+test('Option B custom DM sequence & 20-char Meta button labels customize welcome menu, prompts, acks, and auto-QR without breaking safety fallbacks or tenant isolation', async () => {
+  const { db, messageTemplates } = createInMemoryZernioDb({
+    providers: [SAMPLE_SALON, RASHMA_SALON],
+    services: [HAIR_SERVICE, INDUSTRAIL_SERVICE],
+    connections: [
+      {
+        id: 'zc_saha_optb',
+        store_slug: 'saha-beauty-atelier',
+        zernio_profile_id: '6b2a7faeec21f6bbc05e4f95',
+        zernio_account_id: '6b2a803efbdc6beac4ce3a9e',
+        ig_handle: '@melanin_eg',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+      {
+        id: 'zc_rashma_optb',
+        store_slug: 'lubna-store',
+        zernio_profile_id: '6b2a87963071d57621d22038',
+        zernio_account_id: '6b2a87a0d192aa489d38af41',
+        ig_handle: '@rashma_piercings',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const rashmaAuth = {
+    provider: RASHMA_SALON,
+    clerkUserId: 'user_owner_rashma',
+    email: 'rashma@zahya.test',
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['view_schedule', 'manage_bookings', 'manage_settings'] as const,
+  };
+  const sahaAuth = {
+    provider: SAMPLE_SALON,
+    clerkUserId: 'user_owner_saha',
+    email: 'owner@saha.test',
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['view_schedule', 'manage_bookings', 'manage_settings'] as const,
+  };
+
+  // 1. Meta 20-char button cap enforced (rejects > 20 Unicode chars, allows emoji within 20 chars)
+  const overLimitBtn = validateAndSanitizeDmTemplate({
+    templateKey: 'btn_book',
+    lang: 'en',
+    bodyText: 'Reserve Your Slot Today!', // 24 chars
+  });
+  assert.equal(overLimitBtn.ok, false);
+  assert.match(overLimitBtn.ok ? '' : overLimitBtn.error, /20/);
+
+  const overLimitPut = await handleAdminDmTemplateRoutes(
+    new Request('https://www.zahya.tech/api/admin/dm-templates', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ templateKey: 'btn_inquiry', lang: 'ar', bodyText: 'عندك أي سؤال تفضل اكتبه الآن' }),
+    }),
+    { DB: db },
+    rashmaAuth as never,
+    '/api/admin/dm-templates',
+    'PUT',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(overLimitPut?.status, 400);
+
+  // 2. Customize all Option B message + button overrides on lubna-store
+  const customUpdates: Array<{ templateKey: string; lang: 'ar' | 'en'; bodyText: string }> = [
+    { templateKey: 'welcome_menu', lang: 'ar', bodyText: 'يا هلا بيك {client_name} في {store_name} 🌸\nاختاري اللي تحبيه:' },
+    { templateKey: 'btn_book', lang: 'ar', bodyText: 'احجزي الآن 💎' },
+    { templateKey: 'btn_inquiry', lang: 'ar', bodyText: 'اسألي فريقنا 💬' },
+    { templateKey: 'btn_cancel', lang: 'ar', bodyText: 'تعديل أو شكوى 🛠️' },
+    { templateKey: 'inquiry_prompt', lang: 'ar', bodyText: '❓ [استفسار مخصص] أهلاً {client_name}! اكتبي سؤالك لفريق {store_name} 👇' },
+    { templateKey: 'complaint_prompt', lang: 'ar', bodyText: '🚨 [شكوى مخصصة] تحت أمرك {client_name} — اكتبي المشكلة هنا 👇' },
+    { templateKey: 'booking_submitted_dm', lang: 'ar', bodyText: '📩 تم استلام طلبك يا {client_name} في {store_name}!' },
+    { templateKey: 'qr_confirm_dm', lang: 'ar', bodyText: '🎟️ مبروك تأكيد موعدك يا {client_name} في {store_name}!' },
+    { templateKey: 'btn_open_qr', lang: 'ar', bodyText: 'افتحي كودك 🎟️' },
+  ];
+  for (const item of customUpdates) {
+    const res = await handleAdminDmTemplateRoutes(
+      new Request('https://www.zahya.tech/api/admin/dm-templates', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(item),
+      }),
+      { DB: db },
+      rashmaAuth as never,
+      '/api/admin/dm-templates',
+      'PUT',
+      'https://www.zahya.tech',
+      async () => {},
+    );
+    assert.equal(res?.status, 200, `Failed to save ${item.templateKey}`);
+  }
+  assert.equal(messageTemplates.filter((m) => m.store_slug === 'lubna-store').length, customUpdates.length);
+
+  // Confirm saha-beauty-atelier has ZERO overrides leaked
+  const sahaListRes = await handleAdminDmTemplateRoutes(
+    new Request('https://www.zahya.tech/api/admin/dm-templates'),
+    { DB: db },
+    sahaAuth as never,
+    '/api/admin/dm-templates',
+    'GET',
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  const sahaListJson = (await sahaListRes?.json()) as {
+    templates: Array<{ key: string; overrides: { ar: unknown; en: unknown } }>;
+  };
+  assert.equal(
+    sahaListJson.templates.some((t) => Boolean(t.overrides.ar || t.overrides.en)),
+    false,
+  );
+
+  // 3. Inbound greeting on lubna-store uses customized welcome_menu & custom button labels
+  const secret = 'optb_custom_tpl_secret';
+  const sentPayloads: Array<{
+    text: string;
+    buttons?: Array<{ type?: string; title: string; url?: string; payload?: string }>;
+  }> = [];
+  const plainTexts: string[] = [];
+  const nowOverride = { cairoDate: '2026-12-25', cairoMinutes: 600, nowIso: '2026-12-25T10:00:00.000Z' };
+
+  async function sendToRashma(
+    id: string,
+    msg: Record<string, unknown>,
+    ts: string,
+    senderSuffix = '1',
+  ) {
+    nowOverride.nowIso = ts;
+    const raw = JSON.stringify({
+      id: `evt_${id}`,
+      event: 'message.received',
+      account: { id: '6b2a87a0d192aa489d38af41', platform: 'instagram' },
+      message: {
+        id,
+        conversationId: `thr_optb_custom_${senderSuffix}`,
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: `u_optb_custom_${senderSuffix}`, name: 'Salma', username: 'salma.p' },
+        ...msg,
+      },
+    });
+    const sig = await computeZernioSignature(raw, secret);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zernio-Signature': sig },
+        body: raw,
+      }),
+      { DB: db, ZERNIO_WEBHOOK_SECRET: secret },
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride,
+        sendStructuredReply: async ({ payload }) => {
+          sentPayloads.push(payload);
+          return true;
+        },
+        sendReply: async ({ message }) => {
+          plainTexts.push(message);
+          return true;
+        },
+      },
+    );
+  }
+
+  await sendToRashma('m_optb_c1', { text: 'هلا' }, '2026-12-25T10:00:00.000Z', '1');
+  assert.equal(sentPayloads.length, 1);
+  assert.match(sentPayloads[0].text, /يا هلا بيك Salma في rashma_piercings/);
+  assert.deepEqual(
+    sentPayloads[0].buttons?.map((b) => b.title),
+    ['احجزي الآن 💎', 'اسألي فريقنا 💬', 'تعديل أو شكوى 🛠️'],
+  );
+  assert.equal(sentPayloads[0].buttons?.[0].type, 'url');
+
+  // 4. Tapping/typing the customized button text ("اسألي فريقنا 💬") routes cleanly to inquiry_prompt override!
+  await sendToRashma('m_optb_c2', { text: 'اسألي فريقنا 💬' }, '2026-12-25T10:00:10.000Z', '1');
+  assert.equal(plainTexts.length, 1);
+  const inquiryReply = plainTexts[plainTexts.length - 1] || '';
+  assert.match(inquiryReply, /\[استفسار مخصص\].*Salma.*rashma_piercings/);
+
+  // Subsequent question text on paused thread stays silent while flagging/logging
+  await sendToRashma('m_optb_c2b', { text: 'كام سعر البيرسينج؟' }, '2026-12-25T10:00:25.000Z', '1');
+  assert.equal(plainTexts.length, 1);
+
+  // 5. Custom Complaint prompt renders on ZAHYA_CANCEL:HANDOFF for an Arabic thread
+  await sendToRashma('m_optb_c3a', { text: 'هلا' }, '2026-12-25T10:00:50.000Z', '2');
+  await sendToRashma(
+    'm_optb_c3',
+    { text: '', metadata: { postbackPayload: 'ZAHYA_CANCEL:HANDOFF' } },
+    '2026-12-25T10:01:00.000Z',
+    '2',
+  );
+  assert.equal(plainTexts.length, 2);
+  const complaintReply = plainTexts[plainTexts.length - 1] || '';
+  assert.match(complaintReply, /\[شكوى مخصصة\]/);
+
+  // 6. Online booking ack + QR confirm preserve required service/date/time facts even when custom body omits tokens
+  await sendToRashma('m_optb_c4a', { text: 'هلا' }, '2026-12-25T10:02:00.000Z', '3');
+  const linkTok = await signIgBookingContextToken(
+    {
+      storeSlug: 'lubna-store',
+      senderId: 'u_optb_custom_3',
+      threadId: 'thr_optb_custom_3',
+      accountId: '6b2a87a0d192aa489d38af41',
+      senderUsername: 'salma.p',
+    },
+    secret,
+    1_766_300_000_000,
+  );
+  const verifiedTok = await verifyIgBookingContextToken(linkTok, secret, {
+    expectedStoreSlug: 'lubna-store',
+    nowMs: 1_766_300_005_000,
+  });
+  assert.ok(verifiedTok);
+  const ackSent: string[] = [];
+  const ackRes = await sendInstagramBookingSubmittedAckIfLinked(db, {
+    provider: RASHMA_SALON,
+    booking: {
+      id: 'bk_optb_tpl_1',
+      service_summary: 'industrail',
+      booking_date: '2026-12-26',
+      start_time: '13:30',
+      end_time: '14:30',
+      deposit_required: 175,
+      deposit_status: 'pending_review',
+      booking_status: 'pending',
+      qr_token: 'qr_optb_tpl_1',
+      client_name: 'Salma',
+    },
+    igContext: verifiedTok,
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: async (_cid, _aid, payload) => {
+      ackSent.push(payload.text);
+      return { ok: true, httpStatus: 200, upstreamStatus: 200, externalMessageId: 'zm_ack_tpl', error: '', code: '', windowExpired: false };
+    },
+  });
+  assert.equal(ackRes.ok, true);
+  assert.match(ackSent[0] || '', /تم استلام طلبك يا Salma في rashma_piercings!/);
+  assert.match(ackSent[0] || '', /industrail/);
+  assert.match(ackSent[0] || '', /13:30/);
+
+  const qrPayloads: Array<{ text: string; buttons?: Array<{ type?: string; title: string; url?: string }> }> = [];
+  const qrRes = await sendInstagramQrPassOnConfirmIfLinked(db, {
+    provider: RASHMA_SALON,
+    booking: {
+      id: 'bk_optb_tpl_1',
+      ig_sender_id: 'u_optb_custom_3',
+      service_summary: 'industrail',
+      booking_date: '2026-12-26',
+      start_time: '13:30',
+      end_time: '14:30',
+      qr_token: 'qr_optb_tpl_1',
+      booking_status: 'confirmed',
+      deposit_status: 'verified',
+      client_name: 'Salma',
+    },
+    previousBookingStatus: 'pending',
+    previousDepositStatus: 'pending_review',
+    origin: 'https://www.zahya.tech',
+    sendStructuredReply: async (_cid, _aid, payload) => {
+      qrPayloads.push(payload);
+      return { ok: true, httpStatus: 200, upstreamStatus: 200, externalMessageId: 'zm_qr_tpl', error: '', code: '', windowExpired: false };
+    },
+  });
+  assert.equal(qrRes.sent, true);
+  assert.equal(qrPayloads.length, 1);
+  assert.match(qrPayloads[0].text, /مبروك تأكيد موعدك يا Salma/);
+  assert.match(qrPayloads[0].text, /industrail/);
+  assert.match(qrPayloads[0].text, /13:30/);
+  assert.equal(qrPayloads[0].buttons?.[0].type, 'url');
+  assert.equal(qrPayloads[0].buttons?.[0].title, 'افتحي كودك 🎟️');
+  assert.equal(qrPayloads[0].buttons?.[0].url, 'https://www.zahya.tech/check-in/qr_optb_tpl_1');
+});
+

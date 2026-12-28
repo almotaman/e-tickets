@@ -27,6 +27,15 @@ export function detectImageMime(bytes: Uint8Array): string | null {
   ) {
     return 'image/webp';
   }
+  // ISO BMFF (iPhone HEIC / HEIF / AVIF): bytes[4..7] === 'ftyp'
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    if (brand === 'heif') return 'image/heif';
+    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx' || brand === 'mif1' || brand === 'msf1') {
+      return 'image/heic';
+    }
+  }
   return null;
 }
 

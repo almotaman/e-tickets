@@ -25,7 +25,11 @@ import {
   handleMerchantZernioRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
+  sendInstagramBookingSubmittedAckIfLinked,
+  sendInstagramQrPassOnConfirmIfLinked,
 } from './zernio.ts';
+import { verifyIgBookingContextToken } from './igLinkToken.ts';
+import { processDueGreetingFollowups } from './dmBookingBot.ts';
 import {
   mapBookingRow,
   mapPortfolioRow,
@@ -43,6 +47,8 @@ import {
   generateAvailableSlots,
   MAX_BOOKING_SERVICES,
   roundMoney,
+  toHHMM,
+  toMinutes,
 } from '../shared/pricing.ts';
 import { parsePortfolioServiceIds, serializePortfolioServiceIds } from '../shared/portfolioLinks.ts';
 import { getEligibleStaffForServices, pickOptimalStaffMember } from '../shared/staffAllocation.ts';
@@ -382,6 +388,7 @@ export default {
         let notes = '';
         let requestedCurrency: CurrencyCode | undefined;
         let requestedStaffId = 'any';
+        let igContextToken = '';
         let receiptFile: File | null = null;
 
         if (contentType.includes('multipart/form-data')) {
@@ -396,6 +403,7 @@ export default {
           clientAddress = String(fd.get('clientAddress') ?? '').trim();
           notes = String(fd.get('notes') ?? '').trim();
           requestedStaffId = String(fd.get('staffMemberId') ?? 'any').trim() || 'any';
+          igContextToken = String(fd.get('igContextToken') ?? '').trim();
           const ccy = String(fd.get('currency') ?? '').trim().toUpperCase();
           requestedCurrency = ccy === 'EGP' || ccy === 'SDG' ? ccy : undefined;
           const fileEntry = fd.get('receipt');
@@ -412,6 +420,7 @@ export default {
           clientAddress = String(body.clientAddress ?? '').trim();
           notes = String(body.notes ?? '').trim();
           requestedStaffId = String(body.staffMemberId ?? 'any').trim() || 'any';
+          igContextToken = String(body.igContextToken ?? '').trim();
           const ccy = String(body.currency ?? '').trim().toUpperCase();
           requestedCurrency = ccy === 'EGP' || ccy === 'SDG' ? ccy : undefined;
         }
@@ -568,6 +577,13 @@ export default {
         const qrToken = `qr_${crypto.randomUUID().replace(/-/g, '')}`;
         const depositStatus = receiptUrl ? 'pending_review' : 'unpaid';
         const clerkCustomer = await verifyClerkRequest(request, env);
+        const verifiedIg = igContextToken
+          ? await verifyIgBookingContextToken(
+              igContextToken,
+              [env.ZERNIO_WEBHOOK_SECRET, env.AUTH_SECRET, env.ZERNIO_API_KEY],
+              { expectedStoreSlug: provider.slug },
+            )
+          : null;
         const createdAt = new Date().toISOString();
 
         await env.DB.prepare(
@@ -576,8 +592,8 @@ export default {
             client_name, client_whatsapp, booking_date, start_time, end_time,
             location_mode, client_address, total_price, deposit_required, currency,
             receipt_url, deposit_status, booking_status, qr_token, qr_status, notes,
-            staff_member_id, staff_member_name, staff_assignment_mode, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'active', ?, ?, ?, ?, ?)`,
+            ig_sender_id, ig_username, staff_member_id, staff_member_name, staff_assignment_mode, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'active', ?, ?, ?, ?, ?, ?, ?)`,
         )
           .bind(
             bookingId,
@@ -601,6 +617,8 @@ export default {
             depositStatus,
             qrToken,
             notes.slice(0, 500),
+            verifiedIg?.u ?? '',
+            verifiedIg?.un ?? '',
             assignedStaffId,
             assignedStaffName,
             staffAssignmentMode,
@@ -613,7 +631,26 @@ export default {
         const createdBooking = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
           .bind(bookingId)
           .first<BookingRow>();
-        return json({ booking: createdBooking ? mapBookingRow(createdBooking) : null }, 201);
+
+        let igLinked = false;
+        let igAckSent = false;
+        if (verifiedIg && createdBooking) {
+          igLinked = true;
+          const ackRes = await sendInstagramBookingSubmittedAckIfLinked(env.DB, {
+            apiKey: env.ZERNIO_API_KEY,
+            provider: provRow,
+            booking: createdBooking,
+            igContext: verifiedIg,
+            origin: url.origin,
+          }).catch(() => ({ ok: false }));
+          igAckSent = ackRes.ok;
+          await bumpSyncVersion(env.DB, provider.id);
+        }
+
+        return json(
+          { booking: createdBooking ? mapBookingRow(createdBooking) : null, igLinked, igAckSent },
+          201,
+        );
       }
 
       // 7. Public Check-in Pass Details & Client Cancellation
@@ -673,7 +710,7 @@ export default {
         const bRow = await env.DB.prepare('SELECT * FROM bookings WHERE qr_token = ? LIMIT 1')
           .bind(qrMatch[1])
           .first<BookingRow>();
-        if (!bRow) return json({ error: 'Check-in pass not found.' }, 404);
+        if (!bRow || bRow.qr_status === 'disabled') return json({ error: 'Check-in pass not found.' }, 404);
         const pRow = await env.DB.prepare('SELECT * FROM providers WHERE id = ? LIMIT 1')
           .bind(bRow.provider_id)
           .first<ProviderRow>();
@@ -815,7 +852,19 @@ export default {
 
       // 9.4 Zernio Instagram Webhook & Authenticated Merchant Integrations
       if (path === '/api/webhooks/zernio' && method === 'POST') {
-        return handleZernioWebhook(request, env, url.origin, bumpSyncVersion);
+        const webhookWork = handleZernioWebhook(request, env, url.origin, bumpSyncVersion);
+        ctx.waitUntil(
+          webhookWork.catch((err) => {
+            console.error(
+              JSON.stringify({
+                level: 'error',
+                event: 'zernio_webhook_unhandled',
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          }),
+        );
+        return webhookWork;
       }
 
       if (path.startsWith('/api/integrations/zernio')) {
@@ -846,11 +895,28 @@ export default {
         }
 
         if (path === '/api/admin/pulse' && method === 'GET') {
-          return json({ syncVersion: Number(authedProvider.sync_version) || 1 });
+          const sweep = await processDueGreetingFollowups(env.DB, {
+            storeSlug: authedProvider.slug,
+            bumpSyncVersion,
+          });
+          let syncVersion = Number(authedProvider.sync_version) || 1;
+          if (sweep.triggeredCount > 0) {
+            const pRow = await env.DB.prepare('SELECT sync_version FROM providers WHERE id = ? LIMIT 1')
+              .bind(authedProvider.id)
+              .first<{ sync_version: number }>();
+            if (pRow && typeof pRow.sync_version === 'number') {
+              syncVersion = pRow.sync_version;
+            }
+          }
+          return json({ syncVersion });
         }
 
         if (path === '/api/admin/dashboard' && method === 'GET') {
           await purgeExpiredCancelledBookings(env.DB, authedProvider.id);
+          await processDueGreetingFollowups(env.DB, {
+            storeSlug: authedProvider.slug,
+            bumpSyncVersion,
+          });
           const todayYmd = cairoNow().date;
           const [svcRes, portRes, bkRes, superadmin, dmHandoffs] = await Promise.all([
             env.DB.prepare('SELECT * FROM services WHERE provider_id = ? ORDER BY sort_order ASC, created_at ASC')
@@ -1016,6 +1082,10 @@ export default {
                 : authedProvider.dm_menu_mode === 'paged'
                   ? 'paged'
                   : 'chunked';
+          const greetingFollowupMinutes =
+            body.greetingFollowupMinutes !== undefined
+              ? Math.min(1440, Math.max(0, Math.round(Number(body.greetingFollowupMinutes) || 0)))
+              : Number(authedProvider.greeting_followup_minutes ?? 5);
           const offersHomeService =
             body.offersHomeService !== undefined ? (body.offersHomeService ? 1 : 0) : authedProvider.offers_home_service;
           const openHour =
@@ -1038,7 +1108,7 @@ export default {
               name = ?, tagline = ?, business_type = ?, logo_url = ?, accent_color = ?,
               studio_address = ?, studio_maps_url = ?, whatsapp_number = ?, instagram_handle = ?,
               instapay_handle = ?, vodafone_cash_number = ?, bankak_account = ?,
-              currency_mode = ?, deposit_percent = ?, require_deposit_receipt = ?, dm_menu_mode = ?, offers_home_service = ?,
+              currency_mode = ?, deposit_percent = ?, require_deposit_receipt = ?, dm_menu_mode = ?, greeting_followup_minutes = ?, offers_home_service = ?,
               open_hour = ?, close_hour = ?, working_days = ?, service_categories = ?,
               sync_version = COALESCE(sync_version, 1) + 1
              WHERE id = ?`,
@@ -1060,6 +1130,7 @@ export default {
               depositPercent,
               requireDepositReceipt,
               dmMenuMode,
+              greetingFollowupMinutes,
               offersHomeService,
               openHour,
               closeHour,
@@ -1444,7 +1515,31 @@ export default {
           const updated = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
             .bind(existing.id)
             .first<BookingRow>();
-          return json({ booking: updated ? mapBookingRow(updated) : null });
+
+          let igQrSent = false;
+          let igQrReason = '';
+          if (action === 'confirm' && updated) {
+            const qrNotifyRes = await sendInstagramQrPassOnConfirmIfLinked(env.DB, {
+              apiKey: env.ZERNIO_API_KEY,
+              provider: { id: authedProvider.id, slug: authedProvider.slug, name: authedProvider.name },
+              booking: updated,
+              previousBookingStatus: existing.booking_status,
+              previousDepositStatus: existing.deposit_status,
+              origin: url.origin,
+            }).catch(() => ({ sent: false, reason: 'unexpected_error' }));
+            igQrSent = qrNotifyRes.sent;
+            igQrReason = qrNotifyRes.reason ?? '';
+          }
+
+          return json({
+            booking: updated ? mapBookingRow(updated) : null,
+            igQrSent,
+            ...(igQrReason ? { igQrReason } : {}),
+          });
+        }
+
+        if (path === '/api/admin/bookings' && method === 'POST') {
+          return handleAdminCreateManualBookingRoute(request, env, auth, url.origin, bumpSyncVersion);
         }
 
         if (path === '/api/admin/check-in' && method === 'POST') {
@@ -1496,5 +1591,272 @@ export default {
   },
   async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     await purgeExpiredCancelledBookings(env.DB);
+    await processDueGreetingFollowups(env.DB, { bumpSyncVersion });
   },
 };
+
+export async function handleAdminCreateManualBookingRoute(
+  request: Request,
+  env: { DB: D1Database },
+  auth: Awaited<ReturnType<typeof resolveAuthedProviderFromRequest>>,
+  origin: string,
+  bumpSync: (db: D1Database, providerId: string) => Promise<void> = bumpSyncVersion,
+): Promise<Response> {
+  if (!auth.provider || auth.accessType === 'none') {
+    return json({ error: 'Unauthorized' }, 401);
+  }
+  if (!hasStorePermission(auth, 'manage_bookings')) {
+    return json({ error: 'Missing permission to create manual bookings.' }, 403);
+  }
+
+  const authedProvider = auth.provider;
+  const body = await readJsonBody(request);
+  const clientName = String(body.clientName ?? '').trim().slice(0, 100);
+  const rawContact = String(body.clientWhatsapp ?? body.igUsername ?? '').trim();
+  const clientWhatsapp = rawContact.slice(0, 64);
+  const rawServiceIds = body.serviceIds ?? body.serviceId;
+  const bookingDate = String(body.bookingDate ?? '').trim();
+  const startTime = String(body.startTime ?? '').trim();
+  const requestedStaffId = String(body.staffMemberId ?? 'any').trim() || 'any';
+  const locationMode: 'studio' | 'home' = body.locationMode === 'home' ? 'home' : 'studio';
+  const clientAddress = String(body.clientAddress ?? '').trim().slice(0, 200);
+  const bookingStatus: 'confirmed' | 'pending' =
+    body.bookingStatus === 'pending' ? 'pending' : 'confirmed';
+  const depositStatus: 'verified' | 'unpaid' | 'pending_review' =
+    body.depositStatus === 'verified' || body.depositStatus === 'pending_review'
+      ? body.depositStatus
+      : 'unpaid';
+  const generateQr = body.generateQr !== false;
+  const allowConflictOverride = body.allowConflictOverride === true;
+  const notes = String(body.notes ?? '').trim().slice(0, 400);
+
+  if (!clientName) {
+    return json({ error: 'Client name is required.' }, 400);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startTime)) {
+    return json({ error: 'Choose a valid booking date (YYYY-MM-DD) and start time (HH:MM).' }, 400);
+  }
+
+  const serviceIds = parseServiceIdList(rawServiceIds);
+  if (serviceIds.length === 0) {
+    return json({ error: 'Select at least one service.' }, 400);
+  }
+
+  const provider = mapProviderRow(authedProvider);
+  if (locationMode === 'home' && !clientAddress) {
+    return json({ error: 'Enter the client address for a home / on-site appointment.' }, 400);
+  }
+
+  const svcRes = await env.DB.prepare(
+    'SELECT * FROM services WHERE provider_id = ? AND is_active = 1',
+  )
+    .bind(provider.id)
+    .all<ServiceRow>();
+  const activeServices = (svcRes.results ?? []).map(mapServiceRow);
+  const selected = serviceIds
+    .map((id) => activeServices.find((s) => s.id === id))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+  if (selected.length !== serviceIds.length) {
+    return json({ error: 'One or more selected services do not belong to this studio or are inactive.' }, 400);
+  }
+
+  const quote = computeMultiServiceQuote(provider, selected);
+  const startMin = toMinutes(startTime);
+  const endMin = startMin + quote.totalDurationMinutes;
+  if (endMin > 24 * 60) {
+    return json({ error: 'Selected time + service duration goes past midnight.' }, 400);
+  }
+  const endTime = toHHMM(endMin);
+
+  const [publicStaff, dayBookingsRes] = await Promise.all([
+    loadPublicStaffForProvider(env.DB, provider.id),
+    env.DB.prepare(
+      "SELECT id, client_name, service_summary, start_time, end_time, booking_status, staff_member_id, staff_member_name FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status != 'cancelled'",
+    )
+      .bind(provider.id, bookingDate)
+      .all<Pick<
+        BookingRow,
+        | 'id'
+        | 'client_name'
+        | 'service_summary'
+        | 'start_time'
+        | 'end_time'
+        | 'booking_status'
+        | 'staff_member_id'
+        | 'staff_member_name'
+      >>(),
+  ]);
+
+  const dayBookings = dayBookingsRes.results ?? [];
+  const eligibleStaff = getEligibleStaffForServices(publicStaff, selected);
+  const buf = quote.combinedBufferMinutes;
+
+  const overlaps = (b: { start_time: string; end_time: string }) =>
+    startMin < toMinutes(b.end_time) + buf && toMinutes(b.start_time) < endMin + buf;
+
+  let assignedStaffId = '';
+  let assignedStaffName = '';
+  let staffAssignmentMode: 'auto' | 'preferred' = 'auto';
+  let conflicts: Array<{
+    id: string;
+    clientName: string;
+    serviceSummary: string;
+    startTime: string;
+    endTime: string;
+    staffMemberName: string;
+  }> = [];
+
+  if (requestedStaffId !== 'any' && eligibleStaff.length > 0) {
+    const chosenStaff = eligibleStaff.find((s) => s.id === requestedStaffId);
+    if (!chosenStaff) {
+      return json({ error: 'Selected specialist is not assigned to those services.' }, 400);
+    }
+    staffAssignmentMode = 'preferred';
+    assignedStaffId = chosenStaff.id;
+    assignedStaffName = chosenStaff.displayName;
+    conflicts = dayBookings
+      .filter((b) => (b.staff_member_id === chosenStaff.id || !b.staff_member_id) && overlaps(b))
+      .map((b) => ({
+        id: b.id,
+        clientName: b.client_name,
+        serviceSummary: b.service_summary,
+        startTime: b.start_time,
+        endTime: b.end_time,
+        staffMemberName: b.staff_member_name || '',
+      }));
+  } else if (eligibleStaff.length > 0) {
+    const weekMin = addDaysYmd(bookingDate, -3);
+    const weekMax = addDaysYmd(bookingDate, 3);
+    const weekRes = await env.DB.prepare(
+      "SELECT staff_member_id, booking_date, start_time, end_time, booking_status FROM bookings WHERE provider_id = ? AND booking_date >= ? AND booking_date <= ? AND booking_status != 'cancelled'",
+    )
+      .bind(provider.id, weekMin, weekMax)
+      .all<Pick<BookingRow, 'staff_member_id' | 'booking_date' | 'start_time' | 'end_time' | 'booking_status'>>();
+
+    const winner = pickOptimalStaffMember({
+      eligibleStaff,
+      startTime,
+      endTime,
+      bufferMinutes: buf,
+      dayBookings: dayBookings.map((b) => ({
+        startTime: b.start_time,
+        endTime: b.end_time,
+        bookingStatus: b.booking_status as 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled',
+        staffMemberId: b.staff_member_id || '',
+      })),
+      rollingStats: computeStaffWorkloads(weekRes.results ?? [], bookingDate),
+    });
+
+    if (winner) {
+      assignedStaffId = winner.id;
+      assignedStaffName = winner.displayName;
+      staffAssignmentMode = 'auto';
+    } else {
+      conflicts = dayBookings.filter(overlaps).map((b) => ({
+        id: b.id,
+        clientName: b.client_name,
+        serviceSummary: b.service_summary,
+        startTime: b.start_time,
+        endTime: b.end_time,
+        staffMemberName: b.staff_member_name || '',
+      }));
+      if (conflicts.length === 0) {
+        conflicts = [
+          {
+            id: 'conflict_slot',
+            clientName: 'Existing schedule',
+            serviceSummary: quote.titlesSummary,
+            startTime,
+            endTime,
+            staffMemberName: '',
+          },
+        ];
+      }
+    }
+  } else {
+    conflicts = dayBookings.filter(overlaps).map((b) => ({
+      id: b.id,
+      clientName: b.client_name,
+      serviceSummary: b.service_summary,
+      startTime: b.start_time,
+      endTime: b.end_time,
+      staffMemberName: b.staff_member_name || '',
+    }));
+  }
+
+  if (conflicts.length > 0 && !allowConflictOverride) {
+    return json(
+      {
+        error:
+          'Selected time conflicts with an existing booking. Enable override to book this slot anyway.',
+        conflict: true,
+        conflicts,
+      },
+      409,
+    );
+  }
+
+  const bookingId = `bk_${crypto.randomUUID().replace(/-/g, '')}`;
+  const qrToken = generateQr
+    ? `qr_${crypto.randomUUID().replace(/-/g, '')}`
+    : `noqr_${crypto.randomUUID().replace(/-/g, '')}`;
+  const qrStatus = generateQr ? 'active' : 'disabled';
+  const createdAt = new Date().toISOString();
+  const finalNotes =
+    notes ||
+    (allowConflictOverride && conflicts.length > 0
+      ? 'Manual booking by staff (slot conflict override)'
+      : 'Manual booking by staff');
+
+  await env.DB.prepare(
+    `INSERT INTO bookings (
+      id, provider_id, clerk_user_id, client_email, service_id, service_ids, service_summary,
+      client_name, client_whatsapp, booking_date, start_time, end_time,
+      location_mode, client_address, total_price, deposit_required, currency,
+      receipt_url, deposit_status, booking_status, qr_token, qr_status, notes,
+      staff_member_id, staff_member_name, staff_assignment_mode, created_at
+    ) VALUES (?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      bookingId,
+      provider.id,
+      selected[0].id,
+      serviceIds.join(','),
+      quote.titlesSummary,
+      clientName,
+      clientWhatsapp,
+      bookingDate,
+      startTime,
+      endTime,
+      locationMode,
+      clientAddress,
+      quote.totalPrice,
+      quote.depositRequired,
+      quote.currency,
+      depositStatus,
+      bookingStatus,
+      qrToken,
+      qrStatus,
+      finalNotes,
+      assignedStaffId,
+      assignedStaffName,
+      staffAssignmentMode,
+      createdAt,
+    )
+    .run();
+
+  await bumpSync(env.DB, provider.id);
+
+  const inserted = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
+    .bind(bookingId)
+    .first<BookingRow>();
+
+  return json(
+    {
+      booking: inserted ? mapBookingRow(inserted) : null,
+      checkInUrl: generateQr ? `${origin}/check-in/${qrToken}` : '',
+      overrodeConflict: allowConflictOverride && conflicts.length > 0,
+    },
+    201,
+  );
+}

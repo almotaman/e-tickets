@@ -55,6 +55,40 @@ function readStorefrontTabFromUrl(): 'store' | 'bookings' {
   return new URLSearchParams(window.location.search).get('tab') === 'bookings' ? 'bookings' : 'store';
 }
 
+function readIgContextToken(slug: string): string {
+  const urlToken = new URLSearchParams(window.location.search).get('ig_t')?.trim() ?? '';
+  if (urlToken) {
+    try {
+      sessionStorage.setItem(`zahya_ig_t:${slug}`, urlToken);
+    } catch {
+      // Ignore storage restriction inside private webviews.
+    }
+    return urlToken;
+  }
+  try {
+    return sessionStorage.getItem(`zahya_ig_t:${slug}`)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function readInitialServiceSelectionFromUrl(): { svcIds: string[]; openDrawer: boolean } {
+  const params = new URLSearchParams(window.location.search);
+  const raw = [
+    ...params.getAll('svc'),
+    ...(params.get('svcs') ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ].filter(Boolean);
+  const svcIds = [...new Set(raw)].slice(0, 10);
+  const openParam = params.get('open');
+  return {
+    svcIds,
+    openDrawer: svcIds.length > 0 && (openParam === '1' || openParam === 'true' || openParam === null),
+  };
+}
+
 export function StorefrontPage({
   slug,
   serviceId,
@@ -78,12 +112,14 @@ export function StorefrontPage({
   const [serviceQuery, setServiceQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [igContextToken, setIgContextToken] = useState<string>(() => readIgContextToken(slug));
 
   const t = useMemo(() => getCopy(lang), [lang]);
   const isRtl = lang === 'ar';
 
   useEffect(() => {
     setActiveTab(readStorefrontTabFromUrl());
+    setIgContextToken(readIgContextToken(slug));
     setServiceQuery('');
     setSvcCat('__all__');
     const onPop = () => setActiveTab(readStorefrontTabFromUrl());
@@ -94,8 +130,11 @@ export function StorefrontPage({
   const isPrefixedStorePath = window.location.pathname.startsWith('/s/');
   const storeBaseHref = isPrefixedStorePath ? `/s/${slug}` : `/${slug}`;
   const serviceDetailHref = useCallback(
-    (svcId: string) => `${storeBaseHref}/service/${encodeURIComponent(svcId)}`,
-    [storeBaseHref],
+    (svcId: string) =>
+      `${storeBaseHref}/service/${encodeURIComponent(svcId)}${
+        igContextToken ? `?ig_t=${encodeURIComponent(igContextToken)}` : ''
+      }`,
+    [storeBaseHref, igContextToken],
   );
 
   const switchStoreTab = useCallback(
@@ -125,9 +164,20 @@ export function StorefrontPage({
         };
         if (!r.ok || !data.provider) throw new Error(data.error || 'Studio not found.');
         if (!cancelled) {
+          const loadedServices = data.services ?? [];
           setProvider(data.provider);
-          setServices(data.services ?? []);
+          setServices(loadedServices);
           setStaff(data.staff ?? []);
+          const initial = readInitialServiceSelectionFromUrl();
+          if (initial.svcIds.length > 0) {
+            const validIds = initial.svcIds.filter((id) => loadedServices.some((s) => s.id === id));
+            if (validIds.length > 0) {
+              setSelectedIds(validIds);
+              if (initial.openDrawer) {
+                setDrawerOpen(true);
+              }
+            }
+          }
         }
       })
       .catch((err: unknown) => {
@@ -378,6 +428,13 @@ export function StorefrontPage({
         <>
       {/* Services */}
       <section id="services" className="mx-auto max-w-7xl px-3.5 pb-8 pt-4 sm:px-8 sm:pb-12 sm:pt-6">
+        {igContextToken && (
+          <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 text-xs text-indigo-950">
+            {lang === 'ar'
+              ? 'أهلاً بك من إنستغرام 👋 اختر خدمتك واملأ الحجز، وفور تأكيد الإدارة للإيصال هيوصلك كود الـ QR تلقائياً في رسائل إنستغرام.'
+              : 'Welcome from Instagram 👋 Pick your service(s) below — once our team confirms your receipt, your QR Pass will be sent automatically to your IG DM.'}
+          </div>
+        )}
         <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="eyebrow">{t.servicesEyebrow}</p>
@@ -601,6 +658,7 @@ export function StorefrontPage({
           services={selectedServices}
           staff={staff}
           initialStaffId={preferredStaffId}
+          igContextToken={igContextToken}
           lang={lang}
           onClose={() => {
             setDrawerOpen(false);
@@ -625,7 +683,7 @@ export function StorefrontPage({
         providerName={provider.name}
         accentColor={provider.accentColor || '#8b5e68'}
         lang={lang}
-        ready={!loading && Boolean(provider) && !drawerOpen && activeTab === 'store'}
+        ready={!loading && Boolean(provider) && !drawerOpen && activeTab === 'store' && !igContextToken}
         scopeKey={`store:${slug}`}
       />
     </main>
@@ -637,6 +695,7 @@ function BookingModal({
   services,
   staff,
   initialStaffId = 'any',
+  igContextToken = '',
   lang,
   onClose,
   onRemove,
@@ -647,6 +706,7 @@ function BookingModal({
   services: Service[];
   staff: PublicStaffMember[];
   initialStaffId?: string;
+  igContextToken?: string;
   lang: UiLang;
   onClose: () => void;
   onRemove: (id: string) => void;
@@ -688,6 +748,7 @@ function BookingModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState<Booking | null>(null);
+  const [igAutoQrQueued, setIgAutoQrQueued] = useState(false);
 
   useEffect(() => {
     const fullName = user?.fullName?.trim();
@@ -765,15 +826,31 @@ function BookingModal({
       fd.set('clientName', clientName.trim());
       fd.set('clientWhatsapp', clientWhatsapp.trim());
       fd.set('notes', notes.trim());
+      if (igContextToken.trim()) {
+        fd.set('igContextToken', igContextToken.trim());
+      }
       if (receiptFile) {
         const compressed = await optimizeImageForUpload(receiptFile);
         fd.set('receipt', compressed, compressed.name);
       }
 
       const res = await fetchWithClerk('/api/bookings', getToken, { method: 'POST', body: fd });
-      const data = (await res.json().catch(() => ({}))) as { booking?: Booking; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        booking?: Booking;
+        igLinked?: boolean;
+        igAckSent?: boolean;
+        error?: string;
+      };
       if (!res.ok || !data.booking) {
         throw new Error(data.error || 'Could not complete your booking.');
+      }
+      if (data.igLinked) {
+        setIgAutoQrQueued(true);
+        try {
+          sessionStorage.removeItem(`zahya_ig_t:${provider.slug}`);
+        } catch {
+          // Ignore storage error.
+        }
       }
       if (typeof BroadcastChannel !== 'undefined') {
         try {
@@ -813,6 +890,13 @@ function BookingModal({
 
         {confirmed ? (
           <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:p-6">
+            {igAutoQrQueued && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-medium text-emerald-950">
+                {lang === 'ar'
+                  ? '📩 تم ربط الحجز بحسابك على إنستغرام — بمجرد مراجعة الإدارة وتأكيد الإيصال سيصلك كود الـ QR تلقائياً في الرسائل ✅'
+                  : '📩 Linked to your Instagram DM — once our team confirms your receipt, your QR Check-In Pass will be sent to your DM automatically ✅'}
+              </div>
+            )}
             <p className="text-sm text-stone-600">{t.pendingDepositMsg}</p>
             <div className="flex flex-col items-center gap-2.5">
               <QrCodeBox value={confirmed.qrToken} size={172} />

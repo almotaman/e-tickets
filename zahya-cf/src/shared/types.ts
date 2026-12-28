@@ -103,6 +103,7 @@ export interface Provider {
   depositPercent: number;
   requireDepositReceipt?: boolean;
   dmMenuMode?: DmMenuMode;
+  greetingFollowupMinutes?: number;
   planTier?: PlanTier;
   proExpiresAt?: string;
   offersHomeService: boolean;
@@ -170,6 +171,8 @@ export interface Booking {
   staffMemberId: string;
   staffMemberName: string;
   staffAssignmentMode: StaffAssignmentMode;
+  igUsername?: string;
+  bookedViaInstagram?: boolean;
   cancelledAt?: string;
   cancelledBy?: 'client' | 'admin' | '';
   cancellationReason?: string;
@@ -314,6 +317,9 @@ export interface DmHandoffThread {
   senderUsername: string;
   lastMessageText: string;
   handoffReason: string;
+  alertType?: 'human_handoff' | 'greeting_no_reply' | '';
+  greetingSentAt?: string;
+  followupTriggeredAt?: string;
   draftServiceId: string;
   draftDate: string;
   draftTime: string;
@@ -323,6 +329,15 @@ export interface DmHandoffThread {
 }
 
 export type DmTemplateKey =
+  | 'welcome_menu'
+  | 'btn_book'
+  | 'btn_inquiry'
+  | 'btn_cancel'
+  | 'btn_open_qr'
+  | 'inquiry_prompt'
+  | 'complaint_prompt'
+  | 'booking_submitted_dm'
+  | 'qr_confirm_dm'
   | 'greeting'
   | 'ask_date'
   | 'ask_time'
@@ -333,6 +348,8 @@ export type DmTemplateKey =
   | 'handoff_reply';
 
 export type DmTemplateLang = 'ar' | 'en';
+
+export type DynamicServiceToken = `service_${number}` | `service_${number}_price`;
 
 export type DmTemplateToken =
   | 'client_name'
@@ -346,7 +363,8 @@ export type DmTemplateToken =
   | 'total'
   | 'deposit_amount'
   | 'payment_handles'
-  | 'check_in_url';
+  | 'check_in_url'
+  | DynamicServiceToken;
 
 export interface DmTemplateDescriptor {
   key: DmTemplateKey;
@@ -355,6 +373,7 @@ export interface DmTemplateDescriptor {
   descriptionEn: string;
   descriptionAr: string;
   maxLength: number;
+  activeServiceCount?: number;
   allowedTokens: Array<{ token: DmTemplateToken; labelEn: string; labelAr: string }>;
   criticalTokens: DmTemplateToken[];
   defaults: { en: string; ar: string };
@@ -364,10 +383,18 @@ export interface DmTemplateDescriptor {
   };
 }
 
+export interface DmTemplateActiveServiceSample {
+  index: number;
+  title: string;
+  priceLabelEn: string;
+  priceLabelAr: string;
+}
+
 export interface DmTemplatePreviewContext {
   clientName: string;
   storeName: string;
   serviceName: string;
+  activeServices?: DmTemplateActiveServiceSample[];
   servicesListEn: string;
   servicesListAr: string;
   datesListEn: string;

@@ -22,7 +22,13 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { AdminScheduleCalendar, type BookingMutationAction } from '../components/AdminScheduleCalendar.tsx';
+import {
+  AdminScheduleCalendar,
+  type BookingMutationAction,
+  type ManualBookingConflict,
+  type ManualBookingInput,
+  type ManualBookingResult,
+} from '../components/AdminScheduleCalendar.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
 import { DmMessageEditorCard } from '../components/DmMessageEditorCard.tsx';
@@ -198,6 +204,8 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     void load();
   }, [load]);
 
+  const hasActiveLiveChat = dmHandoffs.length > 0;
+
   useEffect(() => {
     let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
@@ -210,9 +218,10 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
         bc = null;
       }
     }
+    const pollIntervalMs = hasActiveLiveChat ? 2_000 : 5_000;
     const intervalId = window.setInterval(() => {
       void checkLivePulse();
-    }, 5_000);
+    }, pollIntervalMs);
     const onWake = () => {
       if (!document.hidden) void checkLivePulse();
     };
@@ -226,7 +235,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       window.removeEventListener('online', onWake);
       document.removeEventListener('visibilitychange', onWake);
     };
-  }, [checkLivePulse, load]);
+  }, [checkLivePulse, hasActiveLiveChat, load]);
 
   useEffect(() => {
     if (igCallback) {
@@ -465,6 +474,44 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     }
   }
 
+  async function createManualBooking(input: ManualBookingInput): Promise<ManualBookingResult> {
+    try {
+      const res = await adminFetch('/api/admin/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        conflict?: boolean;
+        conflicts?: ManualBookingConflict[];
+        booking?: Booking;
+        checkInUrl?: string;
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data.error || `Could not create booking (${res.status}).`,
+          conflict: Boolean(data.conflict),
+          conflicts: data.conflicts ?? [],
+        };
+      }
+      setNotice('Manual booking added to your calendar!');
+      broadcastLiveChange();
+      await load({ silent: true });
+      return {
+        ok: true,
+        booking: data.booking,
+        checkInUrl: data.checkInUrl || '',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Network error creating manual booking.',
+      };
+    }
+  }
+
   async function redeemQrToken(
     token: string,
   ): Promise<{ ok: boolean; booking?: Booking; error?: string }> {
@@ -618,12 +665,14 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           <AdminScheduleCalendar
             provider={provider}
             bookings={bookings}
+            services={services}
             staffMembers={team}
             dmHandoffs={dmHandoffs}
             canManageBookings={can('manage_bookings')}
             syncStatus={{ syncing, lastSyncedAt }}
             onManualRefresh={() => void load({ silent: true })}
             onMutateBooking={mutateBooking}
+            onCreateManualBooking={createManualBooking}
             onAssignStaff={assignBookingStaff}
             onResumeDmHandoff={resumeDmHandoff}
             onSendDmHandoffReply={sendDmHandoffReply}
@@ -1397,6 +1446,9 @@ function SettingsTab({
   const [currencyMode, setCurrencyMode] = useState<CurrencyMode>(provider.currencyMode);
   const [depositPercent, setDepositPercent] = useState(provider.depositPercent);
   const [requireDepositReceipt, setRequireDepositReceipt] = useState(Boolean(provider.requireDepositReceipt));
+  const [greetingFollowupMinutes, setGreetingFollowupMinutes] = useState(
+    String(provider.greetingFollowupMinutes ?? 5),
+  );
   const [offersHomeService, setOffersHomeService] = useState(provider.offersHomeService);
   const [openHour, setOpenHour] = useState(provider.openHour);
   const [closeHour, setCloseHour] = useState(provider.closeHour);
@@ -1426,6 +1478,10 @@ function SettingsTab({
           currencyMode,
           depositPercent,
           requireDepositReceipt,
+          greetingFollowupMinutes: Math.min(
+            1440,
+            Math.max(0, Math.round(Number(greetingFollowupMinutes) || 0)),
+          ),
           offersHomeService,
           openHour,
           closeHour,
@@ -1567,6 +1623,23 @@ function SettingsTab({
             );
           })}
         </div>
+      </div>
+
+      <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3 text-xs sm:col-span-2">
+        <label className="block font-semibold text-ink">
+          Instagram DM no-reply handoff alert delay (minutes)
+        </label>
+        <p className="mt-0.5 text-[11px] text-stone-600">
+          When a client receives the greeting menu on Instagram DM and does not pick a service within this many minutes, Zahya alerts you in Schedule (set to 0 to turn off).
+        </p>
+        <input
+          type="number"
+          min={0}
+          max={1440}
+          value={greetingFollowupMinutes}
+          onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
+          className="mt-2 w-32 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-ink"
+        />
       </div>
 
       <label className="flex items-start gap-2.5 rounded-xl border border-stone-200 bg-stone-50/70 p-3 text-xs sm:col-span-2">

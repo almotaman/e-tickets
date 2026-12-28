@@ -38,6 +38,7 @@ export interface ProviderRow {
   deposit_percent: number;
   require_deposit_receipt?: number;
   dm_menu_mode?: string;
+  greeting_followup_minutes?: number;
   plan_tier?: string;
   pro_expires_at?: string;
   offers_home_service: number;
@@ -105,6 +106,8 @@ export interface BookingRow {
   qr_token: string;
   qr_status: string;
   notes: string;
+  ig_sender_id?: string;
+  ig_username?: string;
   staff_member_id?: string;
   staff_member_name?: string;
   staff_assignment_mode?: string;
@@ -181,6 +184,10 @@ export function mapProviderRow(row: ProviderRow): Provider {
     depositPercent: Number(row.deposit_percent) || 0,
     requireDepositReceipt: Boolean(row.require_deposit_receipt),
     dmMenuMode: row.dm_menu_mode === 'paged' ? 'paged' : 'chunked',
+    greetingFollowupMinutes:
+      row.greeting_followup_minutes === undefined || row.greeting_followup_minutes === null
+        ? 5
+        : Math.max(0, Math.min(1440, Math.round(Number(row.greeting_followup_minutes) || 0))),
     planTier: row.plan_tier === 'pro' ? 'pro' : 'free',
     proExpiresAt: row.pro_expires_at || '',
     offersHomeService: Boolean(row.offers_home_service),
@@ -229,6 +236,7 @@ export function mapPortfolioRow(row: PortfolioRow): PortfolioItem {
 }
 
 export function mapBookingRow(row: BookingRow): Booking {
+  const cleanIgHandle = (row.ig_username || '').trim().replace(/^@+/, '');
   return {
     id: row.id,
     providerId: row.provider_id,
@@ -258,6 +266,8 @@ export function mapBookingRow(row: BookingRow): Booking {
     staffMemberId: row.staff_member_id || '',
     staffMemberName: row.staff_member_name || '',
     staffAssignmentMode: (row.staff_assignment_mode === 'preferred' ? 'preferred' : 'auto') as StaffAssignmentMode,
+    ...(cleanIgHandle ? { igUsername: `@${cleanIgHandle}` } : {}),
+    ...(row.ig_sender_id?.trim() ? { bookedViaInstagram: true } : {}),
     cancelledAt: row.cancelled_at || '',
     cancelledBy: (row.cancelled_by === 'client' || row.cancelled_by === 'admin' ? row.cancelled_by : '') as
       | 'client'

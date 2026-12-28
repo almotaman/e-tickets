@@ -1,9 +1,11 @@
 import {
+  AlertTriangle,
   CalendarDays,
   Check,
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Copy,
   ExternalLink,
   Home,
   Instagram,
@@ -11,6 +13,7 @@ import {
   MapPin,
   MessageCircle,
   Play,
+  Plus,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -20,12 +23,19 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatCancelledRemaining, isCancelledExpired } from '../../shared/bookingLifecycle.ts';
-import { formatCurrency } from '../../shared/pricing.ts';
+import { computeMultiServiceQuote, formatCurrency } from '../../shared/pricing.ts';
+import { getEligibleStaffForServices } from '../../shared/staffAllocation.ts';
 import { bookingWhatsAppUrl, buildBookingWhatsAppMessage } from '../../shared/whatsappMessage.ts';
-import type { Booking, DmHandoffThread, Provider, StoreTeamMember } from '../../shared/types.ts';
-import { AdminQrScanner, type QrRedeemResult } from './AdminQrScanner.tsx';
+import type {
+  Booking,
+  DmHandoffThread,
+  Provider,
+  Service,
+  StoreTeamMember,
+} from '../../shared/types.ts';
+import { AdminQrScanner, CheckedInQueuePanel, type QrRedeemResult } from './AdminQrScanner.tsx';
 
 export type CalendarViewMode = 'week' | 'day' | 'month' | 'list';
 export type BookingMutationAction =
@@ -36,6 +46,40 @@ export type BookingMutationAction =
   | 'check_in'
   | 'reactivate'
   | 'delete';
+
+export interface ManualBookingInput {
+  clientName: string;
+  clientWhatsapp: string;
+  serviceIds: string[];
+  bookingDate: string;
+  startTime: string;
+  staffMemberId: string;
+  locationMode: 'studio' | 'home';
+  clientAddress: string;
+  bookingStatus: 'confirmed' | 'pending';
+  depositStatus: 'verified' | 'unpaid' | 'pending_review';
+  generateQr: boolean;
+  allowConflictOverride: boolean;
+  notes: string;
+}
+
+export interface ManualBookingConflict {
+  id: string;
+  clientName: string;
+  serviceSummary: string;
+  startTime: string;
+  endTime: string;
+  staffMemberName: string;
+}
+
+export interface ManualBookingResult {
+  ok: boolean;
+  error?: string;
+  conflict?: boolean;
+  conflicts?: ManualBookingConflict[];
+  booking?: Booking;
+  checkInUrl?: string;
+}
 
 function isArchivedBooking(booking: Booking): boolean {
   return booking.bookingStatus === 'cancelled' || booking.bookingStatus === 'completed';
@@ -245,12 +289,14 @@ function layoutDayEvents(dayBookings: Booking[]): PositionedBooking[] {
 export function AdminScheduleCalendar({
   provider,
   bookings,
+  services = [],
   staffMembers = [],
   dmHandoffs = [],
   canManageBookings = true,
   syncStatus,
   onManualRefresh,
   onMutateBooking,
+  onCreateManualBooking,
   onAssignStaff,
   onResumeDmHandoff,
   onSendDmHandoffReply,
@@ -258,12 +304,14 @@ export function AdminScheduleCalendar({
 }: {
   provider: Provider;
   bookings: Booking[];
+  services?: Service[];
   staffMembers?: StoreTeamMember[];
   dmHandoffs?: DmHandoffThread[];
   canManageBookings?: boolean;
   syncStatus: { syncing: boolean; lastSyncedAt: number | null };
   onManualRefresh: () => void;
   onMutateBooking: (id: string, action: BookingMutationAction) => Promise<void>;
+  onCreateManualBooking?: (input: ManualBookingInput) => Promise<ManualBookingResult>;
   onAssignStaff?: (bookingId: string, staffMemberId: string) => Promise<void>;
   onResumeDmHandoff?: (threadId: string) => Promise<void>;
   onSendDmHandoffReply?: (
@@ -288,6 +336,154 @@ export function AdminScheduleCalendar({
   >({});
   const [selectedBookingId, setSelectedBookingId] = useState<string | null>(null);
   const [busyBookingId, setBusyBookingId] = useState('');
+
+  const checkedInQueue = useMemo(
+    () =>
+      bookings
+        .filter((b) => b.bookingStatus === 'checked_in')
+        .sort(
+          (a, b) =>
+            a.bookingDate.localeCompare(b.bookingDate) ||
+            a.startTime.localeCompare(b.startTime) ||
+            a.createdAt.localeCompare(b.createdAt),
+        ),
+    [bookings],
+  );
+
+  // Manual Booking modal state
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [manualClientName, setManualClientName] = useState('');
+  const [manualContact, setManualContact] = useState('');
+  const [manualServiceIds, setManualServiceIds] = useState<string[]>([]);
+  const [manualDate, setManualDate] = useState(() => cairoTodayInfo().date);
+  const [manualTime, setManualTime] = useState('12:00');
+  const [manualStaffId, setManualStaffId] = useState('any');
+  const [manualLocationMode, setManualLocationMode] = useState<'studio' | 'home'>('studio');
+  const [manualAddress, setManualAddress] = useState('');
+  const [manualBookingStatus, setManualBookingStatus] = useState<'confirmed' | 'pending'>('confirmed');
+  const [manualDepositStatus, setManualDepositStatus] = useState<'verified' | 'unpaid' | 'pending_review'>('unpaid');
+  const [manualGenerateQr, setManualGenerateQr] = useState(true);
+  const [manualNotes, setManualNotes] = useState('');
+  const [manualAllowOverride, setManualAllowOverride] = useState(false);
+  const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [manualError, setManualError] = useState('');
+  const [manualConflicts, setManualConflicts] = useState<ManualBookingConflict[]>([]);
+  const [manualCreatedResult, setManualCreatedResult] = useState<{
+    checkInUrl: string;
+    clientName: string;
+    fromHandoffThreadId?: string;
+  } | null>(null);
+  const [manualFromThreadId, setManualFromThreadId] = useState<string>('');
+  const [sendingQrToChat, setSendingQrToChat] = useState(false);
+  const [sentQrToChat, setSentQrToChat] = useState(false);
+  const [copiedManualQr, setCopiedManualQr] = useState(false);
+
+  const activeServices = useMemo(
+    () => services.filter((s) => s.isActive),
+    [services],
+  );
+
+  const manualSelectedServices = useMemo(
+    () => activeServices.filter((s) => manualServiceIds.includes(s.id)),
+    [activeServices, manualServiceIds],
+  );
+
+  const manualQuote = useMemo(() => {
+    if (manualSelectedServices.length === 0) return null;
+    try {
+      return computeMultiServiceQuote(provider, manualSelectedServices);
+    } catch {
+      return null;
+    }
+  }, [provider, manualSelectedServices]);
+
+  function openManualModal(prefill?: {
+    clientName?: string;
+    contact?: string;
+    serviceIds?: string[];
+    date?: string;
+    time?: string;
+    notes?: string;
+    fromHandoffThreadId?: string;
+  }) {
+    const fallbackService = activeServices[0] ? [activeServices[0].id] : [];
+    const preIds = (prefill?.serviceIds ?? []).filter((id) =>
+      activeServices.some((s) => s.id === id),
+    );
+    setManualClientName(prefill?.clientName ?? '');
+    setManualContact(prefill?.contact ?? '');
+    setManualServiceIds(preIds.length > 0 ? preIds : fallbackService);
+    setManualDate(prefill?.date || cursorDate || cairoNow.date);
+    setManualTime(prefill?.time || '12:00');
+    setManualStaffId('any');
+    setManualLocationMode('studio');
+    setManualAddress('');
+    setManualBookingStatus('confirmed');
+    setManualDepositStatus('unpaid');
+    setManualGenerateQr(true);
+    setManualNotes(prefill?.notes ?? '');
+    setManualAllowOverride(false);
+    setManualError('');
+    setManualConflicts([]);
+    setManualFromThreadId(prefill?.fromHandoffThreadId ?? '');
+    setManualCreatedResult(null);
+    setSendingQrToChat(false);
+    setSentQrToChat(false);
+    setCopiedManualQr(false);
+    setManualModalOpen(true);
+  }
+
+  async function handleSubmitManualBooking(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onCreateManualBooking) return;
+    if (!manualClientName.trim()) {
+      setManualError('Enter the client name.');
+      return;
+    }
+    if (manualServiceIds.length === 0) {
+      setManualError('Select at least one service.');
+      return;
+    }
+    setManualSubmitting(true);
+    setManualError('');
+    try {
+      const res = await onCreateManualBooking({
+        clientName: manualClientName.trim(),
+        clientWhatsapp: manualContact.trim(),
+        serviceIds: manualServiceIds,
+        bookingDate: manualDate,
+        startTime: manualTime,
+        staffMemberId: manualStaffId,
+        locationMode: manualLocationMode,
+        clientAddress: manualAddress.trim(),
+        bookingStatus: manualBookingStatus,
+        depositStatus: manualDepositStatus,
+        generateQr: manualGenerateQr,
+        allowConflictOverride: manualAllowOverride,
+        notes: manualNotes.trim(),
+      });
+      if (!res.ok) {
+        setManualConflicts(res.conflict ? (res.conflicts ?? []) : []);
+        setManualError(res.error || 'Could not create manual booking.');
+        return;
+      }
+      setManualConflicts([]);
+      if (res.booking?.bookingDate) {
+        setCursorDate(res.booking.bookingDate);
+      }
+      if (res.checkInUrl) {
+        setManualCreatedResult({
+          checkInUrl: res.checkInUrl,
+          clientName: manualClientName.trim(),
+          fromHandoffThreadId: manualFromThreadId || undefined,
+        });
+      } else {
+        setManualModalOpen(false);
+      }
+    } finally {
+      setManualSubmitting(false);
+    }
+  }
 
   const activeStaff = useMemo(
     () => staffMembers.filter((m) => m.isStaff && m.isActive),
@@ -492,28 +688,53 @@ export function AdminScheduleCalendar({
             </div>
             <p className="mt-1 text-xs text-stone-500">Updates automatically with no refresh</p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowQrScanner((v) => !v)}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-              showQrScanner
-                ? 'border-ink bg-ink text-white'
-                : 'border-stone-200 bg-stone-50 text-ink hover:bg-stone-100'
-            }`}
-          >
-            <QrCode size={14} /> {showQrScanner ? 'Close scanner' : 'Scan QR'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageBookings && onCreateManualBooking && (
+              <button
+                type="button"
+                onClick={() => openManualModal()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-stone-800"
+              >
+                <Plus size={14} /> Manual Booking
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowQrScanner((v) => !v)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                showQrScanner
+                  ? 'border-ink bg-ink text-white'
+                  : 'border-stone-200 bg-stone-50 text-ink hover:bg-stone-100'
+              }`}
+            >
+              <QrCode size={14} /> {showQrScanner ? 'Close scanner' : 'Scan QR'}
+            </button>
+          </div>
         </div>
       </div>
 
-      {showQrScanner && (
+      {showQrScanner ? (
         <AdminQrScanner
           onRedeemQr={onRedeemQr}
+          checkedInBookings={checkedInQueue}
+          canManageBookings={canManageBookings}
+          onSelectBooking={(bookingId) => setSelectedBookingId(bookingId)}
           onMarkCompleted={async (bookingId) => {
             await onMutateBooking(bookingId, 'complete');
           }}
           onClose={() => setShowQrScanner(false)}
         />
+      ) : (
+        checkedInQueue.length > 0 && (
+          <CheckedInQueuePanel
+            bookings={checkedInQueue}
+            canManageBookings={canManageBookings}
+            onSelectBooking={(bookingId) => setSelectedBookingId(bookingId)}
+            onMarkCompleted={async (bookingId) => {
+              await onMutateBooking(bookingId, 'complete');
+            }}
+          />
+        )
       )}
 
       {dmHandoffs.length > 0 && (
@@ -521,130 +742,51 @@ export function AdminScheduleCalendar({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
-                <Instagram size={14} /> Instagram DM Handoffs ({dmHandoffs.length}) · Staff Attention Needed
+                <Instagram size={14} /> Live Instagram DM Chats ({dmHandoffs.length}) · Staff Active
               </p>
               <p className="text-[11px] text-amber-900/80">
-                Automated replies are paused on these threads while a human team member follows up. Click &ldquo;Resume AI&rdquo; once resolved.
+                Chat back and forth live here (new client replies appear automatically every 2s). Book directly from chat or click &ldquo;Resume AI&rdquo; when done.
               </p>
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            {dmHandoffs.map((thread) => {
-              const draft = replyDrafts[thread.id] ?? '';
-              const isSending = sendingThreadId === thread.id;
-              const isResuming = resumingThreadId === thread.id;
-              const feedback = replyFeedback[thread.id];
-              const messages =
-                thread.recentMessages && thread.recentMessages.length > 0
-                  ? thread.recentMessages
-                  : thread.lastMessageText
-                    ? [
-                        {
-                          id: `${thread.id}_fallback`,
-                          direction: 'inbound' as const,
-                          senderRole: 'client' as const,
-                          senderName: thread.senderName,
-                          bodyText: thread.lastMessageText,
-                          createdAt: thread.lastMessageAt,
-                        },
-                      ]
-                    : [];
-              const handleLabel = thread.senderUsername
-                ? `@${thread.senderUsername.replace(/^@+/, '')}`
-                : '';
-
-              return (
-                <div
-                  key={thread.id}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-stone-200 bg-white p-3.5 text-xs"
-                >
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="min-w-0">
-                        <span className="font-display text-base font-medium text-ink">
-                          {thread.senderName}
-                        </span>
-                        {handleLabel && handleLabel !== thread.senderName && (
-                          <span className="ml-1.5 text-[11px] text-stone-500">{handleLabel}</span>
-                        )}
-                      </div>
-                      <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
-                        AI Paused
-                      </span>
-                    </div>
-
-                    {thread.handoffReason && (
-                      <p className="text-[11px] font-medium text-stone-600" dir="auto">
-                        Flagged: &ldquo;{thread.handoffReason}&rdquo;
-                      </p>
-                    )}
-
-                    {messages.length > 0 && (
-                      <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-stone-200 bg-stone-50/70 p-2.5">
-                        {messages.map((msg) => {
-                          const isOutbound = msg.direction === 'outbound';
-                          const roleLabel =
-                            msg.senderRole === 'staff'
-                              ? `Staff · ${msg.senderName || 'Team'}`
-                              : msg.senderRole === 'bot'
-                                ? 'Zahya AI'
-                                : thread.senderName;
-                          const timeLabel = (() => {
-                            if (!msg.createdAt) return '';
-                            const dt = new Date(msg.createdAt);
-                            if (Number.isNaN(dt.getTime())) return '';
-                            return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                          })();
-                          return (
-                            <div
-                              key={msg.id}
-                              className={`flex flex-col ${isOutbound ? 'items-end' : 'items-start'}`}
-                            >
-                              <div
-                                className={`max-w-[90%] rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed whitespace-pre-wrap ${
-                                  msg.senderRole === 'staff'
-                                    ? 'bg-ink text-white'
-                                    : msg.senderRole === 'bot'
-                                      ? 'border border-stone-200 bg-stone-100 text-stone-700'
-                                      : 'border border-stone-200 bg-white text-ink'
-                                }`}
-                                dir="auto"
-                              >
-                                <p>{msg.bodyText}</p>
-                              </div>
-                              <span className="mt-0.5 px-1 text-[10px] text-stone-400">
-                                {roleLabel}
-                                {timeLabel ? ` · ${timeLabel}` : ''}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  <form
-                    className="space-y-2 pt-1"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!onSendDmHandoffReply || isSending || isResuming) return;
-                      const trimmed = draft.trim();
-                      if (!trimmed) {
-                        setReplyFeedback((prev) => ({
-                          ...prev,
-                          [thread.id]: { kind: 'error', text: 'Enter a DM reply message before sending.' },
-                        }));
-                        return;
-                      }
-                      setSendingThreadId(thread.id);
-                      setReplyFeedback((prev) => {
-                        const next = { ...prev };
-                        delete next[thread.id];
-                        return next;
-                      });
-                      void onSendDmHandoffReply(thread.id, trimmed)
-                        .then((res) => {
+          <div className="grid gap-4 lg:grid-cols-2">
+            {dmHandoffs.map((thread) => (
+              <LiveDmChatCard
+                key={thread.id}
+                thread={thread}
+                draft={replyDrafts[thread.id] ?? ''}
+                isSending={sendingThreadId === thread.id}
+                isResuming={resumingThreadId === thread.id}
+                feedback={replyFeedback[thread.id]}
+                canManageBookings={canManageBookings}
+                onDraftChange={(val) => {
+                  setReplyDrafts((prev) => ({ ...prev, [thread.id]: val }));
+                  setReplyFeedback((prev) => {
+                    if (prev[thread.id]?.kind !== 'success') return prev;
+                    const next = { ...prev };
+                    delete next[thread.id];
+                    return next;
+                  });
+                }}
+                onClearFeedback={() =>
+                  setReplyFeedback((prev) => {
+                    const next = { ...prev };
+                    delete next[thread.id];
+                    return next;
+                  })
+                }
+                onSend={
+                  onSendDmHandoffReply
+                    ? async (message: string) => {
+                        setSendingThreadId(thread.id);
+                        setReplyFeedback((prev) => {
+                          const next = { ...prev };
+                          delete next[thread.id];
+                          return next;
+                        });
+                        try {
+                          const res = await onSendDmHandoffReply(thread.id, message);
                           if (res.ok) {
                             setReplyDrafts((prev) => ({ ...prev, [thread.id]: '' }));
                             setReplyFeedback((prev) => ({
@@ -663,74 +805,40 @@ export function AdminScheduleCalendar({
                               },
                             }));
                           }
-                        })
-                        .finally(() => setSendingThreadId(''));
-                    }}
-                  >
-                    {onSendDmHandoffReply && (
-                      <textarea
-                        rows={2}
-                        maxLength={900}
-                        value={draft}
-                        disabled={isSending || isResuming}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setReplyDrafts((prev) => ({ ...prev, [thread.id]: val }));
-                        }}
-                        placeholder="Reply directly on Instagram DM…"
-                        dir="auto"
-                        className="field-input resize-none py-2 text-xs leading-snug"
-                      />
-                    )}
-
-                    {feedback && (
-                      <p
-                        role="status"
-                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
-                          feedback.kind === 'error'
-                            ? 'border-rose-200 bg-rose-50 text-rose-800'
-                            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                        }`}
-                      >
-                        {feedback.text}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[10px] text-stone-400">
-                        {onSendDmHandoffReply ? `${draft.length}/900` : ''}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {onSendDmHandoffReply && (
-                          <button
-                            type="submit"
-                            disabled={isSending || isResuming || !draft.trim()}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:brightness-90 disabled:opacity-50"
-                          >
-                            <Send size={11} />
-                            {isSending ? 'Sending…' : 'Send DM'}
-                          </button>
-                        )}
-                        {onResumeDmHandoff && (
-                          <button
-                            type="button"
-                            disabled={isResuming || isSending}
-                            onClick={() => {
-                              setResumingThreadId(thread.id);
-                              void onResumeDmHandoff(thread.id).finally(() => setResumingThreadId(''));
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
-                          >
-                            <Play size={11} />
-                            {isResuming ? 'Resuming…' : 'Resume AI'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </form>
-                </div>
-              );
-            })}
+                        } finally {
+                          setSendingThreadId('');
+                        }
+                      }
+                    : undefined
+                }
+                onResume={
+                  onResumeDmHandoff
+                    ? () => {
+                        setResumingThreadId(thread.id);
+                        void onResumeDmHandoff(thread.id).finally(() => setResumingThreadId(''));
+                      }
+                    : undefined
+                }
+                onBook={
+                  onCreateManualBooking
+                    ? () => {
+                        const handleLabel = thread.senderUsername
+                          ? `@${thread.senderUsername.replace(/^@+/, '')}`
+                          : '';
+                        openManualModal({
+                          clientName: thread.senderName || handleLabel || 'Instagram Client',
+                          contact: handleLabel || `ig:${thread.senderId}`,
+                          serviceIds: thread.draftServiceId ? [thread.draftServiceId] : [],
+                          date: thread.draftDate || cairoNow.date,
+                          time: thread.draftTime || '12:00',
+                          notes: `Booked manually from IG DM (${handleLabel || thread.senderId})`,
+                          fromHandoffThreadId: thread.id,
+                        });
+                      }
+                    : undefined
+                }
+              />
+            ))}
           </div>
         </div>
       )}
@@ -1610,14 +1718,16 @@ export function AdminScheduleCalendar({
                       <MessageCircle size={13} /> WhatsApp
                     </a>
 
-                    <a
-                      href={`/check-in/${encodeURIComponent(selectedBooking.qrToken)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3.5 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
-                    >
-                      <QrCode size={13} /> QR Pass
-                    </a>
+                    {selectedBooking.qrToken.startsWith('qr_') && (
+                        <a
+                          href={`/check-in/${encodeURIComponent(selectedBooking.qrToken)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3.5 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                        >
+                          <QrCode size={13} /> QR Pass
+                        </a>
+                      )}
                   </div>
                 </>
               );
@@ -1625,6 +1735,648 @@ export function AdminScheduleCalendar({
           </div>
         </div>
       )}
+
+      {/* 6. MANUAL BOOKING MODAL */}
+      {manualModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Close manual booking"
+            onClick={() => setManualModalOpen(false)}
+            className="absolute inset-0 bg-ink/55 backdrop-blur-[2px]"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="relative z-10 max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-stone-200 bg-white p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-2xl font-medium text-ink">Manual Booking</h3>
+                <p className="text-xs text-stone-500">
+                  Add a walk-in, Instagram DM, or phone appointment directly to {provider.name}&apos;s calendar.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualModalOpen(false)}
+                aria-label="Close"
+                className="icon-button h-9 w-9"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {manualCreatedResult ? (
+              <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs">
+                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-950">
+                  <Check size={16} className="text-emerald-700" />
+                  Booking created for {manualCreatedResult.clientName}
+                </div>
+                {manualCreatedResult.checkInUrl && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-medium text-emerald-900">
+                      Shareable QR Check-In Pass Link:
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        readOnly
+                        value={manualCreatedResult.checkInUrl}
+                        className="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(manualCreatedResult.checkInUrl);
+                          setCopiedManualQr(true);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                      >
+                        <Copy size={12} /> {copiedManualQr ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-wrap justify-end gap-2">
+                  {manualCreatedResult.checkInUrl &&
+                    manualCreatedResult.fromHandoffThreadId &&
+                    onSendDmHandoffReply && (
+                      <button
+                        type="button"
+                        disabled={sendingQrToChat || sentQrToChat}
+                        onClick={() => {
+                          setSendingQrToChat(true);
+                          const msg = `Your booking is confirmed! Open your QR Check-In Pass here:\n${manualCreatedResult.checkInUrl}`;
+                          void onSendDmHandoffReply(
+                            manualCreatedResult.fromHandoffThreadId!,
+                            msg,
+                          )
+                            .then((r) => {
+                              if (r.ok) setSentQrToChat(true);
+                            })
+                            .finally(() => setSendingQrToChat(false));
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:brightness-90 disabled:opacity-60"
+                      >
+                        <Send size={12} />
+                        {sentQrToChat
+                          ? 'Sent QR in IG Chat'
+                          : sendingQrToChat
+                            ? 'Sending…'
+                            : 'Send QR to IG Chat'}
+                      </button>
+                    )}
+                  {manualCreatedResult.checkInUrl && (
+                    <a
+                      href={manualCreatedResult.checkInUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-stone-50"
+                    >
+                      <ExternalLink size={12} /> Open QR Pass
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setManualModalOpen(false)}
+                    className="rounded-lg bg-ink px-4 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitManualBooking} className="space-y-3.5 text-xs">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-medium text-stone-700">Client Name *</label>
+                    <input
+                      required
+                      value={manualClientName}
+                      onChange={(e) => setManualClientName(e.target.value)}
+                      placeholder="Nora / @client_ig"
+                      className="w-full rounded-xl border border-stone-200 px-3 py-2 text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-stone-700">IG @Username or Phone</label>
+                    <input
+                      value={manualContact}
+                      onChange={(e) => setManualContact(e.target.value)}
+                      placeholder="@alk.hal2276 or +201..."
+                      className="w-full rounded-xl border border-stone-200 px-3 py-2 text-ink"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-stone-700">Services *</label>
+                  {activeServices.length === 0 ? (
+                    <p className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-stone-500">
+                      Add at least one active service in the Services tab first.
+                    </p>
+                  ) : (
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50/60 p-2">
+                      {activeServices.map((svc) => {
+                        const checked = manualServiceIds.includes(svc.id);
+                        return (
+                          <label
+                            key={svc.id}
+                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition ${
+                              checked
+                                ? 'border-ink bg-white font-semibold text-ink'
+                                : 'border-transparent hover:bg-white/70 text-stone-700'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setManualConflicts([]);
+                                  setManualAllowOverride(false);
+                                  setManualServiceIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, svc.id]
+                                      : prev.filter((id) => id !== svc.id),
+                                  );
+                                }}
+                              />
+                              <span>{svc.title}</span>
+                            </span>
+                            <span className="text-[11px] text-stone-500 tabular-nums">
+                              {provider.currencyMode === 'SDG'
+                                ? svc.priceSdg > 0
+                                  ? formatCurrency(svc.priceSdg, 'SDG')
+                                  : 'Quoted'
+                                : svc.priceEgp > 0
+                                  ? formatCurrency(svc.priceEgp, 'EGP')
+                                  : 'Quoted'}{' '}
+                              · {svc.durationMinutes}m
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {manualQuote && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-[11px] text-stone-700">
+                    <span>
+                      Duration: <b>{manualQuote.totalDurationMinutes}m</b>
+                    </span>
+                    <span>
+                      Total: <b>{formatCurrency(manualQuote.totalPrice, manualQuote.currency)}</b> · Deposit:{' '}
+                      <b>{formatCurrency(manualQuote.depositRequired, manualQuote.currency)}</b>
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block font-medium text-stone-700">Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={manualDate}
+                      onChange={(e) => {
+                        setManualDate(e.target.value);
+                        setManualConflicts([]);
+                        setManualAllowOverride(false);
+                      }}
+                      className="w-full rounded-xl border border-stone-200 px-3 py-2 text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-stone-700">Start Time *</label>
+                    <input
+                      type="time"
+                      required
+                      value={manualTime}
+                      onChange={(e) => {
+                        setManualTime(e.target.value);
+                        setManualConflicts([]);
+                        setManualAllowOverride(false);
+                      }}
+                      className="w-full rounded-xl border border-stone-200 px-3 py-2 text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-stone-700">Specialist</label>
+                    <select
+                      value={manualStaffId}
+                      onChange={(e) => {
+                        setManualStaffId(e.target.value);
+                        setManualConflicts([]);
+                        setManualAllowOverride(false);
+                      }}
+                      className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
+                    >
+                      <option value="any">Any Available (Auto)</option>
+                      {getEligibleStaffForServices(activeStaff, manualSelectedServices).map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.displayName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-medium text-stone-700">Booking Status</label>
+                    <select
+                      value={manualBookingStatus}
+                      onChange={(e) =>
+                        setManualBookingStatus(e.target.value === 'pending' ? 'pending' : 'confirmed')
+                      }
+                      className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
+                    >
+                      <option value="confirmed">Confirmed</option>
+                      <option value="pending">Pending</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-stone-700">Deposit Status</label>
+                    <select
+                      value={manualDepositStatus}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setManualDepositStatus(
+                          v === 'verified' || v === 'pending_review' ? v : 'unpaid',
+                        );
+                      }}
+                      className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
+                    >
+                      <option value="unpaid">Unpaid / Collect later</option>
+                      <option value="verified">Deposit Verified / Paid</option>
+                      <option value="pending_review">Pending Review</option>
+                    </select>
+                  </div>
+                </div>
+
+                {provider.offersHomeService && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block font-medium text-stone-700">Location</label>
+                      <select
+                        value={manualLocationMode}
+                        onChange={(e) =>
+                          setManualLocationMode(e.target.value === 'home' ? 'home' : 'studio')
+                        }
+                        className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
+                      >
+                        <option value="studio">At Studio</option>
+                        <option value="home">Home Visit</option>
+                      </select>
+                    </div>
+                    {manualLocationMode === 'home' && (
+                      <div>
+                        <label className="mb-1 block font-medium text-stone-700">Client Address</label>
+                        <input
+                          value={manualAddress}
+                          onChange={(e) => setManualAddress(e.target.value)}
+                          placeholder="Street, building, floor..."
+                          className="w-full rounded-xl border border-stone-200 px-3 py-2 text-ink"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid gap-3 sm:grid-cols-2 items-center">
+                  <label className="flex items-center gap-2 font-medium text-stone-700">
+                    <input
+                      type="checkbox"
+                      checked={manualGenerateQr}
+                      onChange={(e) => setManualGenerateQr(e.target.checked)}
+                    />
+                    Generate QR check-in pass link
+                  </label>
+                  <input
+                    value={manualNotes}
+                    onChange={(e) => setManualNotes(e.target.value)}
+                    placeholder="Optional notes..."
+                    className="w-full rounded-xl border border-stone-200 px-3 py-2 text-ink"
+                  />
+                </div>
+
+                {manualConflicts.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-950">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <AlertTriangle size={14} className="text-amber-700" />
+                      Slot conflict detected on {manualDate} at {manualTime}
+                    </div>
+                    <ul className="space-y-1 pl-4 text-[11px] list-disc">
+                      {manualConflicts.map((c) => (
+                        <li key={c.id}>
+                          <b>{c.clientName}</b> · {c.serviceSummary} ({c.startTime}–{c.endTime}
+                          {c.staffMemberName ? ` · ${c.staffMemberName}` : ''})
+                        </li>
+                      ))}
+                    </ul>
+                    <label className="flex items-center gap-2 pt-1 font-semibold text-amber-950">
+                      <input
+                        type="checkbox"
+                        checked={manualAllowOverride}
+                        onChange={(e) => setManualAllowOverride(e.target.checked)}
+                      />
+                      Override slot conflict and book anyway
+                    </label>
+                  </div>
+                )}
+
+                {manualError && manualConflicts.length === 0 && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">
+                    {manualError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setManualModalOpen(false)}
+                    className="rounded-xl border border-stone-200 px-4 py-2 font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={manualSubmitting || activeServices.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-ink px-4 py-2 font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    <Plus size={14} />
+                    {manualSubmitting
+                      ? 'Saving…'
+                      : manualConflicts.length > 0 && manualAllowOverride
+                        ? 'Override & Save Booking'
+                        : 'Save Manual Booking'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </section>
+  );
+}
+
+function LiveDmChatCard({
+  thread,
+  draft,
+  isSending,
+  isResuming,
+  feedback,
+  canManageBookings,
+  onDraftChange,
+  onClearFeedback,
+  onSend,
+  onResume,
+  onBook,
+}: {
+  thread: DmHandoffThread;
+  draft: string;
+  isSending: boolean;
+  isResuming: boolean;
+  feedback?: { kind: 'success' | 'error'; text: string };
+  canManageBookings: boolean;
+  onDraftChange: (val: string) => void;
+  onClearFeedback: () => void;
+  onSend?: (message: string) => Promise<void>;
+  onResume?: () => void;
+  onBook?: () => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const lastInboundIdRef = useRef<string | null>(null);
+  const onClearFeedbackRef = useRef(onClearFeedback);
+  onClearFeedbackRef.current = onClearFeedback;
+
+  const messages = useMemo(
+    () =>
+      thread.recentMessages && thread.recentMessages.length > 0
+        ? thread.recentMessages
+        : thread.lastMessageText
+          ? [
+              {
+                id: `${thread.id}_fallback`,
+                direction: 'inbound' as const,
+                senderRole: 'client' as const,
+                senderName: thread.senderName,
+                bodyText: thread.lastMessageText,
+                createdAt: thread.lastMessageAt,
+              },
+            ]
+          : [],
+    [thread.id, thread.lastMessageAt, thread.lastMessageText, thread.recentMessages, thread.senderName],
+  );
+
+  const lastMessageKey = messages.length > 0 ? `${messages.length}:${messages[messages.length - 1].id}` : '';
+  const latestInbound = useMemo(
+    () => [...messages].reverse().find((m) => m.direction === 'inbound') ?? null,
+    [messages],
+  );
+
+  // Auto-scroll to the bottom whenever new client replies or staff messages arrive
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [lastMessageKey]);
+
+  // Clear old "Sent via Instagram DM" status notice when a fresh client message arrives
+  useEffect(() => {
+    const latestId = latestInbound?.id ?? null;
+    if (lastInboundIdRef.current !== null && latestId && latestId !== lastInboundIdRef.current) {
+      onClearFeedbackRef.current();
+    }
+    lastInboundIdRef.current = latestId;
+  }, [latestInbound?.id]);
+
+  const handleLabel = thread.senderUsername ? `@${thread.senderUsername.replace(/^@+/, '')}` : '';
+
+  const submitDraft = () => {
+    if (!onSend || isSending || isResuming) return;
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    void onSend(trimmed);
+  };
+
+  return (
+    <div
+      className={`flex flex-col justify-between gap-3 rounded-xl border bg-white p-3.5 text-xs ${
+        thread.alertType === 'greeting_no_reply'
+          ? 'border-rose-300 ring-1 ring-rose-100'
+          : 'border-stone-200'
+      }`}
+    >
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-display text-base font-medium text-ink">
+                {thread.senderName}
+              </span>
+              {handleLabel && (
+                <span className="font-mono text-[11px] font-medium text-indigo-700">
+                  {handleLabel}
+                </span>
+              )}
+            </div>
+            <p className="font-mono text-[10px] text-stone-500">Sender ID: {thread.senderId}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" />
+              Live Chat
+            </span>
+            {thread.alertType === 'greeting_no_reply' ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-900">
+                <AlertTriangle size={10} /> No Reply After Greeting
+              </span>
+            ) : (
+              <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                AI Paused
+              </span>
+            )}
+          </div>
+        </div>
+
+        {thread.handoffReason && (
+          <p className="text-[11px] font-medium text-stone-500" dir="auto">
+            Flagged: &ldquo;{thread.handoffReason}&rdquo;
+          </p>
+        )}
+
+        <div
+          ref={scrollRef}
+          className="h-72 space-y-2 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50/80 p-3"
+        >
+          {messages.length === 0 ? (
+            <p className="py-12 text-center text-[11px] text-stone-400">
+              Waiting for client message...
+            </p>
+          ) : (
+            messages.map((msg) => {
+              const isOutbound = msg.direction === 'outbound';
+              const roleLabel =
+                msg.senderRole === 'staff'
+                  ? `Staff · ${msg.senderName || 'Team'}`
+                  : msg.senderRole === 'bot'
+                    ? 'Zahya AI'
+                    : thread.senderName || handleLabel || 'Client';
+              const timeLabel = (() => {
+                if (!msg.createdAt) return '';
+                const dt = new Date(msg.createdAt);
+                if (Number.isNaN(dt.getTime())) return '';
+                return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              })();
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${isOutbound ? 'items-end' : 'items-start'}`}
+                >
+                  <div
+                    className={`max-w-[90%] rounded-xl px-3 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap ${
+                      msg.senderRole === 'staff'
+                        ? 'bg-ink text-white shadow-sm'
+                        : msg.senderRole === 'bot'
+                          ? 'border border-stone-200 bg-stone-100 text-stone-700'
+                          : 'border border-stone-200 bg-white text-ink shadow-xs'
+                    }`}
+                    dir="auto"
+                  >
+                    <p>{msg.bodyText}</p>
+                  </div>
+                  <span className="mt-0.5 px-1 text-[10px] text-stone-400">
+                    {roleLabel}
+                    {timeLabel ? ` · ${timeLabel}` : ''}
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      <form
+        className="space-y-2 pt-0.5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitDraft();
+        }}
+      >
+        {onSend && (
+          <textarea
+            rows={2}
+            maxLength={900}
+            value={draft}
+            disabled={isSending || isResuming}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                submitDraft();
+              }
+            }}
+            placeholder="Chat live on Instagram DM… (Enter to send, Shift+Enter for new line)"
+            dir="auto"
+            className="field-input resize-none py-2 text-xs leading-snug"
+          />
+        )}
+
+        {feedback && (
+          <p
+            role="status"
+            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+              feedback.kind === 'error'
+                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            {feedback.text}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[10px] text-stone-400">
+            {onSend ? `${draft.length}/900` : ''}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onSend && (
+              <button
+                type="submit"
+                disabled={isSending || isResuming || !draft.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:brightness-90 disabled:opacity-50"
+              >
+                <Send size={11} />
+                {isSending ? 'Sending…' : 'Send DM'}
+              </button>
+            )}
+            {canManageBookings && onBook && (
+              <button
+                type="button"
+                onClick={onBook}
+                className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:bg-stone-50"
+              >
+                <Plus size={11} /> Book Client
+              </button>
+            )}
+            {onResume && (
+              <button
+                type="button"
+                disabled={isResuming || isSending}
+                onClick={onResume}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+              >
+                <Play size={11} />
+                {isResuming ? 'Resuming…' : 'Resume AI'}
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
+    </div>
   );
 }

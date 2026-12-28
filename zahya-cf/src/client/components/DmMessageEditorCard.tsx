@@ -3,9 +3,12 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ChevronDown,
   CornerDownLeft,
+  ExternalLink,
   Lock,
   MessageSquareText,
+  MousePointerClick,
   Plus,
   RotateCcw,
   Save,
@@ -17,7 +20,10 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   detectHardcodedSampleOverrides,
+  DM_BUTTON_TEMPLATE_KEYS,
   getDmTokenLabel,
+  LEGACY_DM_MESSAGE_KEYS,
+  OPTION_B_MESSAGE_KEYS,
   parseDmTemplateToBlocks,
   rebindSampleOverrideToToken,
   renderDmTemplateDetailed,
@@ -39,6 +45,18 @@ type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<R
 
 const QUICK_EMOJIS = ['✨', '💖', '📅', '⏰', '💳', '📍', '✅', '🎉', '🌸', '🙏'] as const;
 
+const STEP_BUTTON_MAP: Partial<Record<DmTemplateKey, readonly DmTemplateKey[]>> = {
+  welcome_menu: ['btn_book', 'btn_inquiry', 'btn_cancel'],
+  qr_confirm_dm: ['btn_open_qr'],
+};
+
+function normalizeButtonDraft(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 type CursorFocusTarget =
   | { kind: 'textarea' }
   | { kind: 'preview'; lineIdx: number; segIdx: number; pos: number };
@@ -54,9 +72,11 @@ export function DmMessageEditorCard({
 }) {
   const [data, setData] = useState<DmTemplatesApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedKey, setSelectedKey] = useState<DmTemplateKey>('greeting');
+  const [selectedKey, setSelectedKey] = useState<DmTemplateKey>('welcome_menu');
+  const [showLegacySteps, setShowLegacySteps] = useState(false);
   const [editLang, setEditLang] = useState<DmTemplateLang>('ar');
   const [draftText, setDraftText] = useState('');
+  const [buttonDrafts, setButtonDrafts] = useState<Partial<Record<DmTemplateKey, string>>>({});
   const [saving, setSaving] = useState(false);
   const [savingMode, setSavingMode] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -101,28 +121,93 @@ export function DmMessageEditorCard({
     ? activeOverride?.bodyText ?? activeSpec.defaults[editLang]
     : '';
 
+  const associatedButtonKeys = useMemo(
+    () => STEP_BUTTON_MAP[selectedKey] ?? [],
+    [selectedKey],
+  );
+
+  const associatedButtonSpecs = useMemo(() => {
+    if (!data) return [];
+    return associatedButtonKeys
+      .map((btnKey) => data.templates.find((t) => t.key === btnKey))
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
+  }, [data, associatedButtonKeys]);
+
+  const savedButtonMap = useMemo(() => {
+    const map: Partial<Record<DmTemplateKey, string>> = {};
+    for (const spec of associatedButtonSpecs) {
+      map[spec.key] = spec.overrides[editLang]?.bodyText ?? spec.defaults[editLang];
+    }
+    return map;
+  }, [associatedButtonSpecs, editLang]);
+
   useEffect(() => {
     setDraftText(savedOrDefaultText);
+    setButtonDrafts(savedButtonMap);
     setLocalError('');
     setManualOverrideAck(false);
     setUnlinkedOverrideHint(null);
     lastCursorRef.current = { kind: 'textarea' };
-  }, [savedOrDefaultText, selectedKey, editLang]);
+  }, [savedOrDefaultText, savedButtonMap, selectedKey, editLang]);
+
+  const associatedButtonsState = useMemo(() => {
+    return associatedButtonSpecs.map((spec) => {
+      const savedText = spec.overrides[editLang]?.bodyText ?? spec.defaults[editLang];
+      const defaultText = spec.defaults[editLang];
+      const draft = buttonDrafts[spec.key] ?? savedText;
+      const normalizedDraft = normalizeButtonDraft(draft);
+      const validation = validateAndSanitizeDmTemplate({
+        templateKey: spec.key,
+        lang: editLang,
+        bodyText: draft,
+      });
+      return {
+        spec,
+        savedText,
+        defaultText,
+        hasOverride: Boolean(spec.overrides[editLang]),
+        draft,
+        normalizedDraft,
+        charCount: Array.from(normalizedDraft).length,
+        isDirty: normalizedDraft !== savedText.trim(),
+        validation,
+      };
+    });
+  }, [associatedButtonSpecs, buttonDrafts, editLang]);
+
+  const hasAssociatedButtonOverride = useMemo(
+    () => associatedButtonsState.some((b) => b.hasOverride),
+    [associatedButtonsState],
+  );
+  const isAnyButtonDirty = useMemo(
+    () => associatedButtonsState.some((b) => b.isDirty),
+    [associatedButtonsState],
+  );
+  const firstInvalidButton = useMemo(
+    () => associatedButtonsState.find((b) => !b.validation.ok) ?? null,
+    [associatedButtonsState],
+  );
 
   const hasAnyOverride = useMemo(
     () => Boolean(data?.templates.some((t) => Boolean(t.overrides.en || t.overrides.ar))),
     [data],
   );
 
-  const isDirty = draftText.trim() !== savedOrDefaultText.trim();
+  const isMainDirty = draftText.trim() !== savedOrDefaultText.trim();
+  const isDirty = isMainDirty || isAnyButtonDirty;
   const clientValidation = useMemo(() => {
     if (!activeSpec) return null;
+    const activeServiceCount =
+      activeSpec.key === 'greeting'
+        ? (data?.previewContext.activeServices?.length ?? activeSpec.activeServiceCount ?? 0)
+        : 0;
     return validateAndSanitizeDmTemplate({
       templateKey: activeSpec.key,
       lang: editLang,
       bodyText: draftText,
+      activeServiceCount,
     });
-  }, [activeSpec, editLang, draftText]);
+  }, [activeSpec, editLang, draftText, data]);
 
   const missingCriticalTokens = useMemo(() => {
     if (!activeSpec) return [] as DmTemplateToken[];
@@ -132,6 +217,12 @@ export function DmMessageEditorCard({
   const previewValues = useMemo(() => {
     if (!data) return {};
     const ctx = data.previewContext;
+    const dynamicValues: Record<string, string> = {};
+    for (const svc of ctx.activeServices ?? []) {
+      dynamicValues[`service_${svc.index}`] = svc.title;
+      dynamicValues[`service_${svc.index}_price`] =
+        editLang === 'ar' ? svc.priceLabelAr : svc.priceLabelEn;
+    }
     return {
       client_name: ctx.clientName,
       store_name: ctx.storeName,
@@ -145,6 +236,7 @@ export function DmMessageEditorCard({
       deposit_amount: editLang === 'ar' ? ctx.depositAmountAr : ctx.depositAmountEn,
       payment_handles: editLang === 'ar' ? ctx.paymentHandlesAr : ctx.paymentHandlesEn,
       check_in_url: ctx.checkInUrl,
+      dynamicValues,
     };
   }, [data, editLang]);
 
@@ -358,7 +450,12 @@ export function DmMessageEditorCard({
   }
 
   function handleAttemptUnlockChip(lineIdx: number, segIdx: number, token: DmTemplateToken) {
-    const liveVal = String(previewValues[token as keyof typeof previewValues] ?? '').trim();
+    const dynMap = previewValues.dynamicValues as Record<string, string> | undefined;
+    const rawFromMap =
+      dynMap && token in dynMap
+        ? dynMap[token]
+        : previewValues[token as keyof typeof previewValues];
+    const liveVal = String(typeof rawFromMap === 'string' ? rawFromMap : '').trim();
     const fallbackText = liveVal && !liveVal.includes('\n') ? liveVal : token;
     const nextLines = parsedLines.map((l, idx) => {
       if (idx !== lineIdx) return l;
@@ -383,6 +480,7 @@ export function DmMessageEditorCard({
 
   function handleResetPreview() {
     setDraftText(savedOrDefaultText);
+    setButtonDrafts(savedButtonMap);
     setLocalError('');
     setManualOverrideAck(false);
     setUnlinkedOverrideHint(null);
@@ -390,11 +488,15 @@ export function DmMessageEditorCard({
 
   async function handleSave() {
     if (!activeSpec || saving) return;
-    if (clientValidation && !clientValidation.ok) {
+    if (isMainDirty && clientValidation && !clientValidation.ok) {
       setLocalError(clientValidation.error);
       return;
     }
-    if (overrideWarnings.length > 0 && !manualOverrideAck) {
+    if (firstInvalidButton && !firstInvalidButton.validation.ok) {
+      setLocalError(firstInvalidButton.validation.error);
+      return;
+    }
+    if (isMainDirty && overrideWarnings.length > 0 && !manualOverrideAck) {
       setLocalError(
         editLang === 'ar'
           ? 'يوجد نص ثابت بدلاً من متغير ديناميكي — أعد ربطه بالمتغير أو وافق على التعديل اليدوي أولاً.'
@@ -402,21 +504,34 @@ export function DmMessageEditorCard({
       );
       return;
     }
+    const pendingSaves: Array<{ templateKey: DmTemplateKey; bodyText: string }> = [];
+    if (isMainDirty) {
+      pendingSaves.push({ templateKey: activeSpec.key, bodyText: draftText });
+    }
+    for (const btn of associatedButtonsState) {
+      if (btn.isDirty) {
+        pendingSaves.push({ templateKey: btn.spec.key, bodyText: btn.draft });
+      }
+    }
+    if (pendingSaves.length === 0) return;
+
     setSaving(true);
     setLocalError('');
     onError('');
     try {
-      const res = await adminFetch('/api/admin/dm-templates', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          templateKey: activeSpec.key,
-          lang: editLang,
-          bodyText: draftText,
-        }),
-      });
-      const json = (await res.json().catch(() => ({}))) as { error?: string; bodyText?: string };
-      if (!res.ok) throw new Error(json.error || 'Could not save DM template.');
+      for (const item of pendingSaves) {
+        const res = await adminFetch('/api/admin/dm-templates', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            templateKey: item.templateKey,
+            lang: editLang,
+            bodyText: item.bodyText,
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { error?: string; bodyText?: string };
+        if (!res.ok) throw new Error(json.error || 'Could not save DM template.');
+      }
       setUnlinkedOverrideHint(null);
       setManualOverrideAck(false);
       await loadTemplates();
@@ -466,13 +581,31 @@ export function DmMessageEditorCard({
     setLocalError('');
     onError('');
     try {
-      const res = await adminFetch('/api/admin/dm-templates/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(all ? {} : { templateKey: activeSpec.key, lang: editLang }),
-      });
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) throw new Error(json.error || 'Could not reset template.');
+      if (all) {
+        const res = await adminFetch('/api/admin/dm-templates/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) throw new Error(json.error || 'Could not reset template.');
+      } else {
+        const keysToReset: DmTemplateKey[] = [];
+        if (activeOverride) keysToReset.push(activeSpec.key);
+        for (const btn of associatedButtonsState) {
+          if (btn.hasOverride) keysToReset.push(btn.spec.key);
+        }
+        if (keysToReset.length === 0) keysToReset.push(activeSpec.key);
+        for (const key of keysToReset) {
+          const res = await adminFetch('/api/admin/dm-templates/reset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ templateKey: key, lang: editLang }),
+          });
+          const json = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) throw new Error(json.error || 'Could not reset template.');
+        }
+      }
       setConfirmResetAll(false);
       setUnlinkedOverrideHint(null);
       setManualOverrideAck(false);
@@ -580,11 +713,25 @@ export function DmMessageEditorCard({
             </div>
           </div>
 
-          {/* Step tabs */}
-          <div className="flex flex-wrap gap-2">
-            {data.templates.map((tpl) => {
+          {/* Primary Instagram DM Sequence Tabs + Collapsible Legacy Text Steps */}
+          {(() => {
+            const buttonKeySet = new Set<DmTemplateKey>(DM_BUTTON_TEMPLATE_KEYS);
+            const optionBSet = new Set<DmTemplateKey>(OPTION_B_MESSAGE_KEYS);
+            const legacySet = new Set<DmTemplateKey>(LEGACY_DM_MESSAGE_KEYS);
+            const optionBTemplates = data.templates.filter(
+              (t) => optionBSet.has(t.key) && !buttonKeySet.has(t.key),
+            );
+            const legacyTemplates = data.templates.filter(
+              (t) => legacySet.has(t.key) && !buttonKeySet.has(t.key),
+            );
+            const isLegacyCustomized = legacyTemplates.some((t) => Boolean(t.overrides[editLang]));
+            const renderStepTab = (tpl: (typeof data.templates)[number]) => {
               const isSelected = tpl.key === selectedKey;
-              const hasCustom = Boolean(tpl.overrides[editLang]);
+              const childButtons = STEP_BUTTON_MAP[tpl.key] ?? [];
+              const hasButtonCustom = childButtons.some((bk) =>
+                Boolean(data.templates.find((x) => x.key === bk)?.overrides[editLang]),
+              );
+              const hasCustom = Boolean(tpl.overrides[editLang]) || hasButtonCustom;
               return (
                 <button
                   key={tpl.key}
@@ -605,8 +752,42 @@ export function DmMessageEditorCard({
                   )}
                 </button>
               );
-            })}
-          </div>
+            };
+            return (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {optionBTemplates.map(renderStepTab)}
+                  {legacyTemplates.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowLegacySteps((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                        showLegacySteps || legacySet.has(selectedKey)
+                          ? 'border-stone-400 bg-stone-100 text-ink'
+                          : 'border-dashed border-stone-300 bg-white text-stone-600 hover:bg-stone-50'
+                      }`}
+                    >
+                      <ChevronDown
+                        size={13}
+                        className={`transition-transform ${showLegacySteps || legacySet.has(selectedKey) ? 'rotate-180' : ''}`}
+                      />
+                      <span>
+                        {editLang === 'ar'
+                          ? `نصوص الإلغاء والقائمة النصية (${legacyTemplates.length})`
+                          : `Cancel Flow & Text Steps (${legacyTemplates.length})`}
+                      </span>
+                      {isLegacyCustomized && <span className="h-2 w-2 rounded-full bg-emerald-600" />}
+                    </button>
+                  )}
+                </div>
+                {(showLegacySteps || legacySet.has(selectedKey)) && legacyTemplates.length > 0 && (
+                  <div className="flex flex-wrap gap-2 rounded-xl border border-stone-200 bg-stone-50/70 p-2.5">
+                    {legacyTemplates.map(renderStepTab)}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid gap-5 lg:grid-cols-12">
             {/* Left: Structured Template Editor */}
@@ -615,32 +796,57 @@ export function DmMessageEditorCard({
                 <p className="text-xs text-stone-600" dir={editLang === 'ar' ? 'rtl' : 'ltr'}>
                   {editLang === 'ar' ? activeSpec.descriptionAr : activeSpec.descriptionEn}
                 </p>
-                {activeOverride && (
+                {(activeOverride || hasAssociatedButtonOverride) && (
                   <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
                     {editLang === 'ar' ? 'نسخة مخصصة' : 'Customized'}
                   </span>
                 )}
               </div>
 
-              <div>
-                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-stone-500">
-                  {editLang === 'ar' ? 'اضغط لإضافة متغير ديناميكي مقفول' : 'Insert Locked Live Data Chip'}
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {activeSpec.allowedTokens.map((chip) => (
-                    <button
-                      key={chip.token}
-                      type="button"
-                      onClick={() => insertTokenAtCursor(chip.token)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium text-stone-700 hover:border-ink hover:bg-stone-100"
-                    >
-                      <Lock size={10} className="text-stone-400" />
-                      <span>+ {editLang === 'ar' ? chip.labelAr : chip.labelEn}</span>
-                      <span className="font-mono text-[10px] text-stone-400">{`{${chip.token}}`}</span>
-                    </button>
-                  ))}
+              {activeSpec.allowedTokens.length > 0 && (
+                <div>
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-stone-500">
+                    {editLang === 'ar' ? 'اضغط لإضافة متغير ديناميكي مقفول' : 'Insert Locked Live Data Chip'}
+                  </p>
+                  {(() => {
+                    const staticChips = activeSpec.allowedTokens.filter(
+                      (c) => !/^service_\d+/.test(c.token),
+                    );
+                    const serviceChips = activeSpec.allowedTokens.filter((c) =>
+                      /^service_\d+/.test(c.token),
+                    );
+                    const renderChipBtn = (chip: (typeof activeSpec.allowedTokens)[number]) => (
+                      <button
+                        key={chip.token}
+                        type="button"
+                        onClick={() => insertTokenAtCursor(chip.token)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium text-stone-700 hover:border-ink hover:bg-stone-100"
+                      >
+                        <Lock size={10} className="text-stone-400" />
+                        <span>+ {editLang === 'ar' ? chip.labelAr : chip.labelEn}</span>
+                        <span className="font-mono text-[10px] text-stone-400">{`{${chip.token}}`}</span>
+                      </button>
+                    );
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-1.5">{staticChips.map(renderChipBtn)}</div>
+                        {serviceChips.length > 0 && (
+                          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-2">
+                            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-stone-500">
+                              {editLang === 'ar'
+                                ? `شرائح الخدمات الفردية (${Math.floor(serviceChips.length / 2)})`
+                                : `Per-service locked chips (${Math.floor(serviceChips.length / 2)} active)`}
+                            </p>
+                            <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                              {serviceChips.map(renderChipBtn)}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
-              </div>
+              )}
 
               {/* Quick Emoji & Line-Break Helpers */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2">
@@ -718,6 +924,81 @@ export function DmMessageEditorCard({
                   </span>
                 </div>
               </div>
+
+              {/* Interactive Instagram DM Button Labels (Meta 20-char cap) */}
+              {associatedButtonsState.length > 0 && (
+                <div className="rounded-xl border border-stone-200 bg-stone-50/80 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                      <MousePointerClick size={13} />
+                      {editLang === 'ar' ? 'نصوص الأزرار التفاعلية (بحد أقصى 20 حرفاً)' : 'Interactive Button Labels (Max 20 chars)'}
+                    </span>
+                    <span className="text-[10.5px] text-stone-500">
+                      {editLang === 'ar' ? 'حد إنستغرام الرسمي' : 'Meta IG Limit'}
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {associatedButtonsState.map((btn) => {
+                      const overLimit = btn.charCount > btn.spec.maxLength;
+                      return (
+                        <div key={btn.spec.key} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <label
+                              htmlFor={`dm-btn-${btn.spec.key}`}
+                              className="font-medium text-stone-700"
+                            >
+                              {editLang === 'ar' ? btn.spec.labelAr : btn.spec.labelEn}
+                            </label>
+                            <span
+                              className={`font-mono font-semibold ${
+                                overLimit || !btn.validation.ok
+                                  ? 'text-rose-600'
+                                  : btn.charCount >= btn.spec.maxLength - 2
+                                    ? 'text-amber-600'
+                                    : 'text-stone-500'
+                              }`}
+                            >
+                              {btn.charCount} / {btn.spec.maxLength}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              id={`dm-btn-${btn.spec.key}`}
+                              type="text"
+                              dir={editLang === 'ar' ? 'rtl' : 'ltr'}
+                              value={btn.draft}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setButtonDrafts((prev) => ({ ...prev, [btn.spec.key]: val }));
+                                setLocalError('');
+                              }}
+                              className={`field-input h-9 flex-1 text-xs ${
+                                overLimit || !btn.validation.ok ? 'border-rose-400 focus:border-rose-500' : ''
+                              }`}
+                            />
+                            {btn.draft.trim() !== btn.defaultText && (
+                              <button
+                                type="button"
+                                title={editLang === 'ar' ? 'استعادة النص الافتراضي للزر' : 'Reset button text to default'}
+                                onClick={() => {
+                                  setButtonDrafts((prev) => ({ ...prev, [btn.spec.key]: btn.defaultText }));
+                                  setLocalError('');
+                                }}
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-stone-200 bg-white text-stone-500 hover:bg-stone-100 hover:text-ink"
+                              >
+                                <RotateCcw size={12} />
+                              </button>
+                            )}
+                          </div>
+                          {!btn.validation.ok && (
+                            <p className="text-[11px] font-medium text-rose-600">{btn.validation.error}</p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Hardcoded Sample Value Guardrail Warning */}
               {overrideWarnings.length > 0 && (
@@ -803,8 +1084,9 @@ export function DmMessageEditorCard({
                     saving ||
                     resetting ||
                     !isDirty ||
-                    (clientValidation ? !clientValidation.ok : false) ||
-                    (overrideWarnings.length > 0 && !manualOverrideAck)
+                    (isMainDirty && clientValidation ? !clientValidation.ok : false) ||
+                    Boolean(firstInvalidButton) ||
+                    (isMainDirty && overrideWarnings.length > 0 && !manualOverrideAck)
                   }
                   onClick={() => void handleSave()}
                   className="primary-button min-h-10 bg-ink px-4 py-2 text-xs disabled:opacity-50"
@@ -815,11 +1097,11 @@ export function DmMessageEditorCard({
                       ? 'جارٍ الحفظ…'
                       : 'Saving…'
                     : editLang === 'ar'
-                      ? 'حفظ الرسالة'
-                      : 'Save Message'}
+                      ? 'حفظ التغييرات'
+                      : 'Save Changes'}
                 </button>
 
-                {activeOverride && (
+                {(activeOverride || hasAssociatedButtonOverride) && (
                   <button
                     type="button"
                     disabled={saving || resetting}
@@ -827,7 +1109,7 @@ export function DmMessageEditorCard({
                     className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-stone-200 px-3 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
                   >
                     <RotateCcw size={13} />
-                    {editLang === 'ar' ? 'استعادة الافتراضي لهذه الرسالة' : 'Reset Step to Default'}
+                    {editLang === 'ar' ? 'استعادة الافتراضي لهذه الخطوة' : 'Reset Step to Default'}
                   </button>
                 )}
 
@@ -931,9 +1213,12 @@ export function DmMessageEditorCard({
                             >
                               {line.segments.map((seg, segIdx) => {
                                 if (seg.kind === 'token') {
-                                  const rawSample = String(
-                                    previewValues[seg.token as keyof typeof previewValues] ?? '',
-                                  ).trim();
+                                  const dynMap = previewValues.dynamicValues as Record<string, string> | undefined;
+                                  const rawField =
+                                    dynMap && seg.token in dynMap
+                                      ? dynMap[seg.token]
+                                      : previewValues[seg.token as keyof typeof previewValues];
+                                  const rawSample = String(typeof rawField === 'string' ? rawField : '').trim();
                                   const isBlockVal = rawSample.includes('\n');
                                   const label = getDmTokenLabel(seg.token, editLang);
 
@@ -1147,6 +1432,33 @@ export function DmMessageEditorCard({
                               </div>
                             ))}
                           </div>
+                        </div>
+                      )}
+
+                      {/* Live interactive IG DM button stack preview */}
+                      {associatedButtonsState.length > 0 && (
+                        <div className="mt-2 space-y-1.5 border-t border-stone-200/80 pt-2">
+                          {associatedButtonsState.map((btn) => {
+                            const isUrlBtn = btn.spec.key === 'btn_book' || btn.spec.key === 'btn_open_qr';
+                            const labelText =
+                              btn.normalizedDraft || btn.defaultText;
+                            return (
+                              <button
+                                key={btn.spec.key}
+                                type="button"
+                                onClick={() => {
+                                  const el = document.getElementById(`dm-btn-${btn.spec.key}`);
+                                  el?.focus();
+                                }}
+                                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2 text-center text-[12px] font-semibold text-ink shadow-2xs transition hover:border-ink hover:bg-stone-100"
+                              >
+                                <span className="truncate" style={{ unicodeBidi: 'plaintext' }}>
+                                  {labelText}
+                                </span>
+                                {isUrlBtn && <ExternalLink size={11} className="shrink-0 text-stone-400" />}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
