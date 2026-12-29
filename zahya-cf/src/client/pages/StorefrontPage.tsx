@@ -570,7 +570,7 @@ export function StorefrontPage({
                     {provider.name}
                   </h1>
                   {provider.tagline && (
-                    <p className="mt-1 line-clamp-1 text-xs text-stone-500 sm:text-sm">
+                    <p className="mt-1 line-clamp-2 text-xs text-stone-500 sm:line-clamp-none sm:text-sm">
                       {provider.tagline}
                     </p>
                   )}
@@ -790,7 +790,7 @@ export function StorefrontPage({
                               <span className="inline-flex items-center gap-1 rounded-full bg-amber-950/90 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-sm">
                                 <Tag size={10} /> {offer.badgeLabel || (lang === 'ar' ? 'عرض' : 'Offer')}
                               </span>
-                              {savings !== null && (
+                              {savings !== null && !(offer.badgeLabel && /\d+\s*%/.test(offer.badgeLabel)) && (
                                 <span className="rounded-full bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white">
                                   -{savings}%
                                 </span>
@@ -833,7 +833,7 @@ export function StorefrontPage({
                                   )}
                                 </div>
                                 {mainLine && dep > 0 && (
-                                  <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
+                                  <span className="shrink-0 whitespace-nowrap rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
                                     {t.deposit} {formatCurrency(dep, mainLine.currency)}
                                   </span>
                                 )}
@@ -1004,7 +1004,7 @@ export function StorefrontPage({
                                   {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
                                 </span>
                                 {mainLine && dep > 0 && (
-                                  <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
+                                  <span className="shrink-0 whitespace-nowrap rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
                                     {t.deposit} {formatCurrency(dep, mainLine.currency)}
                                   </span>
                                 )}

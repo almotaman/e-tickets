@@ -1,6 +1,8 @@
+import { useId } from 'react';
 import type { DmChannelPlatform } from '../../shared/types.ts';
 
 export function InstagramBrandIcon({ size = 16, className = '' }: { size?: number; className?: string }) {
+  const gradId = `zahya-ig-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
     <svg
       width={size}
@@ -11,13 +13,13 @@ export function InstagramBrandIcon({ size = 16, className = '' }: { size?: numbe
       className={`shrink-0 ${className}`}
     >
       <defs>
-        <linearGradient id="zahya-ig-grad" x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse">
+        <linearGradient id={gradId} x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#FD5949" />
           <stop offset="45%" stopColor="#D6249F" />
           <stop offset="100%" stopColor="#285AEB" />
         </linearGradient>
       </defs>
-      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="url(#zahya-ig-grad)" />
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill={`url(#${gradId})`} />
       <rect x="5.75" y="5.75" width="12.5" height="12.5" rx="3.75" stroke="#FFFFFF" strokeWidth="1.75" />
       <circle cx="12" cy="12" r="3.1" stroke="#FFFFFF" strokeWidth="1.75" />
       <circle cx="15.8" cy="8.2" r="1.05" fill="#FFFFFF" />

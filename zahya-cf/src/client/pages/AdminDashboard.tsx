@@ -821,20 +821,22 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               Store <ExternalLink size={12} />
             </a>
           </div>
-          <div className="flex items-center justify-between px-1 pt-1">
-            <div className="flex items-center gap-2">
+          <div className="space-y-2 border-t border-stone-100 pt-2">
+            <div className="flex items-center justify-between gap-2 px-1">
               <ThemeButton />
+              <button
+                type="button"
+                onClick={() => void logout()}
+                aria-label="Sign out"
+                title="Sign out"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 px-3 text-xs font-semibold text-stone-600 hover:bg-stone-50 hover:text-ink"
+              >
+                <LogOut size={14} /> Sign out
+              </button>
+            </div>
+            <div className="flex items-center justify-start px-1">
               <ScopedUserMenu />
             </div>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              aria-label="Sign out"
-              title="Sign out"
-              className="grid h-9 w-9 place-items-center rounded-xl border border-stone-200 text-stone-500 hover:bg-stone-50 hover:text-ink"
-            >
-              <LogOut size={15} />
-            </button>
           </div>
         </div>
       </aside>
@@ -871,18 +873,6 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(publicUrl);
-                setCopiedLink(true);
-                setTimeout(() => setCopiedLink(false), 1800);
-              }}
-              aria-label="Copy store link"
-              className="grid h-9 w-9 place-items-center rounded-xl border border-stone-200 bg-stone-50 text-ink"
-            >
-              {copiedLink ? <Check size={15} className="text-emerald-600" /> : <Copy size={15} />}
-            </button>
             <a
               href={`/${provider.slug}`}
               target="_blank"
@@ -956,6 +946,18 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                     <ShieldCheck size={13} /> Superadmin
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(publicUrl);
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 1800);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-ink"
+                >
+                  {copiedLink ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                  {copiedLink ? 'Copied' : 'Copy link'}
+                </button>
                 <button
                   type="button"
                   onClick={() => void logout()}

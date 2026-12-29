@@ -1233,7 +1233,9 @@ export function DmMessageEditorCard({
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-xs font-semibold text-ink">{data.previewContext.storeName}</p>
-                      <p className="text-[10px] text-stone-500">Instagram DM</p>
+                      <p className="text-[10px] text-stone-500">
+                        {channel === 'whatsapp' ? 'WhatsApp Business' : 'Instagram DM'}
+                      </p>
                     </div>
                   </div>
                   <span className="h-2 w-2 rounded-full bg-emerald-500" title="Auto-reply active" />

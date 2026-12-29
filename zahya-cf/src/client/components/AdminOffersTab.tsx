@@ -555,7 +555,7 @@ export function AdminOffersTab({
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-950">
                       <Tag size={10} /> {offer.badgeLabel || 'Offer'}
                     </span>
-                    {pct !== null && (
+                    {pct !== null && !(offer.badgeLabel && /\d+\s*%/.test(offer.badgeLabel)) && (
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
                         -{pct}%
                       </span>
