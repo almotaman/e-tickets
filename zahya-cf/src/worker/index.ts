@@ -20,6 +20,7 @@ import {
   loadTeamDashboardData,
 } from './teamAdmin.ts';
 import {
+  handleAdminCrmRoutes,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
   handleAdminIgGrowthRoutes,
@@ -1103,6 +1104,11 @@ export default {
           const stored = await storeUploadedImageInD1(env.DB, authedProvider.id, fileEntry);
           if (!stored.ok) return json({ error: stored.error }, 400);
           return json({ imageUrl: stored.url }, 201);
+        }
+
+        if (path.startsWith('/api/admin/crm')) {
+          const handled = await handleAdminCrmRoutes(request, env, auth, path, method, bumpSyncVersion);
+          if (handled) return handled;
         }
 
         if (path.startsWith('/api/admin/dm-handoffs')) {

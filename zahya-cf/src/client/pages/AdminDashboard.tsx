@@ -8,10 +8,9 @@ import {
   ExternalLink,
   Gift,
   Images,
-  Instagram,
+  Inbox,
   Link2,
   LogOut,
-  MessageCircle,
   Pencil,
   Plus,
   Scissors,
@@ -26,9 +25,11 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { AdminCrmTab, type CrmSubTab } from '../components/AdminCrmTab.tsx';
 import {
   AdminScheduleCalendar,
   type BookingMutationAction,
+  type ExternalManualBookingPrefill,
   type ManualBookingConflict,
   type ManualBookingInput,
   type ManualBookingResult,
@@ -38,9 +39,6 @@ import { AdminOffersTab } from '../components/AdminOffersTab.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
 import { CurrencyPicker } from '../components/CurrencyControls.tsx';
-import { DmMessageEditorCard } from '../components/DmMessageEditorCard.tsx';
-import { IgGrowthPanel } from '../components/IgGrowthPanel.tsx';
-import { InstagramConnectCard } from '../components/InstagramConnectCard.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
@@ -70,13 +68,12 @@ import type {
 
 type Tab =
   | 'bookings'
+  | 'crm'
   | 'analytics'
   | 'services'
   | 'offers'
   | 'portfolio'
   | 'team'
-  | 'instagram'
-  | 'whatsapp'
   | 'ai'
   | 'settings';
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -118,16 +115,24 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   });
   const [tab, setTab] = useState<Tab>(() => {
     const q = new URLSearchParams(window.location.search);
-    if (q.get('wa') === 'connected' || q.get('tab') === 'whatsapp') return 'whatsapp';
-    if (q.get('ig') === 'connected' || q.get('accountId') || q.get('profileId')) return 'instagram';
+    if (
+      q.get('wa') === 'connected' ||
+      q.get('tab') === 'whatsapp' ||
+      q.get('ig') === 'connected' ||
+      q.get('tab') === 'instagram' ||
+      q.get('tab') === 'crm' ||
+      q.get('accountId') ||
+      q.get('profileId')
+    ) {
+      return 'crm';
+    }
     const t = q.get('tab');
     if (
+      t === 'analytics' ||
       t === 'services' ||
       t === 'offers' ||
       t === 'portfolio' ||
       t === 'team' ||
-      t === 'instagram' ||
-      t === 'whatsapp' ||
       t === 'ai' ||
       t === 'settings'
     ) {
@@ -135,6 +140,31 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     }
     return 'bookings';
   });
+  const [crmSubTab, setCrmSubTab] = useState<CrmSubTab>(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (
+      q.get('wa') === 'connected' ||
+      q.get('ig') === 'connected' ||
+      q.get('tab') === 'whatsapp' ||
+      q.get('tab') === 'instagram' ||
+      q.get('accountId') ||
+      q.get('profileId')
+    ) {
+      return 'connections';
+    }
+    return 'inbox';
+  });
+  const [crmPlatform, setCrmPlatform] = useState<'whatsapp' | 'instagram'>(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('wa') === 'connected' || q.get('tab') === 'whatsapp') return 'whatsapp';
+    if (q.get('ig') === 'connected' || q.get('tab') === 'instagram' || q.get('accountId') || q.get('profileId')) {
+      return 'instagram';
+    }
+    return 'whatsapp';
+  });
+  const [crmNeedsHumanCount, setCrmNeedsHumanCount] = useState<number>(0);
+  const [syncPulseKey, setSyncPulseKey] = useState<number>(0);
+  const [externalManualPrefill, setExternalManualPrefill] = useState<ExternalManualBookingPrefill | null>(null);
   const [loading, setLoading] = useState(true);
   const [noStoreForClerk, setNoStoreForClerk] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -193,11 +223,13 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
         setRoles(data.roles ?? []);
         setTeam(data.team ?? []);
         setDmHandoffs(data.dmHandoffs ?? []);
+        setCrmNeedsHumanCount((data.dmHandoffs ?? []).length);
         setServices(data.services);
         setOffers(data.offers ?? []);
         setPortfolio(data.portfolio);
         setBookings(data.bookings);
         syncVersionRef.current = typeof data.syncVersion === 'number' ? data.syncVersion : syncVersionRef.current;
+        setSyncPulseKey((n) => n + 1);
         setLastSyncedAt(Date.now());
 
         if (seenBookingIdsRef.current === null) {
@@ -247,7 +279,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     void load();
   }, [load]);
 
-  const hasActiveLiveChat = dmHandoffs.length > 0;
+  const hasActiveLiveChat = dmHandoffs.length > 0 || tab === 'crm';
 
   useEffect(() => {
     let bc: BroadcastChannel | null = null;
@@ -311,10 +343,12 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   );
 
   const availableTabs = useMemo(() => {
+    const crmLabel = crmNeedsHumanCount > 0 ? `CRM (${crmNeedsHumanCount})` : 'CRM';
     const items: Array<[Tab, string, typeof CalendarDays]> = [];
     if (can('view_schedule') || can('manage_bookings')) {
       items.push(['bookings', `Schedule (${activeBookingsCount})`, CalendarDays]);
     }
+    items.push(['crm', crmLabel, Inbox]);
     if (can('manage_settings')) {
       items.push(['analytics', 'Analytics', BarChart3]);
     }
@@ -329,13 +363,11 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       items.push(['team', `Team (${team.length})`, Users]);
     }
     if (can('manage_settings')) {
-      items.push(['instagram', 'Instagram', Instagram]);
-      items.push(['whatsapp', 'WhatsApp', MessageCircle]);
       items.push(['ai', 'Connect AI', Bot]);
       items.push(['settings', 'Settings', Settings]);
     }
     return items;
-  }, [activeBookingsCount, can, offers.length, portfolio.length, services.length, team.length]);
+  }, [activeBookingsCount, can, crmNeedsHumanCount, offers.length, portfolio.length, services.length, team.length]);
 
   useEffect(() => {
     if (availableTabs.length > 0 && !availableTabs.some(([id]) => id === tab)) {
@@ -727,6 +759,48 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             onResumeDmHandoff={resumeDmHandoff}
             onSendDmHandoffReply={sendDmHandoffReply}
             onRedeemQr={redeemQrToken}
+            externalManualPrefill={externalManualPrefill}
+            onOpenCrmInbox={() => {
+              setCrmSubTab('inbox');
+              setTab('crm');
+            }}
+          />
+        )}
+
+        {tab === 'crm' && (
+          <AdminCrmTab
+            provider={provider}
+            services={services}
+            offers={offers}
+            teamMembers={team}
+            canManageSettings={can('manage_settings')}
+            canManageBookings={can('manage_bookings')}
+            syncPulseKey={syncPulseKey}
+            initialSubTab={crmSubTab}
+            initialPlatform={crmPlatform}
+            igCallback={igCallback}
+            waCallback={waCallback}
+            igSyncQuery={igSyncQuery}
+            igRuleDraft={igRuleDraft}
+            onClearIgRuleDraft={() => setIgRuleDraft(null)}
+            onOpenUpgrade={(feature) =>
+              navigate(feature ? `/admin/upgrade?feature=${encodeURIComponent(feature)}` : '/admin/upgrade')
+            }
+            adminFetch={adminFetch}
+            onMutateBooking={mutateBooking}
+            onBookFromCrm={(prefill) => {
+              setExternalManualPrefill({ ...prefill, nonce: Date.now() });
+              setTab('bookings');
+            }}
+            onSaved={async (msg) => {
+              setIgCallback(false);
+              setWaCallback(false);
+              setNotice(msg);
+              broadcastLiveChange();
+              await load({ silent: true });
+            }}
+            onError={setError}
+            onNeedsHumanCountChange={setCrmNeedsHumanCount}
           />
         )}
 
@@ -777,7 +851,9 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             onError={setError}
             onLaunchIgPromo={(offer, triggerType) => {
               setIgRuleDraft({ offer, triggerType, nonce: Date.now() });
-              setTab('instagram');
+              setCrmSubTab('automation');
+              setCrmPlatform('instagram');
+              setTab('crm');
             }}
           />
         )}
@@ -806,44 +882,6 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             adminFetch={adminFetch}
             uploadMedia={uploadMediaFile}
             onSaved={async (msg) => {
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-          />
-        )}
-
-        {tab === 'instagram' && can('manage_settings') && (
-          <InstagramTab
-            provider={provider}
-            offers={offers}
-            services={services}
-            igRuleDraft={igRuleDraft}
-            onClearIgRuleDraft={() => setIgRuleDraft(null)}
-            igCallback={igCallback}
-            igSyncQuery={igSyncQuery}
-            onOpenUpgrade={() => navigate('/admin/upgrade?feature=instagram')}
-            adminFetch={adminFetch}
-            onSaved={async (msg) => {
-              setIgCallback(false);
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-          />
-        )}
-
-        {tab === 'whatsapp' && can('manage_settings') && (
-          <WhatsAppTab
-            provider={provider}
-            waCallback={waCallback}
-            waSyncQuery={igSyncQuery}
-            onOpenUpgrade={() => navigate('/admin/upgrade?feature=whatsapp')}
-            adminFetch={adminFetch}
-            onSaved={async (msg) => {
-              setWaCallback(false);
               setNotice(msg);
               broadcastLiveChange();
               await load({ silent: true });
@@ -1533,234 +1571,6 @@ function PortfolioTab({
           );
         })}
       </div>
-    </div>
-  );
-}
-
-function InstagramTab({
-  provider,
-  offers,
-  services,
-  igRuleDraft,
-  onClearIgRuleDraft,
-  igCallback,
-  igSyncQuery,
-  onOpenUpgrade,
-  adminFetch,
-  onSaved,
-  onError,
-}: {
-  provider: Provider;
-  offers: Service[];
-  services: Service[];
-  igRuleDraft: { offer: Service; triggerType: IgAutomationTriggerType; nonce: number } | null;
-  onClearIgRuleDraft: () => void;
-  igCallback: boolean;
-  igSyncQuery: string;
-  onOpenUpgrade: () => void;
-  adminFetch: AuthedFetcher;
-  onSaved: (msg: string) => Promise<void>;
-  onError: (msg: string) => void;
-}) {
-  const [greetingFollowupMinutes, setGreetingFollowupMinutes] = useState(
-    String(provider.greetingFollowupMinutes ?? 5),
-  );
-  const [savingDelay, setSavingDelay] = useState(false);
-
-  async function saveDelay(e: FormEvent) {
-    e.preventDefault();
-    if (savingDelay) return;
-    setSavingDelay(true);
-    onError('');
-    try {
-      const minutes = Math.min(1440, Math.max(0, Math.round(Number(greetingFollowupMinutes) || 0)));
-      const res = await adminFetch('/api/admin/provider', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ greetingFollowupMinutes: minutes }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Could not update DM alert delay.');
-      await onSaved('Instagram DM follow-up delay updated!');
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Save failed.');
-    } finally {
-      setSavingDelay(false);
-    }
-  }
-
-  return (
-    <div className="space-y-6">
-      <InstagramConnectCard
-        storeName={provider.name}
-        platform="instagram"
-        isPro={isProviderProActive(provider)}
-        proExpiresAt={provider.proExpiresAt}
-        onOpenUpgrade={onOpenUpgrade}
-        adminFetch={adminFetch}
-        igCallback={igCallback}
-        igSyncQuery={igSyncQuery}
-        onStatusChanged={onSaved}
-        onError={onError}
-      />
-
-      <IgGrowthPanel
-        provider={provider}
-        offers={offers}
-        services={services}
-        isPro={isProviderProActive(provider)}
-        initialRuleDraft={igRuleDraft}
-        onClearInitialRuleDraft={onClearIgRuleDraft}
-        onOpenUpgrade={onOpenUpgrade}
-        adminFetch={adminFetch}
-        onSaved={onSaved}
-        onError={onError}
-        autoMessagesExtra={
-          <form onSubmit={saveDelay} className="border-t border-stone-200 pt-5 space-y-3 text-xs">
-            <div>
-              <label className="block text-sm font-semibold text-ink">
-                Instagram DM no-reply handoff alert delay (minutes)
-              </label>
-              <p className="mt-1 text-xs leading-5 text-stone-600">
-                When a client receives the greeting menu on Instagram DM and does not pick a service within this many minutes, Zahya alerts you in Schedule (set to 0 to turn off).
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                type="number"
-                min={0}
-                max={1440}
-                value={greetingFollowupMinutes}
-                onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-                className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-2 text-ink"
-              />
-              <button type="submit" disabled={savingDelay} className="primary-button bg-ink text-xs">
-                {savingDelay ? 'Saving…' : 'Save Alert Delay'}
-              </button>
-            </div>
-          </form>
-        }
-      />
-    </div>
-  );
-}
-
-function WhatsAppTab({
-  provider,
-  waCallback,
-  waSyncQuery,
-  onOpenUpgrade,
-  adminFetch,
-  onSaved,
-  onError,
-}: {
-  provider: Provider;
-  waCallback: boolean;
-  waSyncQuery: string;
-  onOpenUpgrade: () => void;
-  adminFetch: AuthedFetcher;
-  onSaved: (msg: string) => Promise<void>;
-  onError: (msg: string) => void;
-}) {
-  const [greetingFollowupMinutes, setGreetingFollowupMinutes] = useState(
-    String(provider.greetingFollowupMinutes ?? 5),
-  );
-  const [savingDelay, setSavingDelay] = useState(false);
-
-  async function saveDelay(e: FormEvent) {
-    e.preventDefault();
-    if (savingDelay) return;
-    setSavingDelay(true);
-    onError('');
-    try {
-      const minutes = Math.min(1440, Math.max(0, Math.round(Number(greetingFollowupMinutes) || 0)));
-      const res = await adminFetch('/api/admin/provider', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ greetingFollowupMinutes: minutes }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Could not update DM alert delay.');
-      await onSaved('WhatsApp follow-up delay updated!');
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Save failed.');
-    } finally {
-      setSavingDelay(false);
-    }
-  }
-
-  return (
-    <div className="space-y-6">
-      <InstagramConnectCard
-        storeName={provider.name}
-        platform="whatsapp"
-        isPro={isProviderProActive(provider)}
-        proExpiresAt={provider.proExpiresAt}
-        onOpenUpgrade={onOpenUpgrade}
-        adminFetch={adminFetch}
-        igCallback={waCallback}
-        igSyncQuery={waSyncQuery}
-        onStatusChanged={onSaved}
-        onError={onError}
-      />
-
-      <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 space-y-3">
-        <h3 className="font-display text-lg font-medium">How WhatsApp Business Automation Works</h3>
-        <div className="grid gap-3 text-xs text-stone-600 sm:grid-cols-3">
-          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-            <p className="font-semibold text-ink">1. 3 Green Buttons -&gt; Direct Booking</p>
-            <p>
-              Clients get 3 WhatsApp Quick Reply buttons (<b>Book Now</b> opens your Zahya booking page, plus <b>Questions</b> and <b>Cancel / Reschedule</b>).
-            </p>
-          </div>
-          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-            <p className="font-semibold text-ink">2. Auto Submission &amp; QR Button</p>
-            <p>
-              When a client submits a booking or sends a receipt, they get confirmation right in WhatsApp — and once you confirm, Zahya sends their <b>Open QR Pass</b> button!
-            </p>
-          </div>
-          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-            <p className="font-semibold text-ink">3. Keep Calls &amp; Phone App</p>
-            <p>
-              With Meta Coexistence QR onboarding, regular calls and manual WhatsApp Business chats on your phone continue working alongside Zahya.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 space-y-6">
-        <DmMessageEditorCard
-          embedded
-          channel="whatsapp"
-          adminFetch={adminFetch}
-          onSaved={onSaved}
-          onError={onError}
-        />
-
-        <form onSubmit={saveDelay} className="border-t border-stone-200 pt-5 space-y-3 text-xs">
-          <div>
-            <label className="block text-sm font-semibold text-ink">
-              DM no-reply handoff alert delay (minutes)
-            </label>
-            <p className="mt-1 text-xs leading-5 text-stone-600">
-              When a client receives the greeting menu and does not pick an option within this many minutes, Zahya alerts you in Schedule (set to 0 to turn off).
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              type="number"
-              min={0}
-              max={1440}
-              value={greetingFollowupMinutes}
-              onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-              className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-2 text-ink"
-            />
-            <button type="submit" disabled={savingDelay} className="primary-button bg-ink text-xs">
-              {savingDelay ? 'Saving…' : 'Save Alert Delay'}
-            </button>
-          </div>
-        </form>
-      </section>
     </div>
   );
 }

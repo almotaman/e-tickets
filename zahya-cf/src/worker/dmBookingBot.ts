@@ -151,6 +151,13 @@ export interface DmConversationRow {
   draft_client_phone?: string;
   draft_flow_mode?: string;
   draft_cancel_booking_ids?: string;
+  crm_status?: string;
+  assigned_team_member_id?: string;
+  assigned_staff_name?: string;
+  crm_tags?: string;
+  unread_count?: number;
+  last_inbound_at?: string;
+  last_staff_read_at?: string;
 }
 
 export interface DmInteractiveButton {
@@ -216,7 +223,7 @@ export interface DmMessageRecordInput {
   threadId: string;
   senderId: string;
   direction: 'inbound' | 'outbound';
-  senderRole: 'client' | 'bot' | 'staff';
+  senderRole: 'client' | 'bot' | 'staff' | 'phone_app' | 'note';
   senderName: string;
   bodyText: string;
   externalMessageId?: string;
@@ -2761,6 +2768,12 @@ async function saveTurnReply(
     (fields.state === 'awaiting_menu' || fields.state === 'awaiting_service') && fields.handoffPaused === 0
       ? (fields.followupDueAt ?? '')
       : '';
+  const effectiveCrmStatus =
+    fields.handoffPaused === 1 || effectiveAlertType === 'greeting_no_reply'
+      ? 'needs_human'
+      : fields.state === 'booked'
+        ? 'resolved'
+        : '';
 
   await db
     .prepare(
@@ -2770,7 +2783,8 @@ async function saveTurnReply(
         last_message_text = ?, last_inbound_message_id = ?, last_reply_text = ?, last_reply_at = ?,
         preferred_lang = ?, menu_page = ?, handoff_reason = ?, last_booking_id = COALESCE(?, last_booking_id),
         greeting_sent_at = ?, followup_due_at = ?, followup_triggered_at = ?, alert_type = ?,
-        draft_client_name = ?, draft_client_phone = ?, draft_flow_mode = ?, draft_cancel_booking_ids = ?
+        draft_client_name = ?, draft_client_phone = ?, draft_flow_mode = ?, draft_cancel_booking_ids = ?,
+        last_inbound_at = ?, crm_status = ?, unread_count = COALESCE(unread_count, 0) + 1
        WHERE id = ?`,
     )
     .bind(
@@ -2798,6 +2812,8 @@ async function saveTurnReply(
       fields.draftClientPhone ?? '',
       fields.draftFlowMode ?? 'book',
       fields.draftCancelBookingIds ?? '',
+      fields.lastMessageAt,
+      effectiveCrmStatus,
       convoId,
     )
     .run();
@@ -3306,7 +3322,7 @@ async function processIncomingDmBookingCore(
   if (shouldStayPaused && isWakeFromAutoAlert) {
     const staffRepliedAfterAlert = await db
       .prepare(
-        "SELECT id FROM dm_messages WHERE conversation_id = ? AND sender_role = 'staff' AND created_at >= ? LIMIT 1",
+        "SELECT id FROM dm_messages WHERE conversation_id = ? AND sender_role IN ('staff', 'phone_app') AND created_at >= ? LIMIT 1",
       )
       .bind(convo.id, convo.followup_triggered_at || '1970-01-01T00:00:00.000Z')
       .first<{ id: string }>()
@@ -3319,9 +3335,9 @@ async function processIncomingDmBookingCore(
   if (shouldStayPaused) {
     await db
       .prepare(
-        'UPDATE dm_conversations SET last_message_at = ?, last_message_text = ?, last_inbound_message_id = ? WHERE id = ?',
+        'UPDATE dm_conversations SET last_message_at = ?, last_message_text = ?, last_inbound_message_id = ?, last_inbound_at = ?, crm_status = ?, unread_count = COALESCE(unread_count, 0) + 1 WHERE id = ?',
       )
-      .bind(nowIso, effectiveInboundDisplay.slice(0, 400), inboundMsgId, convo.id)
+      .bind(nowIso, effectiveInboundDisplay.slice(0, 400), inboundMsgId, nowIso, 'needs_human', convo.id)
       .run();
     await bumpSyncVersion(db, provider.id);
     return {

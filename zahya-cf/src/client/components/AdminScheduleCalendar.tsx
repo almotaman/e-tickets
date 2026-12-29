@@ -8,7 +8,6 @@ import {
   Copy,
   ExternalLink,
   Home,
-  Instagram,
   LayoutList,
   MapPin,
   MessageCircle,
@@ -41,6 +40,18 @@ import type {
   StoreTeamMember,
 } from '../../shared/types.ts';
 import { AdminQrScanner, CheckedInQueuePanel, type QrRedeemResult } from './AdminQrScanner.tsx';
+import { ChannelBrandIcon, InstagramBrandIcon, WhatsAppBrandIcon } from './PlatformIcons.tsx';
+
+export interface ExternalManualBookingPrefill {
+  nonce: number;
+  clientName?: string;
+  contact?: string;
+  serviceIds?: string[];
+  date?: string;
+  time?: string;
+  notes?: string;
+  fromHandoffThreadId?: string;
+}
 
 export type CalendarViewMode = 'week' | 'day' | 'month' | 'list';
 export type BookingMutationAction =
@@ -307,6 +318,8 @@ export function AdminScheduleCalendar({
   onResumeDmHandoff,
   onSendDmHandoffReply,
   onRedeemQr,
+  externalManualPrefill,
+  onOpenCrmInbox,
 }: {
   provider: Provider;
   bookings: Booking[];
@@ -325,6 +338,8 @@ export function AdminScheduleCalendar({
     message: string,
   ) => Promise<{ ok: boolean; error?: string; thread?: DmHandoffThread }>;
   onRedeemQr: (token: string) => Promise<QrRedeemResult>;
+  externalManualPrefill?: ExternalManualBookingPrefill | null;
+  onOpenCrmInbox?: () => void;
 }) {
   const [cairoNow, setCairoNow] = useState(cairoTodayInfo);
   const [view, setView] = useState<CalendarViewMode>('week');
@@ -384,6 +399,13 @@ export function AdminScheduleCalendar({
   const [sendingQrToChat, setSendingQrToChat] = useState(false);
   const [sentQrToChat, setSentQrToChat] = useState(false);
   const [copiedManualQr, setCopiedManualQr] = useState(false);
+
+  const lastExternalPrefillNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalManualPrefill || externalManualPrefill.nonce === lastExternalPrefillNonceRef.current) return;
+    lastExternalPrefillNonceRef.current = externalManualPrefill.nonce;
+    openManualModal(externalManualPrefill);
+  });
 
   const activeServices = useMemo(
     () => services.filter((s) => s.isActive),
@@ -754,12 +776,50 @@ export function AdminScheduleCalendar({
         )
       )}
 
-      {dmHandoffs.length > 0 && (
+      {dmHandoffs.length > 0 && onOpenCrmInbox && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex -space-x-1.5 shrink-0">
+              {dmHandoffs.some((h) => h.platform === 'whatsapp') && (
+                <span className="rounded-full bg-white p-1 shadow-xs ring-1 ring-amber-200">
+                  <WhatsAppBrandIcon size={16} />
+                </span>
+              )}
+              {dmHandoffs.some((h) => h.platform !== 'whatsapp') && (
+                <span className="rounded-full bg-white p-1 shadow-xs ring-1 ring-amber-200">
+                  <InstagramBrandIcon size={16} />
+                </span>
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-amber-950">
+                {dmHandoffs.length} {dmHandoffs.length === 1 ? 'chat needs' : 'chats need'} human reply in CRM Inbox
+              </p>
+              <p className="truncate text-[11px] text-amber-900/80">
+                {dmHandoffs
+                  .slice(0, 3)
+                  .map((h) => h.senderName)
+                  .join(', ')}
+                {dmHandoffs.length > 3 ? ` +${dmHandoffs.length - 3} more` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenCrmInbox}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-ink px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800"
+          >
+            Open CRM Inbox
+          </button>
+        </div>
+      )}
+
+      {dmHandoffs.length > 0 && !onOpenCrmInbox && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50/60 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
-                <Instagram size={14} /> Live Instagram DM Chats ({dmHandoffs.length}) · Staff Active
+                <InstagramBrandIcon size={14} /> Live DM Chats ({dmHandoffs.length}) · Staff Active
               </p>
               <p className="text-[11px] text-amber-900/80">
                 Chat back and forth live here (new client replies appear automatically every 2s). Book directly from chat or click &ldquo;Resume AI&rdquo; when done.
@@ -810,7 +870,7 @@ export function AdminScheduleCalendar({
                               ...prev,
                               [thread.id]: {
                                 kind: 'success',
-                                text: 'Sent via Instagram DM · AI stays paused.',
+                                text: 'Sent DM · AI stays paused.',
                               },
                             }));
                           } else {
@@ -818,7 +878,7 @@ export function AdminScheduleCalendar({
                               ...prev,
                               [thread.id]: {
                                 kind: 'error',
-                                text: res.error || 'Could not send Instagram DM.',
+                                text: res.error || 'Could not send DM.',
                               },
                             }));
                           }
@@ -848,7 +908,7 @@ export function AdminScheduleCalendar({
                           serviceIds: thread.draftServiceId ? [thread.draftServiceId] : [],
                           date: thread.draftDate || cairoNow.date,
                           time: thread.draftTime || '12:00',
-                          notes: `Booked manually from IG DM (${handleLabel || thread.senderId})`,
+                          notes: `Booked manually from DM (${handleLabel || thread.senderId})`,
                           fromHandoffThreadId: thread.id,
                         });
                       }
@@ -2266,12 +2326,13 @@ export function LiveDmChatCard({
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <span
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                 thread.platform === 'whatsapp'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                   : 'border-indigo-200 bg-indigo-50 text-indigo-800'
               }`}
             >
+              <ChannelBrandIcon platform={thread.platform} size={11} />
               {thread.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram'}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">

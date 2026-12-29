@@ -7,7 +7,6 @@ import {
   CornerDownLeft,
   ExternalLink,
   Lock,
-  MessageSquareText,
   MousePointerClick,
   Plus,
   RotateCcw,
@@ -18,6 +17,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChannelBrandIcon } from './PlatformIcons.tsx';
 import {
   detectHardcodedSampleOverrides,
   DM_BUTTON_TEMPLATE_KEYS,
@@ -650,12 +650,13 @@ export function DmMessageEditorCard({
         <div className="flex items-start gap-3">
           {!embedded && (
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-stone-200 bg-stone-50 text-ink">
-              <MessageSquareText size={18} />
+              <ChannelBrandIcon platform={channel} size={22} />
             </span>
           )}
           <div>
             {embedded ? (
-              <h3 className="text-sm font-semibold text-ink">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+                <ChannelBrandIcon platform={channel} size={18} />
                 {channel === 'whatsapp'
                   ? editLang === 'ar'
                     ? 'تخصيص رسائل الرد التلقائي على واتساب'

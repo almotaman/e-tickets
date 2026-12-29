@@ -32,7 +32,10 @@ import {
   validateTriggerType,
 } from '../shared/igGrowth.ts';
 import { computeMultiServiceQuote, formatCurrency, parseCurrencyMode } from '../shared/pricing.ts';
-import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../shared/proPlan.ts';
+import {
+  PRO_PLAN_PRICE_EGP,
+  isProviderProActive,
+} from '../shared/proPlan.ts';
 import {
   buildZahyaHqDestinations,
   isZahyaHqSlug,
@@ -41,6 +44,11 @@ import {
 } from '../shared/zahyaHq.ts';
 import {
   WHATSAPP_FREE_MONTHLY_LIMIT,
+  type CrmCategoryTag,
+  type CrmConversationItem,
+  type CrmInboxQueue,
+  type CrmInboxResponse,
+  type CrmLinkedBookingSummary,
   type DmChannelPlatform,
   type DmHandoffThread,
   type DmTemplateActiveServiceSample,
@@ -271,10 +279,32 @@ export interface ZernioSendResult {
   httpStatus: number;
   upstreamStatus: number;
   externalMessageId: string;
+  externalMessageIds?: string[];
   sentCount?: number;
   error: string;
   code: string;
   windowExpired: boolean;
+}
+
+async function recordDispatchedExternalIds(
+  db: D1Database,
+  accountId: string,
+  extIds: Array<string | undefined | null>,
+  nowIso: string,
+): Promise<void> {
+  const cleanAccount = accountId.trim();
+  if (!cleanAccount) return;
+  const seen = new Set<string>();
+  for (const rawId of extIds) {
+    const id = String(rawId ?? '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    await db
+      .prepare('INSERT OR IGNORE INTO webhook_events (event_id, event_type, received_at) VALUES (?, ?, ?)')
+      .bind(`sent_ext:${cleanAccount}:${id}`, 'outbound_sent', nowIso)
+      .run()
+      .catch(() => {});
+  }
 }
 
 export interface HandoffRouteDeps {
@@ -468,6 +498,7 @@ export async function sendZernioReplyDetailed(
     httpStatus: 200,
     upstreamStatus: res.status,
     externalMessageId,
+    ...(externalMessageId ? { externalMessageIds: [externalMessageId] } : {}),
     sentCount: 1,
     error: '',
     code: '',
@@ -874,6 +905,7 @@ export async function sendZernioStructuredMessage(
 
   if (channel === 'whatsapp') {
     let totalSentCount = 0;
+    const sentExtIds: string[] = [];
     const trySendWaBodies = async (
       bodies: Array<Record<string, unknown>>,
     ): Promise<{ lastOk: ZernioSendResult | null; failure: { status: number; data: Record<string, unknown> } | null }> => {
@@ -882,13 +914,16 @@ export async function sendZernioStructuredMessage(
         const resWa = await sendBody(waBody);
         if (resWa.ok) {
           totalSentCount += 1;
+          const extId = String(
+            (resWa.data.message as Record<string, unknown> | undefined)?.id ?? resWa.data.id ?? '',
+          ).trim();
+          if (extId) sentExtIds.push(extId);
           lastOk = {
             ok: true,
             httpStatus: 200,
             upstreamStatus: resWa.status,
-            externalMessageId: String(
-              (resWa.data.message as Record<string, unknown> | undefined)?.id ?? resWa.data.id ?? '',
-            ).trim(),
+            externalMessageId: extId,
+            externalMessageIds: [...sentExtIds],
             sentCount: totalSentCount,
             error: '',
             code: '',
@@ -904,7 +939,7 @@ export async function sendZernioStructuredMessage(
     const waBodies = buildWhatsAppZernioBodies(accountId, payload);
     const attempt1 = await trySendWaBodies(waBodies);
     if (!attempt1.failure && attempt1.lastOk) {
-      return { ...attempt1.lastOk, sentCount: totalSentCount };
+      return { ...attempt1.lastOk, sentCount: totalSentCount, externalMessageIds: sentExtIds };
     }
 
     let firstFailure = attempt1.failure;
@@ -915,12 +950,12 @@ export async function sendZernioStructuredMessage(
           buildWhatsAppZernioBodies(accountId, payload, { includeCardType: false }),
         );
         if (!attempt2.failure && attempt2.lastOk) {
-          return { ...attempt2.lastOk, sentCount: totalSentCount };
+          return { ...attempt2.lastOk, sentCount: totalSentCount, externalMessageIds: sentExtIds };
         }
         // Retry 2: convert multi-card carousel to native WhatsApp Interactive List so users still pick in-chat
         const listAttempt = await trySendWaBodies(buildWhatsAppServiceListBodies(accountId, payload));
         if (!listAttempt.failure && listAttempt.lastOk) {
-          return { ...listAttempt.lastOk, sentCount: totalSentCount };
+          return { ...listAttempt.lastOk, sentCount: totalSentCount, externalMessageIds: sentExtIds };
         }
         firstFailure = listAttempt.failure ?? attempt2.failure ?? firstFailure;
       } else if (payload.attachmentUrl || payload.template) {
@@ -929,7 +964,7 @@ export async function sendZernioStructuredMessage(
         if (noImgBodies.length > 0 && !(noImgBodies.length === 1 && noImgBodies[0].message === payload.fallbackText)) {
           const noImgAttempt = await trySendWaBodies(noImgBodies);
           if (!noImgAttempt.failure && noImgAttempt.lastOk) {
-            return { ...noImgAttempt.lastOk, sentCount: totalSentCount };
+            return { ...noImgAttempt.lastOk, sentCount: totalSentCount, externalMessageIds: sentExtIds };
           }
         }
       }
@@ -953,6 +988,7 @@ export async function sendZernioStructuredMessage(
         httpStatus: 200,
         upstreamStatus: 200,
         externalMessageId: '',
+        externalMessageIds: sentExtIds,
         sentCount: totalSentCount,
         error: '',
         code: '',
@@ -962,9 +998,12 @@ export async function sendZernioStructuredMessage(
         lastRes = await sendZernioReplyDetailed(apiKey, conversationId, accountId, chunk, 'whatsapp', {
           linkPreview: false,
         });
-        if (lastRes.ok) totalSentCount += 1;
+        if (lastRes.ok) {
+          totalSentCount += 1;
+          if (lastRes.externalMessageId) sentExtIds.push(lastRes.externalMessageId);
+        }
       }
-      return { ...lastRes, sentCount: totalSentCount };
+      return { ...lastRes, sentCount: totalSentCount, externalMessageIds: sentExtIds };
     }
     const failStatus = firstFailure?.status ?? 502;
     const failData = firstFailure?.data ?? {};
@@ -974,6 +1013,7 @@ export async function sendZernioStructuredMessage(
       httpStatus: classifiedWa.httpStatus,
       upstreamStatus: failStatus,
       externalMessageId: '',
+      externalMessageIds: sentExtIds,
       sentCount: totalSentCount,
       error: classifiedWa.error,
       code: classifiedWa.code,
@@ -984,11 +1024,13 @@ export async function sendZernioStructuredMessage(
   const firstBody = buildSanitizedZernioBody(accountId, payload, false);
   const res1 = await sendBody(firstBody);
   if (res1.ok) {
+    const extId = String((res1.data.message as Record<string, unknown> | undefined)?.id ?? res1.data.id ?? '').trim();
     return {
       ok: true,
       httpStatus: 200,
       upstreamStatus: res1.status,
-      externalMessageId: String((res1.data.message as Record<string, unknown> | undefined)?.id ?? res1.data.id ?? '').trim(),
+      externalMessageId: extId,
+      ...(extId ? { externalMessageIds: [extId] } : {}),
       sentCount: 1,
       error: '',
       code: '',
@@ -1538,6 +1580,7 @@ export async function loadWhatsAppMonthlyQuota(
          JOIN dm_conversations c ON c.id = m.conversation_id
          WHERE m.store_slug = ?
            AND m.direction = 'outbound'
+           AND m.sender_role IN ('bot', 'staff')
            AND m.created_at >= ?
            AND COALESCE(NULLIF(c.platform, ''), 'instagram') = 'whatsapp'
            AND (? = '' OR m.zernio_account_id = ?)`,
@@ -1764,7 +1807,9 @@ interface DmMessageDbRow {
 }
 
 function normalizeMessageRole(rawRole: string, direction: string): DmThreadMessage['senderRole'] {
-  if (rawRole === 'staff' || rawRole === 'bot' || rawRole === 'client') return rawRole;
+  if (rawRole === 'staff' || rawRole === 'bot' || rawRole === 'client' || rawRole === 'phone_app' || rawRole === 'note') {
+    return rawRole;
+  }
   return direction === 'outbound' ? 'bot' : 'client';
 }
 
@@ -1882,14 +1927,7 @@ function mapHandoffRow(row: DmConversationRow, messages?: DmThreadMessage[]): Dm
   };
 }
 
-export type DmCategoryTag =
-  | 'complaint'
-  | 'question'
-  | 'no_reply'
-  | 'staff_handoff'
-  | 'booked'
-  | 'cancel_reschedule'
-  | 'booking_flow';
+export type DmCategoryTag = CrmCategoryTag;
 
 export type DmConversationFilter =
   | 'all'
@@ -1909,13 +1947,14 @@ export function classifyDmCategoryTag(
   row: Pick<DmConversationRow, 'state' | 'handoff_paused' | 'handoff_reason' | 'alert_type' | 'draft_flow_mode'>,
 ): DmCategoryTag {
   const reason = (row.handoff_reason || '').toLowerCase();
+  const state = (row.state || '').trim();
   if (/(complaint|شكوى|issue)/.test(reason)) return 'complaint';
   if (/(question|inquir|unanswerable|استفسار)/.test(reason)) return 'question';
   if (row.alert_type === 'greeting_no_reply') return 'no_reply';
-  if (row.handoff_paused === 1 || row.state === 'handoff') return 'staff_handoff';
-  if (row.state === 'booked') return 'booked';
+  if (row.handoff_paused === 1 || state === 'handoff') return 'staff_handoff';
+  if (state === 'booked') return 'booked';
   if (
-    row.state.startsWith('awaiting_cancel') ||
+    state.startsWith('awaiting_cancel') ||
     row.draft_flow_mode === 'cancel' ||
     row.draft_flow_mode === 'reschedule'
   ) {
@@ -1924,8 +1963,9 @@ export function classifyDmCategoryTag(
   return 'booking_flow';
 }
 
-function describeJourneyStage(state: string, draftFlowMode?: string): string {
-  if (state === 'awaiting_menu') return 'Viewing main IG menu';
+function describeJourneyStage(stateRaw: string | undefined | null, draftFlowMode?: string): string {
+  const state = (stateRaw || '').trim();
+  if (state === 'awaiting_menu') return 'Viewing main menu';
   if (state === 'awaiting_service') return 'Browsing service list';
   if (state === 'awaiting_cart') return 'Selecting multiple services';
   if (state === 'awaiting_date') {
@@ -2363,6 +2403,12 @@ export async function sendStaffDmReplyForStore(
   }
 
   const nowIso = deps.nowOverride?.nowIso ?? new Date().toISOString();
+  await recordDispatchedExternalIds(
+    env.DB,
+    accountId,
+    sendRes.externalMessageIds ?? [sendRes.externalMessageId],
+    nowIso,
+  );
   const messageId = await recordDmMessage(env.DB, {
     conversationId: convo.id,
     storeSlug: provider.slug,
@@ -2389,13 +2435,16 @@ export async function sendStaffDmReplyForStore(
   await env.DB.prepare(
     `UPDATE dm_conversations
      SET handoff_paused = 1,
+         crm_status = 'needs_human',
+         unread_count = 0,
+         last_staff_read_at = ?,
          state = CASE WHEN state = 'booked' THEN state ELSE 'handoff' END,
          last_reply_text = ?,
          last_reply_at = ?,
          last_message_at = ?
      WHERE id = ? AND store_slug = ?`,
   )
-    .bind(cleanMsg.slice(0, 1000), nowIso, nowIso, convo.id, provider.slug)
+    .bind(nowIso, cleanMsg.slice(0, 1000), nowIso, nowIso, convo.id, provider.slug)
     .run();
 
   const outboundLog = {
@@ -2466,7 +2515,7 @@ export async function resumeDmAiForStore(
   }
   await db
     .prepare(
-      "UPDATE dm_conversations SET handoff_paused = 0, handoff_reason = '', alert_type = '', followup_due_at = '', followup_triggered_at = '', state = CASE WHEN state = 'handoff' THEN 'collecting' ELSE state END WHERE id = ? AND store_slug = ?",
+      "UPDATE dm_conversations SET handoff_paused = 0, crm_status = '', unread_count = 0, handoff_reason = '', alert_type = '', followup_due_at = '', followup_triggered_at = '', state = CASE WHEN state = 'handoff' THEN 'collecting' ELSE state END WHERE id = ? AND store_slug = ?",
     )
     .bind(convo.id, provider.slug)
     .run();
@@ -2986,6 +3035,527 @@ export async function handleAdminDmHandoffRoutes(
       return json({ error: res.error }, 404);
     }
     return json({ resumed: true, id: res.id });
+  }
+
+  return null;
+}
+
+function parseCrmTagsJson(raw: string | undefined | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => sanitizeExternalDmText(String(item ?? '')).slice(0, 28))
+      .filter((t, i, arr) => Boolean(t) && arr.indexOf(t) === i)
+      .slice(0, 6);
+  } catch {
+    return [];
+  }
+}
+
+function resolveCrmQueue(row: DmConversationRow): Exclude<CrmInboxQueue, 'all'> {
+  if (row.crm_status === 'resolved') return 'booked_resolved';
+  if (
+    row.handoff_paused === 1 ||
+    row.crm_status === 'needs_human' ||
+    row.alert_type === 'greeting_no_reply' ||
+    row.state === 'handoff'
+  ) {
+    return 'needs_human';
+  }
+  if (row.state === 'booked') return 'booked_resolved';
+  return 'bot_active';
+}
+
+function computeLastInboundAt(
+  row: DmConversationRow,
+  messages: DmThreadMessage[] | undefined,
+): { lastInboundAt: string; windowExpiresAt: string } {
+  const fromMessages = messages
+    ? [...messages].reverse().find((m) => m.direction === 'inbound')?.createdAt || ''
+    : '';
+  const rawLastIn = (row.last_inbound_at || fromMessages || row.last_message_at || '').trim();
+  if (!rawLastIn) return { lastInboundAt: '', windowExpiresAt: '' };
+  const ms = Date.parse(rawLastIn);
+  if (!Number.isFinite(ms)) return { lastInboundAt: rawLastIn, windowExpiresAt: '' };
+  return {
+    lastInboundAt: new Date(ms).toISOString(),
+    windowExpiresAt: new Date(ms + 24 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
+function buildLinkedBookingMap(
+  bookings: BookingRow[],
+): { byId: Map<string, CrmLinkedBookingSummary>; bySenderId: Map<string, CrmLinkedBookingSummary> } {
+  const byId = new Map<string, CrmLinkedBookingSummary>();
+  const bySenderId = new Map<string, CrmLinkedBookingSummary>();
+  const sorted = [...bookings].sort((a, b) =>
+    String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')),
+  );
+  for (const b of sorted) {
+    const summary: CrmLinkedBookingSummary = {
+      id: b.id,
+      serviceSummary: b.service_summary,
+      bookingDate: b.booking_date,
+      startTime: b.start_time,
+      endTime: b.end_time,
+      bookingStatus: (b.booking_status || 'pending') as CrmLinkedBookingSummary['bookingStatus'],
+      depositStatus: (b.deposit_status || 'unpaid') as CrmLinkedBookingSummary['depositStatus'],
+      totalPrice: Number(b.total_price ?? 0) || 0,
+      currency: b.currency || 'EGP',
+      qrToken: b.qr_token || '',
+    };
+    byId.set(b.id, summary);
+    const sid = (b.ig_sender_id || '').trim();
+    if (sid && !bySenderId.has(sid) && b.booking_status !== 'cancelled') {
+      bySenderId.set(sid, summary);
+    }
+  }
+  return { byId, bySenderId };
+}
+
+function mapCrmConversationRow(
+  row: DmConversationRow,
+  messages: DmThreadMessage[] | undefined,
+  bookingMaps: { byId: Map<string, CrmLinkedBookingSummary>; bySenderId: Map<string, CrmLinkedBookingSummary> },
+): CrmConversationItem {
+  const base = mapHandoffRow(row, messages);
+  const queue = resolveCrmQueue(row);
+  const { lastInboundAt, windowExpiresAt } = computeLastInboundAt(row, base.recentMessages);
+  const linkedBookingId = (row.last_booking_id || '').trim();
+  const linkedBooking =
+    (linkedBookingId ? bookingMaps.byId.get(linkedBookingId) : undefined) ??
+    bookingMaps.bySenderId.get((row.sender_id || '').trim()) ??
+    null;
+
+  return {
+    ...base,
+    queue,
+    categoryTag: classifyDmCategoryTag(row),
+    journeyStageLabel: describeJourneyStage(row.state, row.draft_flow_mode),
+    crmStatus: row.crm_status || '',
+    crmTags: parseCrmTagsJson(row.crm_tags),
+    assignedTeamMemberId: row.assigned_team_member_id || '',
+    assignedStaffName: row.assigned_staff_name || '',
+    unreadCount: Math.max(0, Number(row.unread_count ?? 0) || 0),
+    lastInboundAt,
+    windowExpiresAt,
+    draftFlowMode: row.draft_flow_mode || 'book',
+    linkedBookingId: linkedBooking?.id || linkedBookingId,
+    linkedBooking,
+  };
+}
+
+export async function loadCrmInboxForStore(
+  env: ZernioEnv,
+  provider: ProviderRow,
+  opts?: {
+    queue?: CrmInboxQueue;
+    platform?: 'all' | DmChannelPlatform;
+    assignee?: string;
+    search?: string;
+    nowIso?: string;
+  },
+): Promise<CrmInboxResponse> {
+  await processDueGreetingFollowups(env.DB, { storeSlug: provider.slug, nowIso: opts?.nowIso }).catch(() => {});
+
+  const [convoRes, connRes, bkRes] = await Promise.all([
+    env.DB.prepare('SELECT * FROM dm_conversations WHERE store_slug = ? ORDER BY last_message_at DESC LIMIT 200')
+      .bind(provider.slug)
+      .all<DmConversationRow>(),
+    env.DB.prepare('SELECT * FROM zernio_connections WHERE store_slug = ?')
+      .bind(provider.slug)
+      .all<ZernioConnectionRow>(),
+    env.DB.prepare('SELECT * FROM bookings WHERE provider_id = ? ORDER BY created_at DESC LIMIT 250')
+      .bind(provider.id)
+      .all<BookingRow>(),
+  ]);
+
+  const rows = convoRes.results ?? [];
+  const msgMap = await loadRecentMessagesByConvo(
+    env.DB,
+    provider.slug,
+    rows.slice(0, 80).map((r) => r.id),
+  );
+  const bookingMaps = buildLinkedBookingMap(bkRes.results ?? []);
+
+  const allItems = rows.map((row) => mapCrmConversationRow(row, msgMap.get(row.id), bookingMaps));
+
+  const counts = {
+    needsHuman: 0,
+    botActive: 0,
+    bookedResolved: 0,
+    all: allItems.length,
+    unreadTotal: 0,
+    whatsappCount: 0,
+    instagramCount: 0,
+  };
+
+  for (const item of allItems) {
+    if (item.queue === 'needs_human') counts.needsHuman += 1;
+    else if (item.queue === 'bot_active') counts.botActive += 1;
+    else counts.bookedResolved += 1;
+    counts.unreadTotal += item.unreadCount;
+    if (item.platform === 'whatsapp') counts.whatsappCount += 1;
+    else counts.instagramCount += 1;
+  }
+
+  const queueFilter = opts?.queue ?? 'all';
+  const platformFilter = opts?.platform ?? 'all';
+  const assigneeFilter = (opts?.assignee ?? '').trim();
+  const searchNorm = (opts?.search ?? '').trim().toLowerCase().replace(/^@+/, '');
+
+  const filtered = allItems.filter((item) => {
+    if (queueFilter !== 'all' && item.queue !== queueFilter) return false;
+    if (platformFilter !== 'all' && item.platform !== platformFilter) return false;
+    if (assigneeFilter === '__unassigned__' && item.assignedTeamMemberId) return false;
+    if (assigneeFilter && assigneeFilter !== '__unassigned__' && item.assignedTeamMemberId !== assigneeFilter) {
+      return false;
+    }
+    if (searchNorm) {
+      const hay = [
+        item.senderName,
+        item.senderUsername,
+        item.senderId,
+        item.lastMessageText,
+        item.handoffReason,
+        item.assignedStaffName,
+        item.linkedBooking?.serviceSummary ?? '',
+        item.linkedBooking?.id ?? '',
+        ...item.crmTags,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(searchNorm)) return false;
+    }
+    return true;
+  });
+
+  const conns = connRes.results ?? [];
+  const pickConn = (plat: DmChannelPlatform): ZernioConnectionRow | null =>
+    conns
+      .filter((c) => normalizeZernioPlatform(c.platform) === plat)
+      .sort((a, b) => (a.status === 'connected' ? 0 : 1) - (b.status === 'connected' ? 0 : 1))[0] ?? null;
+
+  const igConn = pickConn('instagram');
+  const waConn = pickConn('whatsapp');
+  const waQuota = await loadWhatsAppMonthlyQuota(env.DB, {
+    storeSlug: provider.slug,
+    accountId: waConn?.status === 'connected' ? (waConn.zernio_account_id ?? '') : '',
+    connected: Boolean(waConn && waConn.status === 'connected' && waConn.zernio_account_id),
+    apiKey: env.ZERNIO_API_KEY,
+    nowIso: opts?.nowIso,
+  });
+
+  const mappedProvider = mapProviderRow(provider);
+  return {
+    isPro: isProviderProActive({ planTier: mappedProvider.planTier, proExpiresAt: mappedProvider.proExpiresAt }),
+    conversations: filtered,
+    counts,
+    connectedChannels: {
+      instagram: mapConnectionStatus(igConn, 'instagram'),
+      whatsapp: mapConnectionStatus(waConn, 'whatsapp', waQuota),
+    },
+  };
+}
+
+async function loadSingleCrmConversation(
+  db: D1Database,
+  provider: ProviderRow,
+  conversationId: string,
+): Promise<CrmConversationItem | null> {
+  const row = await db
+    .prepare('SELECT * FROM dm_conversations WHERE id = ? AND store_slug = ? LIMIT 1')
+    .bind(conversationId, provider.slug)
+    .first<DmConversationRow>();
+  if (!row) return null;
+  const [msgMap, bkRes] = await Promise.all([
+    loadRecentMessagesByConvo(db, provider.slug, [row.id]),
+    db
+      .prepare('SELECT * FROM bookings WHERE provider_id = ? ORDER BY created_at DESC LIMIT 80')
+      .bind(provider.id)
+      .all<BookingRow>(),
+  ]);
+  const bookingMaps = buildLinkedBookingMap(bkRes.results ?? []);
+  return mapCrmConversationRow(row, msgMap.get(row.id), bookingMaps);
+}
+
+export async function handleAdminCrmRoutes(
+  request: Request,
+  env: ZernioEnv,
+  auth: AuthedProviderResult,
+  path: string,
+  method: string,
+  bumpSyncVersion: (db: D1Database, providerId: string) => Promise<void>,
+  deps: HandoffRouteDeps = {},
+): Promise<Response | null> {
+  if (!path.startsWith('/api/admin/crm')) return null;
+  if (!auth.provider || auth.accessType === 'none') {
+    return json({ error: 'Unauthorized' }, 401);
+  }
+  const isActiveStaffOrOwner =
+    auth.accessType === 'owner' || (auth.accessType === 'team' && Boolean(auth.teamMember));
+  if (!isActiveStaffOrOwner) {
+    return json({ error: 'Missing permission to access store CRM inbox.' }, 403);
+  }
+
+  const mappedProvider = mapProviderRow(auth.provider);
+  if (!isProviderProActive({ planTier: mappedProvider.planTier, proExpiresAt: mappedProvider.proExpiresAt })) {
+    return json(
+      {
+        error: `Zahya Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) is required to unlock the CRM Inbox.`,
+        code: 'pro_required',
+        upgradeUrl: '/admin/upgrade?feature=crm',
+        priceEgp: PRO_PLAN_PRICE_EGP,
+      },
+      402,
+    );
+  }
+
+  const provider = auth.provider;
+  const staffSenderName =
+    auth.teamMember?.display_name?.trim() || auth.provider.name || auth.email || 'Staff';
+  const reqUrl = new URL(request.url);
+
+  if (path === '/api/admin/crm/inbox' && method === 'GET') {
+    const rawQueue = reqUrl.searchParams.get('queue') || 'all';
+    const queue: CrmInboxQueue =
+      rawQueue === 'needs_human' || rawQueue === 'bot_active' || rawQueue === 'booked_resolved'
+        ? rawQueue
+        : 'all';
+    const rawPlat = (reqUrl.searchParams.get('platform') || 'all').toLowerCase();
+    const platform: 'all' | DmChannelPlatform =
+      rawPlat === 'whatsapp' || rawPlat === 'instagram' ? rawPlat : 'all';
+    const assignee = reqUrl.searchParams.get('assignee') || '';
+    const search = reqUrl.searchParams.get('search') || '';
+    const inbox = await loadCrmInboxForStore(env, provider, {
+      queue,
+      platform,
+      assignee,
+      search,
+      nowIso: deps.nowOverride?.nowIso,
+    });
+    return json(inbox);
+  }
+
+  const replyMatch = /^\/api\/admin\/crm\/inbox\/([A-Za-z0-9_-]{4,64})\/reply$/.exec(path);
+  if (replyMatch && method === 'POST') {
+    const body = await readJsonBodySafe(request);
+    const result = await sendStaffDmReplyForStore(
+      env,
+      { id: provider.id, slug: provider.slug, name: provider.name },
+      {
+        staffDisplayName: staffSenderName,
+        staffMemberId: auth.teamMember?.id ?? null,
+        clerkUserId: auth.clerkUserId ?? null,
+        via: 'admin',
+      },
+      {
+        conversationId: replyMatch[1],
+        message: typeof body.message === 'string' ? body.message : '',
+      },
+      bumpSyncVersion,
+      deps,
+    );
+    if (!result.ok) {
+      return json(
+        {
+          error: result.error,
+          ...(result.code ? { code: result.code } : {}),
+          ...(result.windowExpired !== undefined ? { windowExpired: result.windowExpired } : {}),
+          ...(result.handoffPaused !== undefined ? { handoffPaused: result.handoffPaused } : {}),
+        },
+        result.httpStatus,
+      );
+    }
+    const conversation = await loadSingleCrmConversation(env.DB, provider, replyMatch[1]);
+    return json({ ok: true, id: result.id, message: result.message, thread: result.thread, conversation });
+  }
+
+  const noteMatch = /^\/api\/admin\/crm\/inbox\/([A-Za-z0-9_-]{4,64})\/note$/.exec(path);
+  if (noteMatch && method === 'POST') {
+    const body = await readJsonBodySafe(request);
+    const noteText = sanitizeExternalDmText(typeof body.note === 'string' ? body.note : typeof body.message === 'string' ? body.message : '');
+    if (!noteText) return json({ error: 'Enter a private team note before saving.' }, 400);
+    if (noteText.length > 800) return json({ error: 'Team notes must be 800 characters or fewer.' }, 400);
+
+    const convo = await env.DB.prepare(
+      'SELECT * FROM dm_conversations WHERE id = ? AND store_slug = ? LIMIT 1',
+    )
+      .bind(noteMatch[1], provider.slug)
+      .first<DmConversationRow>();
+    if (!convo) return json({ error: 'Conversation not found.' }, 404);
+
+    const nowIso = deps.nowOverride?.nowIso ?? new Date().toISOString();
+    const messageId = await recordDmMessage(env.DB, {
+      conversationId: convo.id,
+      storeSlug: provider.slug,
+      accountId: convo.zernio_account_id ?? '',
+      threadId: convo.thread_id,
+      senderId: convo.sender_id,
+      direction: 'outbound',
+      senderRole: 'note',
+      senderName: staffSenderName,
+      bodyText: noteText,
+      createdAt: nowIso,
+    });
+    await env.DB.prepare(
+      'UPDATE dm_conversations SET unread_count = 0, last_staff_read_at = ? WHERE id = ? AND store_slug = ?',
+    )
+      .bind(nowIso, convo.id, provider.slug)
+      .run()
+      .catch(() => {});
+    await bumpSyncVersion(env.DB, provider.id);
+
+    const conversation = await loadSingleCrmConversation(env.DB, provider, convo.id);
+    return json({ ok: true, messageId, conversation });
+  }
+
+  const takeoverMatch = /^\/api\/admin\/crm\/inbox\/([A-Za-z0-9_-]{4,64})\/takeover$/.exec(path);
+  if (takeoverMatch && method === 'POST') {
+    const convo = await env.DB.prepare(
+      'SELECT * FROM dm_conversations WHERE id = ? AND store_slug = ? LIMIT 1',
+    )
+      .bind(takeoverMatch[1], provider.slug)
+      .first<DmConversationRow>();
+    if (!convo) return json({ error: 'Conversation not found.' }, 404);
+
+    const nowIso = deps.nowOverride?.nowIso ?? new Date().toISOString();
+    await env.DB.prepare(
+      `UPDATE dm_conversations
+       SET handoff_paused = 1,
+           crm_status = 'needs_human',
+           alert_type = 'human_handoff',
+           handoff_reason = ?,
+           unread_count = 0,
+           last_staff_read_at = ?,
+           state = CASE WHEN state = 'booked' THEN state ELSE 'handoff' END
+       WHERE id = ? AND store_slug = ?`,
+    )
+      .bind(`Taken over by ${staffSenderName}`.slice(0, 120), nowIso, convo.id, provider.slug)
+      .run();
+    await bumpSyncVersion(env.DB, provider.id);
+    const conversation = await loadSingleCrmConversation(env.DB, provider, convo.id);
+    return json({ ok: true, conversation });
+  }
+
+  const resumeMatch = /^\/api\/admin\/crm\/inbox\/([A-Za-z0-9_-]{4,64})\/resume$/.exec(path);
+  if (resumeMatch && method === 'POST') {
+    const res = await resumeDmAiForStore(env.DB, { id: provider.id, slug: provider.slug }, resumeMatch[1], bumpSyncVersion);
+    if (!res.ok) return json({ error: res.error }, 404);
+    const conversation = await loadSingleCrmConversation(env.DB, provider, resumeMatch[1]);
+    return json({ ok: true, resumed: true, conversation });
+  }
+
+  const resolveMatch = /^\/api\/admin\/crm\/inbox\/([A-Za-z0-9_-]{4,64})\/resolve$/.exec(path);
+  if (resolveMatch && method === 'POST') {
+    const body = await readJsonBodySafe(request);
+    const reopen = body.resolved === false;
+    const convo = await env.DB.prepare(
+      'SELECT * FROM dm_conversations WHERE id = ? AND store_slug = ? LIMIT 1',
+    )
+      .bind(resolveMatch[1], provider.slug)
+      .first<DmConversationRow>();
+    if (!convo) return json({ error: 'Conversation not found.' }, 404);
+
+    const nowIso = deps.nowOverride?.nowIso ?? new Date().toISOString();
+    if (reopen) {
+      await env.DB.prepare(
+        `UPDATE dm_conversations
+         SET crm_status = 'needs_human',
+             handoff_paused = 1,
+             alert_type = 'human_handoff',
+             handoff_reason = ?,
+             unread_count = 0,
+             last_staff_read_at = ?
+         WHERE id = ? AND store_slug = ?`,
+      )
+        .bind(`Reopened by ${staffSenderName}`.slice(0, 120), nowIso, convo.id, provider.slug)
+        .run();
+    } else {
+      await env.DB.prepare(
+        `UPDATE dm_conversations
+         SET crm_status = 'resolved',
+             handoff_paused = 0,
+             alert_type = '',
+             handoff_reason = '',
+             followup_due_at = '',
+             followup_triggered_at = '',
+             unread_count = 0,
+             last_staff_read_at = ?
+         WHERE id = ? AND store_slug = ?`,
+      )
+        .bind(nowIso, convo.id, provider.slug)
+        .run();
+    }
+    await bumpSyncVersion(env.DB, provider.id);
+    const conversation = await loadSingleCrmConversation(env.DB, provider, convo.id);
+    return json({ ok: true, conversation });
+  }
+
+  const readMatch = /^\/api\/admin\/crm\/inbox\/([A-Za-z0-9_-]{4,64})\/read$/.exec(path);
+  if (readMatch && method === 'POST') {
+    const nowIso = deps.nowOverride?.nowIso ?? new Date().toISOString();
+    const upd = await env.DB.prepare(
+      'UPDATE dm_conversations SET unread_count = 0, last_staff_read_at = ? WHERE id = ? AND store_slug = ?',
+    )
+      .bind(nowIso, readMatch[1], provider.slug)
+      .run();
+    if (Number(upd.meta?.changes ?? 0) === 0) {
+      return json({ error: 'Conversation not found.' }, 404);
+    }
+    return json({ ok: true, id: readMatch[1] });
+  }
+
+  const assignMatch = /^\/api\/admin\/crm\/inbox\/([A-Za-z0-9_-]{4,64})\/assign$/.exec(path);
+  if (assignMatch && method === 'PATCH') {
+    const body = await readJsonBodySafe(request);
+    const convo = await env.DB.prepare(
+      'SELECT * FROM dm_conversations WHERE id = ? AND store_slug = ? LIMIT 1',
+    )
+      .bind(assignMatch[1], provider.slug)
+      .first<DmConversationRow>();
+    if (!convo) return json({ error: 'Conversation not found.' }, 404);
+
+    let nextAssigneeId = convo.assigned_team_member_id || '';
+    let nextAssigneeName = convo.assigned_staff_name || '';
+    if ('assignedTeamMemberId' in body) {
+      const reqStaffId = typeof body.assignedTeamMemberId === 'string' ? body.assignedTeamMemberId.trim() : '';
+      if (!reqStaffId) {
+        nextAssigneeId = '';
+        nextAssigneeName = '';
+      } else {
+        const staffRow = await env.DB.prepare(
+          'SELECT id, display_name FROM store_team WHERE id = ? AND provider_id = ? AND is_active = 1 LIMIT 1',
+        )
+          .bind(reqStaffId, provider.id)
+          .first<{ id: string; display_name: string }>();
+        if (!staffRow) {
+          return json({ error: 'Selected team member was not found on this studio.' }, 404);
+        }
+        nextAssigneeId = staffRow.id;
+        nextAssigneeName = staffRow.display_name || 'Staff';
+      }
+    }
+
+    let nextTagsJson = convo.crm_tags || '[]';
+    if (Array.isArray(body.tags)) {
+      const cleanTags = body.tags
+        .map((t) => sanitizeExternalDmText(String(t ?? '')).slice(0, 28))
+        .filter((t, i, arr) => Boolean(t) && arr.indexOf(t) === i)
+        .slice(0, 6);
+      nextTagsJson = JSON.stringify(cleanTags);
+    }
+
+    await env.DB.prepare(
+      'UPDATE dm_conversations SET assigned_team_member_id = ?, assigned_staff_name = ?, crm_tags = ? WHERE id = ? AND store_slug = ?',
+    )
+      .bind(nextAssigneeId, nextAssigneeName, nextTagsJson, convo.id, provider.slug)
+      .run();
+    await bumpSyncVersion(env.DB, provider.id);
+    const conversation = await loadSingleCrmConversation(env.DB, provider, convo.id);
+    return json({ ok: true, conversation });
   }
 
   return null;
@@ -3969,6 +4539,12 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       .bind(ackText.slice(0, 1000), nowIso, convoId, provider.slug)
       .run()
       .catch(() => {});
+    await recordDispatchedExternalIds(
+      db,
+      igContext.a,
+      sendResult.externalMessageIds ?? [sendResult.externalMessageId],
+      nowIso,
+    );
     await recordDmMessage(db, {
       conversationId: convoId,
       storeSlug: provider.slug,
@@ -4126,10 +4702,16 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
   }
 
   const nowIso = new Date().toISOString();
+  await recordDispatchedExternalIds(
+    db,
+    accountId,
+    sendResult.externalMessageIds ?? [sendResult.externalMessageId],
+    nowIso,
+  );
   await db
     .prepare(
       `UPDATE dm_conversations SET
-        state = 'booked', handoff_paused = 0, last_booking_id = ?,
+        state = 'booked', handoff_paused = 0, crm_status = 'resolved', last_booking_id = ?,
         last_reply_text = ?, last_reply_at = ?, followup_due_at = '', alert_type = ''
        WHERE id = ? AND store_slug = ?`,
     )
@@ -4946,10 +5528,189 @@ export async function handleZernioWebhook(
       .trim()
       .toLowerCase();
     const direction = String(msgObj.direction ?? 'incoming').trim().toLowerCase();
-    if ((rawPlatform !== 'instagram' && rawPlatform !== 'whatsapp') || direction === 'outgoing') {
+    if (rawPlatform !== 'instagram' && rawPlatform !== 'whatsapp') {
       return json({ ok: true, ignored: 'non_incoming_dm' });
     }
     const platform: DmChannelPlatform = normalizeZernioPlatform(rawPlatform);
+
+    if (direction === 'outgoing') {
+      const threadId = String(
+        msgObj.conversationId ?? convoObj.id ?? convoObj._id ?? payload.conversationId ?? '',
+      ).trim();
+      const outgoingMsgId = String(
+        msgObj.messageId ?? msgObj.id ?? msgObj._id ?? msgObj.mid ?? msgObj.externalId ?? '',
+      ).trim();
+      const echoAttachments = Array.isArray(msgObj.attachments) ? msgObj.attachments : [];
+      const echoText = sanitizeExternalDmText(String(msgObj.text ?? msgObj.body ?? '')) || (echoAttachments.length > 0 ? '[Media / Attachment]' : '');
+      if (!threadId || !echoText) {
+        return json({ ok: true, ignored: 'non_incoming_dm' });
+      }
+
+      if (outgoingMsgId) {
+        const selfMarker = await env.DB.prepare(
+          'SELECT event_id FROM webhook_events WHERE event_id = ? LIMIT 1',
+        )
+          .bind(`sent_ext:${accountId}:${outgoingMsgId}`)
+          .first<{ event_id: string }>()
+          .catch(() => null);
+        if (selfMarker) {
+          return json({ ok: true, ignored: 'self_outgoing_echo' });
+        }
+        const existingDmExt = await env.DB.prepare(
+          'SELECT id FROM dm_messages WHERE store_slug = ? AND external_message_id = ? LIMIT 1',
+        )
+          .bind(conn.store_slug, outgoingMsgId)
+          .first<{ id: string }>()
+          .catch(() => null);
+        if (existingDmExt) {
+          return json({ ok: true, ignored: 'self_outgoing_echo' });
+        }
+
+        const outDedupe = await env.DB.prepare(
+          'INSERT OR IGNORE INTO webhook_events (event_id, event_type, received_at) VALUES (?, ?, ?)',
+        )
+          .bind(`acct_msg_out:${accountId}:${outgoingMsgId}`, 'message.outgoing.dedupe', nowIso)
+          .run();
+        if (Number(outDedupe.meta?.changes ?? 0) === 0) {
+          return json({ ok: true, duplicate: true, messageId: outgoingMsgId });
+        }
+      }
+
+      let convo = await env.DB.prepare(
+        'SELECT * FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND thread_id = ? LIMIT 1',
+      )
+        .bind(conn.store_slug, accountId, threadId)
+        .first<DmConversationRow>();
+
+      const recipientObj =
+        msgObj.recipient && typeof msgObj.recipient === 'object'
+          ? (msgObj.recipient as Record<string, unknown>)
+          : {};
+      const recipientId = String(
+        recipientObj.id ??
+          recipientObj.phoneNumber ??
+          recipientObj.phone ??
+          convoObj.participantId ??
+          convoObj.contactId ??
+          payload.recipientId ??
+          '',
+      ).trim();
+
+      if (!convo && recipientId && recipientId !== accountId) {
+        convo = await env.DB.prepare(
+          'SELECT * FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND sender_id = ? LIMIT 1',
+        )
+          .bind(conn.store_slug, accountId, recipientId)
+          .first<DmConversationRow>();
+      }
+
+      // Secondary self-echo guard: if Zahya bot/staff just sent matching text on this thread within 20s, do not pause AI
+      if (convo) {
+        const lastReplyMs = convo.last_reply_at ? Date.parse(convo.last_reply_at) : 0;
+        const nowMs = Date.parse(nowIso) || Date.now();
+        if (
+          lastReplyMs > 0 &&
+          Math.abs(nowMs - lastReplyMs) <= 20_000 &&
+          convo.last_reply_text &&
+          (convo.last_reply_text.trim() === echoText.slice(0, 1000) ||
+            echoText.startsWith(convo.last_reply_text.trim().slice(0, 120)))
+        ) {
+          return json({ ok: true, ignored: 'self_outgoing_echo' });
+        }
+      } else {
+        const newConvoId = `dmc_${crypto.randomUUID().replace(/-/g, '')}`;
+        const clientId = recipientId && recipientId !== accountId ? recipientId : threadId;
+        const clientName = sanitizeExternalDmText(
+          String(recipientObj.name ?? convoObj.participantName ?? ''),
+        );
+        const clientUsername = String(recipientObj.username ?? convoObj.username ?? '').trim();
+        await env.DB.prepare(
+          `INSERT INTO dm_conversations (
+            id, store_slug, platform, zernio_account_id, sender_id, thread_id, state,
+            draft_service_id, draft_date, draft_time, handoff_paused, last_message_at,
+            last_inbound_message_id, last_reply_text, last_reply_at, preferred_lang, menu_page,
+            sender_name, sender_username, last_message_text, handoff_reason, last_booking_id
+          ) VALUES (?, ?, ?, ?, ?, ?, 'handoff', '', '', '', 1, ?, '', ?, ?, '', 0, ?, ?, '', ?, '')`,
+        )
+          .bind(
+            newConvoId,
+            conn.store_slug,
+            platform,
+            accountId,
+            clientId,
+            threadId,
+            nowIso,
+            echoText.slice(0, 1000),
+            nowIso,
+            clientName.slice(0, 80),
+            clientUsername.slice(0, 64),
+            platform === 'whatsapp'
+              ? 'Staff replied directly from WhatsApp Business app'
+              : 'Staff replied directly from Instagram app',
+          )
+          .run();
+        convo = await env.DB.prepare('SELECT * FROM dm_conversations WHERE id = ? LIMIT 1')
+          .bind(newConvoId)
+          .first<DmConversationRow>();
+      }
+
+      if (convo) {
+        const handoffReason =
+          platform === 'whatsapp'
+            ? 'Staff replied directly from WhatsApp Business app'
+            : 'Staff replied directly from Instagram app';
+        await recordDmMessage(env.DB, {
+          conversationId: convo.id,
+          storeSlug: conn.store_slug,
+          accountId,
+          threadId,
+          senderId: convo.sender_id,
+          direction: 'outbound',
+          senderRole: 'phone_app',
+          senderName: platform === 'whatsapp' ? 'WhatsApp Phone App' : 'Instagram App',
+          bodyText: echoText,
+          externalMessageId: outgoingMsgId,
+          createdAt: nowIso,
+        });
+        await env.DB.prepare(
+          `UPDATE dm_conversations
+           SET handoff_paused = 1,
+               crm_status = 'needs_human',
+               alert_type = 'human_handoff',
+               handoff_reason = ?,
+               state = CASE WHEN state = 'booked' THEN state ELSE 'handoff' END,
+               last_reply_text = ?,
+               last_reply_at = ?,
+               last_message_at = ?,
+               unread_count = 0
+           WHERE id = ? AND store_slug = ?`,
+        )
+          .bind(
+            handoffReason,
+            echoText.slice(0, 1000),
+            nowIso,
+            nowIso,
+            convo.id,
+            conn.store_slug,
+          )
+          .run();
+
+        const provRow = await env.DB.prepare('SELECT id FROM providers WHERE slug = ? LIMIT 1')
+          .bind(conn.store_slug)
+          .first<{ id: string }>()
+          .catch(() => null);
+        if (provRow) await bumpSyncVersion(env.DB, provRow.id);
+      }
+
+      return json({
+        ok: true,
+        eventType,
+        storeSlug: conn.store_slug,
+        action: 'phone_app_handoff',
+        platform,
+        conversationId: convo?.id ?? '',
+      });
+    }
 
     const threadId = String(
       msgObj.conversationId ?? convoObj.id ?? convoObj._id ?? payload.conversationId ?? '',
@@ -5311,6 +6072,7 @@ export async function handleZernioWebhook(
       ) {
         const sendStartMs = Date.now();
         let totalDispatchedMessages = 0;
+        const dispatchedExtIds: string[] = [];
         const attemptedLiveSend = Boolean(deps.sendStructuredReply || deps.sendReply || env.ZERNIO_API_KEY);
         if (outcome.structuredReplies && outcome.structuredReplies.length > 0) {
           for (const sr of outcome.structuredReplies) {
@@ -5338,6 +6100,8 @@ export async function handleZernioWebhook(
                 channel: platform,
               });
               totalDispatchedMessages += Math.max(0, srRes.sentCount ?? (srRes.ok ? 1 : 0));
+              if (srRes.externalMessageIds) dispatchedExtIds.push(...srRes.externalMessageIds);
+              else if (srRes.externalMessageId) dispatchedExtIds.push(srRes.externalMessageId);
             }
           }
         } else {
@@ -5367,9 +6131,13 @@ export async function handleZernioWebhook(
               );
               if (chunkRes.ok) {
                 totalDispatchedMessages += Math.max(1, chunkRes.sentCount ?? 1);
+                if (chunkRes.externalMessageId) dispatchedExtIds.push(chunkRes.externalMessageId);
               }
             }
           }
+        }
+        if (dispatchedExtIds.length > 0) {
+          await recordDispatchedExternalIds(env.DB, accountId, dispatchedExtIds, nowIso);
         }
         if (platform === 'whatsapp' && attemptedLiveSend) {
           const baseLoggedUnits = outcome.replyText?.trim() ? 1 : 0;

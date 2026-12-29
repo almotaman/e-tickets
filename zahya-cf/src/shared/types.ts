@@ -339,10 +339,68 @@ export interface InstagramConnectionStatus {
 export interface DmThreadMessage {
   id: string;
   direction: 'inbound' | 'outbound';
-  senderRole: 'client' | 'bot' | 'staff';
+  senderRole: 'client' | 'bot' | 'staff' | 'phone_app' | 'note';
   senderName: string;
   bodyText: string;
   createdAt: string;
+}
+
+export type CrmInboxQueue = 'needs_human' | 'bot_active' | 'booked_resolved' | 'all';
+
+export type CrmCategoryTag =
+  | 'complaint'
+  | 'question'
+  | 'no_reply'
+  | 'staff_handoff'
+  | 'booked'
+  | 'cancel_reschedule'
+  | 'booking_flow';
+
+export interface CrmLinkedBookingSummary {
+  id: string;
+  serviceSummary: string;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  bookingStatus: BookingStatus;
+  depositStatus: DepositStatus;
+  totalPrice: number;
+  currency: CurrencyCode;
+  qrToken: string;
+}
+
+export interface CrmConversationItem extends DmHandoffThread {
+  queue: Exclude<CrmInboxQueue, 'all'>;
+  categoryTag: CrmCategoryTag;
+  journeyStageLabel: string;
+  crmStatus: string;
+  crmTags: string[];
+  assignedTeamMemberId: string;
+  assignedStaffName: string;
+  unreadCount: number;
+  lastInboundAt: string;
+  windowExpiresAt: string;
+  draftFlowMode: string;
+  linkedBookingId: string;
+  linkedBooking: CrmLinkedBookingSummary | null;
+}
+
+export interface CrmInboxResponse {
+  isPro: boolean;
+  conversations: CrmConversationItem[];
+  counts: {
+    needsHuman: number;
+    botActive: number;
+    bookedResolved: number;
+    all: number;
+    unreadTotal: number;
+    whatsappCount: number;
+    instagramCount: number;
+  };
+  connectedChannels: {
+    instagram: InstagramConnectionStatus;
+    whatsapp: InstagramConnectionStatus;
+  };
 }
 
 export interface DmHandoffThread {

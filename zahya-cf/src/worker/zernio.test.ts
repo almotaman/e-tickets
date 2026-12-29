@@ -66,12 +66,14 @@ import {
   classifyZernioSendFailure,
   computeZernioSignature,
   extractStoryReplyFromObjects,
+  handleAdminCrmRoutes,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
   handleAdminIgGrowthRoutes,
   handleMerchantZernioRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
+  loadWhatsAppMonthlyQuota,
   sendInstagramBookingSubmittedAckIfLinked,
   sendInstagramQrPassOnConfirmIfLinked,
   sendZernioStructuredMessage,
@@ -177,10 +179,12 @@ function createInMemoryZernioDb(seed: {
   providers: ProviderRow[];
   services: ServiceRow[];
   connections?: ZernioConnectionRow[];
+  storeTeam?: Array<Record<string, unknown>>;
 }) {
   const providers = [...seed.providers];
   const services = [...seed.services];
   const connections: ZernioConnectionRow[] = [...(seed.connections ?? [])];
+  const storeTeam: Array<Record<string, unknown>> = [...(seed.storeTeam ?? [])];
   const conversations: DmConversationRow[] = [];
   const webhookEvents = new Map<string, { event_id: string; event_type: string; received_at: string }>();
   const turnLeases = new Map<
@@ -215,6 +219,7 @@ function createInMemoryZernioDb(seed: {
     if (name === 'analytics_events') return analyticsEvents;
     if (name === 'whatsapp_monthly_quota_cache') return whatsappQuotaCache;
     if (name === 'whatsapp_extra_message_units') return whatsappExtraUnits;
+    if (name === 'store_team') return storeTeam;
     return null;
   }
 
@@ -363,15 +368,36 @@ function createInMemoryZernioDb(seed: {
               if (norm.includes('FROM bookings WHERE id = ?')) {
                 return (bookings.find((b) => b.id === params[0]) ?? null) as unknown as T;
               }
-              if (norm.includes("FROM dm_messages WHERE conversation_id = ? AND sender_role = 'staff'")) {
+              if (norm.includes('FROM dm_messages WHERE conversation_id = ? AND sender_role')) {
                 const convoId = String(params[0]);
                 const since = String(params[1] ?? '');
                 return (
                   dmMessages.find(
                     (m) =>
                       m.conversation_id === convoId &&
-                      m.sender_role === 'staff' &&
+                      (m.sender_role === 'staff' || m.sender_role === 'phone_app') &&
                       String(m.created_at ?? '') >= since,
+                  ) ?? null
+                ) as unknown as T;
+              }
+              if (norm.includes('SELECT event_id FROM webhook_events WHERE event_id = ?')) {
+                const hit = webhookEvents.get(String(params[0]));
+                return (hit ? { event_id: hit.event_id } : null) as unknown as T;
+              }
+              if (norm.includes('FROM dm_messages WHERE store_slug = ? AND external_message_id = ?')) {
+                return (
+                  dmMessages.find(
+                    (m) => m.store_slug === params[0] && String(m.external_message_id ?? '') === String(params[1]),
+                  ) ?? null
+                ) as unknown as T;
+              }
+              if (norm.includes('FROM store_team WHERE id = ? AND provider_id = ?')) {
+                return (
+                  storeTeam.find(
+                    (t) =>
+                      t.id === params[0] &&
+                      t.provider_id === params[1] &&
+                      (!norm.includes('is_active = 1') || Number(t.is_active ?? 1) === 1),
                   ) ?? null
                 ) as unknown as T;
               }
@@ -386,6 +412,9 @@ function createInMemoryZernioDb(seed: {
                 let cnt = 0;
                 for (const m of dmMessages) {
                   if (m.store_slug !== storeSlug || m.direction !== 'outbound') continue;
+                  if (norm.includes("sender_role IN ('bot', 'staff')") && m.sender_role !== 'bot' && m.sender_role !== 'staff') {
+                    continue;
+                  }
                   if (String(m.created_at ?? '') < periodStart) continue;
                   if (accountFilter && String(m.zernio_account_id ?? '') !== accountFilter) continue;
                   const c = convoById.get(String(m.conversation_id ?? ''));
@@ -539,6 +568,25 @@ function createInMemoryZernioDb(seed: {
                   results: igIceBreakers
                     .filter((ib) => ib.store_slug === params[0] && (!norm.includes('is_active = 1') || Number(ib.is_active ?? 1) === 1))
                     .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0)) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM dm_conversations WHERE store_slug = ? ORDER BY last_message_at DESC')) {
+                return {
+                  results: conversations
+                    .filter((c) => c.store_slug === params[0])
+                    .sort((a, b) => String(b.last_message_at ?? '').localeCompare(String(a.last_message_at ?? ''))) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM zernio_connections WHERE store_slug = ?')) {
+                return {
+                  results: connections.filter((c) => c.store_slug === params[0]) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM bookings WHERE provider_id = ? ORDER BY created_at DESC')) {
+                return {
+                  results: bookings
+                    .filter((b) => b.provider_id === params[0])
+                    .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))) as unknown as T[],
                 };
               }
               if (norm.includes('FROM dm_conversations WHERE store_slug = ? AND handoff_paused = 1')) {
@@ -10214,6 +10262,351 @@ test('WhatsApp 1,000 monthly free service messages counter tracks real outbound 
     assert.equal(jsonNextMonth.whatsappQuota?.usedCount, 0);
     assert.equal(jsonNextMonth.whatsappQuota?.remainingCount, 1000);
     assert.equal(jsonNextMonth.whatsappQuota?.overageCount, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('CRM Inbox enforces Pro paywall, grants all Pro team staff access, isolates tenants, filters bot vs human queues, supports internal notes/assignment/tags/resolve, and auto-pauses only on real phone-app echoes', async () => {
+  const proStore: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_crm_pro',
+    slug: 'crm-pro-salon',
+    name: 'CRM Beauty House',
+    plan_tier: 'pro',
+    pro_expires_at: '2027-06-01T00:00:00.000Z',
+  };
+  const freeStore: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_crm_free',
+    slug: 'crm-free-salon',
+    name: 'CRM Free Salon',
+    plan_tier: 'free',
+    pro_expires_at: '',
+  };
+  const { db, bookings, dmMessages } = createInMemoryZernioDb({
+    providers: [proStore, freeStore],
+    services: [{ ...HAIR_SERVICE, id: 'svc_crm_1', provider_id: proStore.id, title: 'Keratin Care', price_egp: 950 }],
+    connections: [
+      {
+        id: 'zc_crm_wa',
+        store_slug: proStore.slug,
+        platform: 'whatsapp',
+        zernio_profile_id: 'prof_crm',
+        zernio_account_id: 'acc_crm_wa',
+        ig_handle: '+201022233344',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'zc_crm_ig',
+        store_slug: proStore.slug,
+        platform: 'instagram',
+        zernio_profile_id: 'prof_crm',
+        zernio_account_id: 'acc_crm_ig',
+        ig_handle: '@crm_beauty',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    storeTeam: [
+      {
+        id: 'tm_crm_sara',
+        provider_id: proStore.id,
+        clerk_user_id: 'user_staff_sara',
+        email: 'sara@example.com',
+        display_name: 'Sara Reception',
+        is_active: 1,
+      },
+    ],
+  });
+
+  bookings.push({
+    id: 'bk_crm_1',
+    provider_id: proStore.id,
+    ig_sender_id: '201099977766',
+    service_id: 'svc_crm_1',
+    service_summary: 'Keratin Care',
+    client_name: 'Mona',
+    client_whatsapp: '+201099977766',
+    booking_date: '2026-12-30',
+    start_time: '13:00',
+    end_time: '14:00',
+    location_mode: 'studio',
+    client_address: '',
+    total_price: 950,
+    deposit_required: 200,
+    currency: 'EGP',
+    receipt_url: '',
+    deposit_status: 'pending_review',
+    booking_status: 'pending',
+    qr_token: 'qr_crm_1',
+    qr_status: 'active',
+    notes: '',
+    created_at: '2026-12-29T10:00:00.000Z',
+  } as unknown as Record<string, unknown>);
+
+  let sentViaZernio = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes('zernio.com/api/v1/inbox/conversations/') && u.endsWith('/messages')) {
+      sentViaZernio += 1;
+      return new Response(
+        JSON.stringify({ ok: true, id: `zm_crm_out_${sentViaZernio}` }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (u.includes('zernio.com')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return origFetch(url as RequestInfo | URL, init);
+  };
+
+  const env = { DB: db, ZERNIO_API_KEY: 'key_crm_test', ZERNIO_WEBHOOK_SECRET: 'sec_crm_test' };
+  const freeOwnerAuth = {
+    clerkUserId: 'user_free',
+    email: freeStore.email,
+    provider: freeStore,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    roleName: 'Owner',
+    permissions: ['manage_settings', 'view_schedule', 'manage_bookings'] as const,
+    teamMember: null,
+  };
+  const staffAuth = {
+    clerkUserId: 'user_staff_sara',
+    email: 'sara@example.com',
+    provider: proStore,
+    authSource: 'clerk' as const,
+    accessType: 'team' as const,
+    roleName: 'Receptionist',
+    permissions: ['view_schedule'] as const,
+    teamMember: { id: 'tm_crm_sara', display_name: 'Sara Reception' },
+  };
+  const freeStaffAuth = { ...staffAuth, provider: freeStore };
+
+  try {
+    // 1. Free store & Free store staff receive 402 pro_required on CRM inbox
+    const freeRes = await handleAdminCrmRoutes(
+      new Request('https://www.zahya.tech/api/admin/crm/inbox'),
+      env,
+      freeOwnerAuth as never,
+      '/api/admin/crm/inbox',
+      'GET',
+      async () => {},
+    );
+    assert.equal(freeRes?.status, 402);
+    const freeJson = (await freeRes?.json()) as { code?: string };
+    assert.equal(freeJson.code, 'pro_required');
+
+    // 2. Receive 1 WhatsApp client DM + 1 Instagram client DM -> both sit in `bot_active` queue!
+    const sendWh = async (bodyObj: Record<string, unknown>, nowIso = '2026-12-29T10:00:00.000Z') => {
+      const raw = JSON.stringify(bodyObj);
+      const sig = await computeZernioSignature(raw, env.ZERNIO_WEBHOOK_SECRET);
+      return handleZernioWebhook(
+        new Request('https://www.zahya.tech/api/webhooks/zernio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-zernio-signature': sig },
+          body: raw,
+        }),
+        env,
+        'https://www.zahya.tech',
+        async () => {},
+        { nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 600, nowIso } },
+      );
+    };
+
+    const waIn = await sendWh({
+      id: 'evt_crm_wa_1',
+      event: 'message.received',
+      account: { id: 'acc_crm_wa', platform: 'whatsapp' },
+      message: {
+        id: 'wamid_in_1',
+        conversationId: 'thr_crm_wa',
+        platform: 'whatsapp',
+        direction: 'incoming',
+        sender: { id: '201099977766', name: 'Mona WA' },
+        text: 'السلام عليكم',
+      },
+    });
+    assert.equal(waIn.status, 200);
+
+    const igIn = await sendWh({
+      id: 'evt_crm_ig_1',
+      event: 'message.received',
+      account: { id: 'acc_crm_ig', platform: 'instagram' },
+      message: {
+        id: 'igm_in_1',
+        conversationId: 'thr_crm_ig',
+        platform: 'instagram',
+        direction: 'incoming',
+        sender: { id: 'ig_s_crm', username: 'nadia_style', name: 'Nadia IG' },
+        text: 'Hi',
+      },
+    });
+    assert.equal(igIn.status, 200);
+
+    // 3. Self-echo of Zahya's own dispatched external ID does NOT pause bot or double-count!
+    const selfEchoRes = await sendWh({
+      id: 'evt_crm_self_echo',
+      event: 'message.received',
+      account: { id: 'acc_crm_wa', platform: 'whatsapp' },
+      message: {
+        id: 'zm_crm_out_1',
+        conversationId: 'thr_crm_wa',
+        platform: 'whatsapp',
+        direction: 'outgoing',
+        text: 'Bot reply',
+      },
+    });
+    assert.equal(selfEchoRes.status, 200);
+    assert.equal(((await selfEchoRes.json()) as { ignored?: string }).ignored, 'self_outgoing_echo');
+
+    // 4. Real manual reply from WhatsApp Business mobile app -> records phone_app + auto-pauses into needs_human, excluded from 1,000 Cloud API quota!
+    const phoneEchoRes = await sendWh(
+      {
+        id: 'evt_crm_phone_app',
+        event: 'message.received',
+        account: { id: 'acc_crm_wa', platform: 'whatsapp' },
+        message: {
+          id: 'wamid_phone_manual_99',
+          conversationId: 'thr_crm_wa',
+          platform: 'whatsapp',
+          direction: 'outgoing',
+          text: 'Hey Mona, I am checking your slot from the salon phone now!',
+        },
+      },
+      '2026-12-29T10:02:00.000Z',
+    );
+    assert.equal(phoneEchoRes.status, 200);
+    const phoneEchoJson = (await phoneEchoRes.json()) as { action?: string };
+    assert.equal(phoneEchoJson.action, 'phone_app_handoff');
+
+    // Verify phone_app message did NOT increment WhatsApp 1,000 Cloud API quota!
+    const waQuotaAfterPhone = await loadWhatsAppMonthlyQuota(db, {
+      storeSlug: proStore.slug,
+      accountId: 'acc_crm_wa',
+      connected: true,
+      nowIso: '2026-12-29T10:03:00.000Z',
+    });
+    assert.equal(waQuotaAfterPhone.zahyaLoggedUsed, 1); // Only the initial bot greeting (not phone_app echo)
+
+    // 5. All Pro store staff (Receptionist with view_schedule only) loads CRM Inbox & sees linked booking + queue triage!
+    const inboxRes = await handleAdminCrmRoutes(
+      new Request('https://www.zahya.tech/api/admin/crm/inbox'),
+      env,
+      staffAuth as never,
+      '/api/admin/crm/inbox',
+      'GET',
+      async () => {},
+      { nowOverride: { nowIso: '2026-12-29T10:03:00.000Z' } },
+    );
+    assert.equal(inboxRes?.status, 200);
+    const inbox = (await inboxRes?.json()) as {
+      counts: { needsHuman: number; botActive: number; whatsappCount: number; instagramCount: number; all: number };
+      conversations: Array<{
+        id: string;
+        platform: string;
+        queue: string;
+        windowExpiresAt: string;
+        linkedBooking: { id: string } | null;
+        recentMessages?: Array<{ senderRole: string }>;
+      }>;
+    };
+    assert.equal(inbox.counts.all, 2);
+    assert.equal(inbox.counts.needsHuman, 1); // Mona WA (paused by phone app!)
+    assert.equal(inbox.counts.botActive, 1); // Nadia IG (automation handling!)
+    assert.equal(inbox.counts.whatsappCount, 1);
+    assert.equal(inbox.counts.instagramCount, 1);
+
+    const waThread = inbox.conversations.find((c) => c.platform === 'whatsapp')!;
+    const igThread = inbox.conversations.find((c) => c.platform === 'instagram')!;
+    assert.equal(waThread.linkedBooking?.id, 'bk_crm_1');
+    assert.equal(waThread.windowExpiresAt, '2026-12-30T10:00:00.000Z');
+    assert.equal(waThread.recentMessages?.some((m) => m.senderRole === 'phone_app'), true);
+
+    // 6. Staff saves private internal note (never hits Zernio!) + assigns staff + adds custom tags
+    const zernioCountBeforeNote = sentViaZernio;
+    const noteRes = await handleAdminCrmRoutes(
+      new Request(`https://www.zahya.tech/api/admin/crm/inbox/${waThread.id}/note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'VIP client prefers corner chair' }),
+      }),
+      env,
+      staffAuth as never,
+      `/api/admin/crm/inbox/${waThread.id}/note`,
+      'POST',
+      async () => {},
+    );
+    assert.equal(noteRes?.status, 200);
+    assert.equal(sentViaZernio, zernioCountBeforeNote); // Private note never sent externally!
+
+    const assignRes = await handleAdminCrmRoutes(
+      new Request(`https://www.zahya.tech/api/admin/crm/inbox/${waThread.id}/assign`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assignedTeamMemberId: 'tm_crm_sara', tags: ['VIP', 'Receipt Pending'] }),
+      }),
+      env,
+      staffAuth as never,
+      `/api/admin/crm/inbox/${waThread.id}/assign`,
+      'PATCH',
+      async () => {},
+    );
+    assert.equal(assignRes?.status, 200);
+    const assignJson = (await assignRes?.json()) as {
+      conversation: { assignedTeamMemberId: string; assignedStaffName: string; crmTags: string[] };
+    };
+    assert.equal(assignJson.conversation.assignedTeamMemberId, 'tm_crm_sara');
+    assert.equal(assignJson.conversation.assignedStaffName, 'Sara Reception');
+    assert.deepEqual(assignJson.conversation.crmTags, ['VIP', 'Receipt Pending']);
+
+    // 7. Staff takes over IG bot chat, replies, then resolves WA thread
+    const takeRes = await handleAdminCrmRoutes(
+      new Request(`https://www.zahya.tech/api/admin/crm/inbox/${igThread.id}/takeover`, { method: 'POST' }),
+      env,
+      staffAuth as never,
+      `/api/admin/crm/inbox/${igThread.id}/takeover`,
+      'POST',
+      async () => {},
+    );
+    assert.equal(takeRes?.status, 200);
+    assert.equal(((await takeRes?.json()) as { conversation: { queue: string } }).conversation.queue, 'needs_human');
+
+    const resolveRes = await handleAdminCrmRoutes(
+      new Request(`https://www.zahya.tech/api/admin/crm/inbox/${waThread.id}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resolved: true }),
+      }),
+      env,
+      staffAuth as never,
+      `/api/admin/crm/inbox/${waThread.id}/resolve`,
+      'POST',
+      async () => {},
+    );
+    assert.equal(resolveRes?.status, 200);
+    assert.equal(
+      ((await resolveRes?.json()) as { conversation: { queue: string; handoffPaused: boolean } }).conversation.queue,
+      'booked_resolved',
+    );
+
+    // 8. Tenant isolation: Free / foreign store cannot read or mutate Pro store's CRM chat (402 on free store; foreign Pro store gets 404)
+    const otherPro: ProviderRow = { ...proStore, id: 'prv_foreign', slug: 'foreign-salon' };
+    const foreignRes = await handleAdminCrmRoutes(
+      new Request(`https://www.zahya.tech/api/admin/crm/inbox/${waThread.id}/takeover`, { method: 'POST' }),
+      env,
+      { ...freeStaffAuth, accessType: 'owner', provider: otherPro, teamMember: null } as never,
+      `/api/admin/crm/inbox/${waThread.id}/takeover`,
+      'POST',
+      async () => {},
+    );
+    assert.equal(foreignRes?.status, 404);
+    assert.ok(dmMessages.some((m) => m.sender_role === 'note'));
   } finally {
     globalThis.fetch = origFetch;
   }

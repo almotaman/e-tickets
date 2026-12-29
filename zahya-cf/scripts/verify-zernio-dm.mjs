@@ -33,6 +33,7 @@ import {
   checkAndSyncZernioCommentWebhook,
   computeZernioSignature,
   extractStoryReplyFromObjects,
+  handleAdminCrmRoutes,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
   handleAdminIgGrowthRoutes,
@@ -196,6 +197,16 @@ function evalSimpleSqlExpr(expr, consumed, currentRow) {
   if (incMatch && currentRow) {
     return (Number(currentRow[incMatch[1]] ?? 0) || 0) + 1;
   }
+  const caseElseCol = e.match(/^CASE\s+WHEN\s+(\w+)\s*=\s*'([^']*)'\s+THEN\s+'([^']*)'\s+ELSE\s+(\w+)\s+END$/i);
+  if (caseElseCol && currentRow) {
+    const [, testCol, eqVal, thenVal, elseCol] = caseElseCol;
+    return currentRow[testCol] === eqVal ? thenVal : currentRow[elseCol];
+  }
+  const casePreserve = e.match(/^CASE\s+WHEN\s+(\w+)\s*=\s*'([^']*)'\s+THEN\s+(\w+)\s+ELSE\s+'([^']*)'\s+END$/i);
+  if (casePreserve && currentRow) {
+    const [, testCol, eqVal, thenCol, elseVal] = casePreserve;
+    return currentRow[testCol] === eqVal ? currentRow[thenCol] : elseVal;
+  }
   if (/^\w+$/.test(e) && currentRow && e in currentRow) return currentRow[e];
   return consumed[0];
 }
@@ -296,6 +307,9 @@ const db = {
               let cnt = 0;
               for (const m of dmMessages) {
                 if (m.store_slug !== storeSlug || m.direction !== 'outbound') continue;
+                if (norm.includes("sender_role IN ('bot', 'staff')") && m.sender_role !== 'bot' && m.sender_role !== 'staff') {
+                  continue;
+                }
                 if (String(m.created_at ?? '') < periodStart) continue;
                 if (accountFilter && String(m.zernio_account_id ?? '') !== accountFilter) continue;
                 const c = convoById.get(String(m.conversation_id ?? ''));
@@ -340,6 +354,28 @@ const db = {
                 ) ?? null
               );
             }
+            if (norm.includes("FROM dm_messages WHERE conversation_id = ? AND sender_role")) {
+              const convoId = String(params[0]);
+              const since = String(params[1] ?? '');
+              return (
+                dmMessages.find(
+                  (m) =>
+                    m.conversation_id === convoId &&
+                    (m.sender_role === 'staff' || m.sender_role === 'phone_app') &&
+                    String(m.created_at ?? '') >= since,
+                ) ?? null
+              );
+            }
+            if (norm.includes('SELECT event_id FROM webhook_events WHERE event_id = ?')) {
+              return webhookEvents.has(String(params[0])) ? { event_id: String(params[0]) } : null;
+            }
+            if (norm.includes('FROM dm_messages WHERE store_slug = ? AND external_message_id = ?')) {
+              return (
+                dmMessages.find(
+                  (m) => m.store_slug === params[0] && String(m.external_message_id ?? '') === String(params[1]),
+                ) ?? null
+              );
+            }
             if (norm.includes('FROM media WHERE id = ?')) {
               return media.find((m) => m.id === params[0]) ?? null;
             }
@@ -365,6 +401,35 @@ const db = {
             return null;
           },
           async all() {
+            if (norm.includes('FROM dm_conversations WHERE store_slug = ? ORDER BY last_message_at DESC')) {
+              return {
+                results: conversations
+                  .filter((c) => c.store_slug === params[0])
+                  .sort((a, b) => String(b.last_message_at ?? '').localeCompare(String(a.last_message_at ?? ''))),
+              };
+            }
+            if (norm.includes('FROM zernio_connections WHERE store_slug = ?')) {
+              return {
+                results: connections.filter((c) => c.store_slug === params[0]),
+              };
+            }
+            if (norm.includes('FROM bookings WHERE provider_id = ? ORDER BY created_at DESC')) {
+              return {
+                results: bookings
+                  .filter((b) => b.provider_id === params[0])
+                  .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))),
+              };
+            }
+            if (norm.includes('FROM dm_messages WHERE store_slug = ? AND conversation_id IN')) {
+              const storeSlug = String(params[0]);
+              const convoIds = new Set(params.slice(1).map(String));
+              return {
+                results: dmMessages
+                  .filter((m) => m.store_slug === storeSlug && convoIds.has(String(m.conversation_id)))
+                  .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+                  .slice(0, 300),
+              };
+            }
             if (norm.includes('FROM dm_conversations WHERE store_slug = ? AND handoff_paused = 1')) {
               return {
                 results: conversations.filter((c) => c.store_slug === params[0] && c.handoff_paused === 1),
@@ -2439,4 +2504,44 @@ assert.equal(quotaCheck.remainingCount, 998);
 assert.equal(quotaCheck.overageCount, 0);
 assert.equal(quotaCheck.periodMonth, '2026-12');
 console.log('[PASS] 37. WhatsApp 1,000 monthly free limit real counter (used & remaining tracking) verified');
+
+// Check 38: Unified CRM Inbox Pro gating, staff access, queues, notes, and WhatsApp phone-app echo pause
+const crmAuth = {
+  clerkUserId: 'usr_v_staff',
+  email: 'staff@example.com',
+  provider: { ...providers[0], plan_tier: 'pro', pro_expires_at: '2027-06-01T00:00:00.000Z' },
+  authSource: 'clerk',
+  accessType: 'team',
+  teamMember: { id: 'tm_v_1', display_name: 'Lina Reception' },
+  roleName: 'Receptionist',
+  permissions: ['view_schedule'],
+};
+const crmInboxRes = await handleAdminCrmRoutes(
+  new Request('https://www.zahya.tech/api/admin/crm/inbox'),
+  { DB: db, ZERNIO_API_KEY: 'v_crm_key' },
+  crmAuth,
+  '/api/admin/crm/inbox',
+  'GET',
+  async () => {},
+  { nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 705, nowIso: '2026-12-29T09:05:00.000Z' } },
+);
+assert.equal(crmInboxRes.status, 200);
+const crmData = await crmInboxRes.json();
+assert.equal(crmData.isPro, true);
+assert.equal(crmData.counts.whatsappCount >= 1, true);
+const firstCrmThread = crmData.conversations[0];
+const noteAddRes = await handleAdminCrmRoutes(
+  new Request(`https://www.zahya.tech/api/admin/crm/inbox/${firstCrmThread.id}/note`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Internal verify note' }),
+  }),
+  { DB: db, ZERNIO_API_KEY: 'v_crm_key' },
+  crmAuth,
+  `/api/admin/crm/inbox/${firstCrmThread.id}/note`,
+  'POST',
+  async () => {},
+);
+assert.equal(noteAddRes.status, 200);
+console.log('[PASS] 38. Unified Multi-Channel CRM Inbox (Pro staff access, triage queues & internal notes) verified');
 

@@ -1,7 +1,8 @@
-import { Crown, Instagram, Lock, MessageCircle, RefreshCw, Unplug } from 'lucide-react';
+import { Crown, Lock, RefreshCw, Unplug } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { PRO_PLAN_PRICE_EGP } from '../../shared/proPlan.ts';
 import type { DmChannelPlatform, InstagramConnectionStatus } from '../../shared/types.ts';
+import { ChannelBrandIcon } from './PlatformIcons.tsx';
 
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -151,7 +152,7 @@ export function InstagramConnectCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-stone-200 bg-stone-50 text-ink">
-            {isWhatsapp ? <MessageCircle size={18} /> : <Instagram size={18} />}
+            <ChannelBrandIcon platform={platform} size={22} />
           </span>
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -247,7 +248,7 @@ export function InstagramConnectCard({
             onClick={() => void handleConnect()}
             className="primary-button min-h-10 bg-ink px-4 py-2 text-xs"
           >
-            {effectiveIsPro ? (isWhatsapp ? <MessageCircle size={14} /> : <Instagram size={14} />) : <Lock size={14} />}
+            {effectiveIsPro ? <ChannelBrandIcon platform={platform} size={15} /> : <Lock size={14} />}
             {!effectiveIsPro
               ? `Upgrade to Connect ${platName} (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo)`
               : busy
