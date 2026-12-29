@@ -10,6 +10,7 @@ export const DM_BUTTON_TEMPLATE_KEYS: readonly DmTemplateKey[] = [
 
 export const OPTION_B_MESSAGE_KEYS: readonly DmTemplateKey[] = [
   'welcome_menu',
+  'booking_link_dm',
   'inquiry_prompt',
   'complaint_prompt',
   'booking_submitted_dm',
@@ -19,15 +20,14 @@ export const OPTION_B_MESSAGE_KEYS: readonly DmTemplateKey[] = [
 
 export const WHATSAPP_FLOW_MESSAGE_KEYS: readonly DmTemplateKey[] = [
   'welcome_menu',
-  'ask_date',
-  'ask_time',
-  'confirm_booking',
-  'deposit_instructions',
-  'booking_submitted_dm',
-  'qr_confirm_dm',
+  'booking_link_dm',
   'inquiry_prompt',
   'complaint_prompt',
+  'booking_submitted_dm',
+  'qr_confirm_dm',
   'closing_thanks',
+  'ask_date',
+  'ask_time',
 ] as const;
 
 export const LEGACY_DM_MESSAGE_KEYS: readonly DmTemplateKey[] = [
@@ -42,6 +42,7 @@ export const LEGACY_DM_MESSAGE_KEYS: readonly DmTemplateKey[] = [
 
 export const DM_TEMPLATE_KEYS: readonly DmTemplateKey[] = [
   'welcome_menu',
+  'booking_link_dm',
   'btn_book',
   'btn_inquiry',
   'btn_cancel',
@@ -98,8 +99,8 @@ export const DM_TEMPLATE_SPECS: Record<DmTemplateKey, DmTemplateSpec> = {
     key: 'welcome_menu',
     labelEn: '1. First Greeting & Buttons',
     labelAr: '١. رسالة الترحيب والأزرار الثلاثة',
-    descriptionEn: 'First reply when a customer messages your Instagram (shown directly above your 3 interactive buttons).',
-    descriptionAr: 'أول رسالة ترحيب تصِل للعميل عند مراسلتك على إنستغرام وتظهر فوق الأزرار الثلاثة مباشرة.',
+    descriptionEn: 'First reply when a customer messages your store (shown directly above your 3 interactive buttons).',
+    descriptionAr: 'أول رسالة ترحيب تصِل للعميل عند مراسلتك وتظهر فوق الأزرار الثلاثة مباشرة.',
     maxLength: 600,
     allowedTokens: ['client_name', 'store_name'],
     criticalTokens: [],
@@ -111,6 +112,26 @@ export const DM_TEMPLATE_SPECS: Record<DmTemplateKey, DmTemplateSpec> = {
       ar: [
         '👋 أهلاً {client_name} بك في {store_name}! ✨',
         'اضغط «احجز الآن» للحجز مباشرة في ثوانٍ، أو اختر من القائمة:',
+      ].join('\n'),
+    },
+  },
+  booking_link_dm: {
+    key: 'booking_link_dm',
+    labelEn: '1b. Book Link Message (WhatsApp)',
+    labelAr: '١ب. رسالة رابط الحجز (واتساب)',
+    descriptionEn: 'Sent when the customer taps Book Now on WhatsApp, directly above your booking page button.',
+    descriptionAr: 'تُرسل عند ضغط العميل على زر الحجز في واتساب ومعها زر فتح صفحة الحجز مباشرة.',
+    maxLength: 500,
+    allowedTokens: ['client_name', 'store_name'],
+    criticalTokens: [],
+    defaults: {
+      en: [
+        'Welcome {client_name} to {store_name} ✨',
+        'Tap the button below to choose your service(s), pick your slot, and complete your booking:',
+      ].join('\n'),
+      ar: [
+        'أهلاً {client_name} في {store_name} ✨',
+        'اضغط على الزر بالأسفل لاختيار الخدمة والموعد المناسب وإتمام حجزك فوراً:',
       ].join('\n'),
     },
   },

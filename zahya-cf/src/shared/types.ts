@@ -347,6 +347,7 @@ export interface DmHandoffThread {
 
 export type DmTemplateKey =
   | 'welcome_menu'
+  | 'booking_link_dm'
   | 'btn_book'
   | 'btn_inquiry'
   | 'btn_cancel'

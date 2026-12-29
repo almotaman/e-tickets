@@ -48,6 +48,7 @@ const QUICK_EMOJIS = ['✨', '💖', '📅', '⏰', '💳', '📍', '✅', '🎉
 
 const STEP_BUTTON_MAP: Partial<Record<DmTemplateKey, readonly DmTemplateKey[]>> = {
   welcome_menu: ['btn_book', 'btn_inquiry', 'btn_cancel'],
+  booking_link_dm: ['btn_book'],
   qr_confirm_dm: ['btn_open_qr'],
 };
 
@@ -708,8 +709,8 @@ export function DmMessageEditorCard({
         <div className="h-44 animate-pulse rounded-xl bg-stone-100" />
       ) : data && activeSpec ? (
         <div className="space-y-4">
-          {/* Per-store menu delivery mode toggle (hidden in Zahya HQ onboarding mode) */}
-          {!hqMode && (
+          {/* Per-store menu delivery mode toggle (only relevant for legacy Instagram text menu) */}
+          {!hqMode && channel !== 'whatsapp' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5">
               <div>
                 <p className="text-xs font-semibold text-ink">

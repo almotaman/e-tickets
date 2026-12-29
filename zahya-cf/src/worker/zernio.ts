@@ -67,6 +67,8 @@ import {
   type ServiceRow,
 } from './db.ts';
 import {
+  doesStorePreferArabicTemplates,
+  loadDmTemplatesByLang,
   loadDmTemplatesForStoreLang,
   processDueGreetingFollowups,
   processIncomingDmBooking,
@@ -750,6 +752,11 @@ export function buildWhatsAppZernioBodies(
       ];
     }
     const isArabic = /[\u0600-\u06FF]/.test(payload.text);
+    const listButton = payload.listButtonTitle?.trim()
+      ? sliceSafeUtf16(payload.listButtonTitle.trim(), 20)
+      : isArabic
+        ? 'اختر'
+        : 'Choose';
     return [
       {
         accountId,
@@ -757,7 +764,7 @@ export function buildWhatsAppZernioBodies(
           type: 'list',
           body: { text: sliceSafeUnicode(payload.text.trim() || 'Choose:', 1024) },
           action: {
-            button: isArabic ? 'اختر' : 'Choose',
+            button: listButton,
             sections: [
               {
                 title: isArabic ? 'الخيارات' : 'Options',
@@ -3460,10 +3467,14 @@ export async function disconnectZernioAccountByAdmin(env: ZernioEnv, accountId: 
   return { ok: true, accountId: cleanId, zernioDeleted };
 }
 
-function preferArabicForStoreAndBooking(textSample: string, preferredLang?: string | null): boolean {
+function preferArabicForStoreAndBooking(
+  textSample: string,
+  preferredLang?: string | null,
+  storeArabicCustomHint = false,
+): boolean {
   if (preferredLang === 'en') return false;
   if (preferredLang === 'ar') return true;
-  return /[\u0600-\u06FF]/.test(textSample);
+  return /[\u0600-\u06FF]/.test(textSample) || storeArabicCustomHint;
 }
 
 export async function sendInstagramBookingSubmittedAckIfLinked(
@@ -3582,9 +3593,12 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
     return { ok: false, skipped: 'pending_user_dm_reply' };
   }
 
+  const templatesByLang = await loadDmTemplatesByLang(db, provider.slug);
+  const storeArabicTemplateHint = doesStorePreferArabicTemplates(templatesByLang);
   const useArabic = preferArabicForStoreAndBooking(
     `${provider.name} ${booking.service_summary} ${booking.client_name}`,
     convo?.preferred_lang,
+    storeArabicTemplateHint,
   );
   const langKey = useArabic ? 'ar' : 'en';
   const waitingReceiptReview =
@@ -3596,7 +3610,7 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
   const cleanOrigin = opts.origin.trim().replace(/\/+$/, '');
   const passUrl = `${cleanOrigin}/check-in/${encodeURIComponent(booking.qr_token)}`;
 
-  const storeTemplates = await loadDmTemplatesForStoreLang(db, provider.slug, langKey);
+  const storeTemplates = langKey === 'en' ? templatesByLang.en : templatesByLang.ar;
   const ackText = waitingReceiptReview
     ? renderDmTemplateSafely({
         key: 'booking_submitted_dm',
@@ -3753,9 +3767,12 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
     return { sent: false, reason: 'missing_api_key' };
   }
 
+  const templatesByLang = await loadDmTemplatesByLang(db, provider.slug);
+  const storeArabicTemplateHint = doesStorePreferArabicTemplates(templatesByLang);
   const useArabic = preferArabicForStoreAndBooking(
     `${provider.name} ${booking.service_summary}`,
     convo.preferred_lang,
+    storeArabicTemplateHint,
   );
   const langKey = useArabic ? 'ar' : 'en';
   const cleanOrigin = opts.origin.trim().replace(/\/+$/, '');
@@ -3763,7 +3780,7 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
   const dateLabel = formatDmWeekdayDateLabel(booking.booking_date, langKey);
   const timeLabel = formatDmBookingTimeLabel(booking.start_time, booking.end_time, langKey);
 
-  const storeTemplates = await loadDmTemplatesForStoreLang(db, provider.slug, langKey);
+  const storeTemplates = langKey === 'en' ? templatesByLang.en : templatesByLang.ar;
   const qrText = renderDmTemplateSafely({
     key: 'qr_confirm_dm',
     lang: langKey,
@@ -3781,26 +3798,17 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
     20,
   );
 
-  const qrImageUrl = `${cleanOrigin}/api/bookings/qr-image/${encodeURIComponent(booking.qr_token)}.png`;
-  const payload: DmStructuredReply =
-    channelPlatform === 'whatsapp'
-      ? {
-          text: sliceSafeUnicode(qrText, 1024),
-          fallbackText: sliceSafeUnicode(`${qrText}\n\n🎟️ ${checkInUrl}`, 900),
-          attachmentUrl: qrImageUrl,
-          attachmentType: 'image',
-        }
-      : {
-          text: sliceSafeUnicode(qrText, 640),
-          fallbackText: sliceSafeUnicode(`${qrText}\n\n🎟️ ${checkInUrl}`, 900),
-          buttons: [
-            {
-              type: 'url',
-              title: qrBtnTitle,
-              url: checkInUrl,
-            },
-          ],
-        };
+  const payload: DmStructuredReply = {
+    text: sliceSafeUnicode(qrText, 640),
+    fallbackText: sliceSafeUnicode(`${qrText}\n\n🎟️ ${checkInUrl}`, 900),
+    buttons: [
+      {
+        type: 'url',
+        title: qrBtnTitle,
+        url: checkInUrl,
+      },
+    ],
+  };
 
   const sendResult = opts.sendStructuredReply
     ? await opts.sendStructuredReply(threadId, accountId, payload)
@@ -4743,10 +4751,23 @@ export async function handleZernioWebhook(
     const normalizedAttachments = rawAttachments.map((item) =>
       item && typeof item === 'object' ? (item as Record<string, unknown>) : null,
     );
+    const normalizeInboundAttachmentUrl = (
+      rawUrl: unknown,
+      rawMediaId: unknown,
+      isImageHint: boolean,
+    ): string => {
+      const candidate = String(rawUrl ?? '').trim();
+      if (/^https?:\/\//i.test(candidate)) return candidate;
+      if (candidate.startsWith('/api/v1/')) return `https://zernio.com${candidate}`;
+      if (candidate.startsWith('/v1/')) return `https://zernio.com/api${candidate}`;
+      const mediaIdStr = String(rawMediaId ?? '').trim();
+      if (isImageHint && mediaIdStr && /^[A-Za-z0-9_.:-]+$/.test(mediaIdStr)) {
+        return `https://zernio.com/api/v1/whatsapp/media/${encodeURIComponent(mediaIdStr)}`;
+      }
+      return '';
+    };
     const imageAttachmentIndex = normalizedAttachments.findIndex((att) => {
       if (!att) return false;
-      const url = String(att.url ?? '').trim();
-      if (!/^https?:\/\//i.test(url)) return false;
       const aType = String(att.type ?? att.originalType ?? '').trim().toLowerCase();
       const origType = String(att.originalType ?? '').trim().toLowerCase();
       if (
@@ -4760,12 +4781,26 @@ export async function handleZernioWebhook(
         return false;
       }
       const mime = String(att.mimeType ?? '').trim().toLowerCase();
-      if (aType === 'image' || aType === 'photo' || mime.startsWith('image/')) return true;
+      const isExplicitImage = aType === 'image' || aType === 'photo' || mime.startsWith('image/');
+      const url = normalizeInboundAttachmentUrl(
+        att.url ?? att.downloadUrl,
+        att.mediaId ?? att.id,
+        isExplicitImage,
+      );
+      if (!url) return false;
+      if (isExplicitImage) return true;
       if ((!aType || aType === 'file') && /\.(jpe?g|png|webp|gif|heic|heif|avif)(?:\?|$)/i.test(url)) return true;
+      if (platform === 'whatsapp' && /\/v1\/whatsapp\/media\//i.test(url) && !aType) return true;
       return false;
     });
     const imageAttachment = imageAttachmentIndex >= 0 ? normalizedAttachments[imageAttachmentIndex] : null;
-    const attachmentUrl = imageAttachment ? String(imageAttachment.url ?? '').trim() : '';
+    const attachmentUrl = imageAttachment
+      ? normalizeInboundAttachmentUrl(
+          imageAttachment.url ?? imageAttachment.downloadUrl,
+          imageAttachment.mediaId ?? imageAttachment.id,
+          true,
+        )
+      : '';
     const attachmentType = imageAttachment
       ? String(imageAttachment.mimeType ?? imageAttachment.type ?? imageAttachment.originalType ?? 'image').trim()
       : '';
@@ -4884,6 +4919,7 @@ export async function handleZernioWebhook(
           aiModel: env.DM_INTENT_MODEL,
           aiTimeoutMs: deps.aiTimeoutMs,
           igTokenSecret,
+          zernioApiKey: env.ZERNIO_API_KEY,
           fetchAttachmentBytes: deps.fetchAttachmentBytes,
           resolveFallbackAttachmentUrl:
             env.ZERNIO_API_KEY && threadId && imageAttachmentIndex >= 0 && (platformMessageId || inboundMsgId)
@@ -4957,7 +4993,7 @@ export async function handleZernioWebhook(
           },
           bumpSyncVersion,
           deps.nowOverride,
-          { aiModel: env.DM_INTENT_MODEL, aiTimeoutMs: deps.aiTimeoutMs, igTokenSecret },
+          { aiModel: env.DM_INTENT_MODEL, aiTimeoutMs: deps.aiTimeoutMs, igTokenSecret, zernioApiKey: env.ZERNIO_API_KEY },
         );
         if (followupOutcome.action !== 'coalesced' && followupOutcome.action !== 'skipped') {
           outcome = followupOutcome;
