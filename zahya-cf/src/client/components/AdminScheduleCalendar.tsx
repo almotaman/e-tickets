@@ -2265,6 +2265,15 @@ export function LiveDmChatCard({
             <p className="font-mono text-[10px] text-stone-500">Sender ID: {thread.senderId}</p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                thread.platform === 'whatsapp'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+              }`}
+            >
+              {thread.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram'}
+            </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" />
               Live Chat

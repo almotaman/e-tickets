@@ -6,6 +6,7 @@ import {
   Copy,
   Crown,
   Instagram,
+  MessageCircle,
   ShieldCheck,
   Upload,
   XCircle,
@@ -226,15 +227,19 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
       </header>
 
       <div className="mx-auto max-w-4xl space-y-5 px-4 pt-6 sm:px-8">
-        {featureHint === 'instagram' && !isProActive && (
+        {(featureHint === 'instagram' || featureHint === 'whatsapp') && !isProActive && (
           <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
-            <Instagram size={18} className="mt-0.5 shrink-0 text-amber-800" />
+            {featureHint === 'whatsapp' ? (
+              <MessageCircle size={18} className="mt-0.5 shrink-0 text-amber-800" />
+            ) : (
+              <Instagram size={18} className="mt-0.5 shrink-0 text-amber-800" />
+            )}
             <div>
               <p className="font-semibold">
-                Instagram Auto-DM Connect requires Zahya Pro ({priceEgp.toLocaleString('en-US')} EGP / month)
+                {featureHint === 'whatsapp' ? 'WhatsApp Business Automation' : 'Instagram Auto-DM Connect'} requires Zahya Pro ({priceEgp.toLocaleString('en-US')} EGP / month)
               </p>
               <p className="mt-0.5 text-amber-900">
-                Complete your monthly transfer below and upload the screenshot. Once verified in Superadmin, Instagram Connect unlocks automatically.
+                Complete your monthly transfer below and upload the screenshot. Once verified in Superadmin, {featureHint === 'whatsapp' ? 'WhatsApp Connect' : 'Instagram Connect'} unlocks automatically.
               </p>
             </div>
           </div>
@@ -268,17 +273,18 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
               <span className="font-sans text-sm font-normal text-stone-500">/ month</span>
             </h2>
             <p className="text-xs leading-5 text-stone-600">
-              Unlocks the <b>Instagram Growth Suite</b>: 24/7 AI Instagram DM booking bot, <b>Comment-to-DM</b> offer replies, <b>Story Reply Auto-DMs</b>, up to 4 <b>Instagram Ice Breakers</b>, custom message editor, and staff handoff inbox.
+              Unlocks the <b>Instagram &amp; WhatsApp Business Suite</b>: 24/7 AI booking &amp; QR Coexistence connect, <b>Comment-to-DM</b> offer replies, <b>Story Reply Auto-DMs</b>, up to 4 <b>Instagram Ice Breakers</b>, custom message editor, and live staff inbox.
             </p>
           </div>
 
           {isProActive && (
             <button
               type="button"
-              onClick={() => navigate('/admin?tab=instagram')}
+              onClick={() => navigate(featureHint === 'whatsapp' ? '/admin?tab=whatsapp' : '/admin?tab=instagram')}
               className="primary-button shrink-0 bg-ink text-xs"
             >
-              <Instagram size={14} /> Open Instagram Connect
+              {featureHint === 'whatsapp' ? <MessageCircle size={14} /> : <Instagram size={14} />}
+              {featureHint === 'whatsapp' ? 'Open WhatsApp Connect' : 'Open Instagram Connect'}
             </button>
           )}
         </section>
@@ -290,7 +296,7 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
             <div>
               <p className="font-semibold">Your store is verified on Zahya Pro</p>
               <p className="mt-0.5">
-                Go to Admin → Instagram to connect your Instagram account. You can also upload a renewal receipt here anytime to extend another 30 days.
+                Go to Admin → Instagram or WhatsApp to connect your channels. You can also upload a renewal receipt here anytime to extend another 30 days.
               </p>
             </div>
           </div>

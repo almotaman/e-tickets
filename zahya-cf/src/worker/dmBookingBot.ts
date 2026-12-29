@@ -49,7 +49,14 @@ import {
   resolveZahyaHqTargetUrl,
   ZAHYA_HQ_PRICING_PAYLOAD,
 } from '../shared/zahyaHq.ts';
-import type { CurrencyCode, DmTemplateKey, DmTemplateLang, Provider, Service } from '../shared/types.ts';
+import type {
+  CurrencyCode,
+  DmChannelPlatform,
+  DmTemplateKey,
+  DmTemplateLang,
+  Provider,
+  Service,
+} from '../shared/types.ts';
 import { buildZahyaHqProviderRow } from './zahyaHq.ts';
 import { cancelBookingRecord } from './bookingCleanup.ts';
 import {
@@ -115,6 +122,7 @@ export interface DmAiParseOptions {
 export interface DmConversationRow {
   id: string;
   store_slug: string;
+  platform?: string;
   zernio_account_id?: string;
   sender_id: string;
   thread_id: string;
@@ -177,8 +185,10 @@ export interface DmStructuredReply {
 export interface IncomingDmInput {
   storeSlug: string;
   accountId: string;
+  channel?: DmChannelPlatform;
   threadId: string;
   senderId: string;
+  senderPhone?: string;
   messageId?: string;
   senderName: string;
   senderUsername: string;
@@ -1983,6 +1993,7 @@ export function buildGreetingMenuStructuredReply(opts: {
   customGreeting?: string | null;
   customButtonLabels?: { book?: string; inquiry?: string; cancel?: string };
   bookingUrl?: string;
+  channel?: DmChannelPlatform;
 }): {
   structuredReply: DmStructuredReply;
   fallbackText: string;
@@ -2005,7 +2016,10 @@ export function buildGreetingMenuStructuredReply(opts: {
     opts.customButtonLabels?.cancel?.trim() || DM_TEMPLATE_SPECS.btn_cancel.defaults[btnLang],
   );
 
-  const bookBtn: DmInteractiveButton = bookingUrl
+  // WhatsApp interactive buttons allow either 3 quick-reply buttons OR 1 cta_url button, never mixed in one bubble.
+  // For WhatsApp we place 3 Quick Reply buttons on the greeting bubble; tapping Book Now immediately replies with the cta_url link.
+  const useDirectUrlButton = Boolean(bookingUrl) && opts.channel !== 'whatsapp';
+  const bookBtn: DmInteractiveButton = useDirectUrlButton
     ? { type: 'url', title: bookTitle, url: bookingUrl }
     : { type: 'postback', title: bookTitle, payload: MENU_PAYLOAD_BOOK };
   const buttons: DmInteractiveButton[] = [
@@ -2371,8 +2385,10 @@ async function findActiveBookingsForIgUser(
   senderId: string,
   senderUsername: string,
   nowCairoDate: string,
+  senderPhone?: string,
 ): Promise<BookingRow[]> {
   const minDate = addDaysYmd(nowCairoDate, -1);
+  const cleanPhone = (senderPhone || '').trim();
   const res = await db
     .prepare(
       `SELECT * FROM bookings
@@ -2383,7 +2399,12 @@ async function findActiveBookingsForIgUser(
     .bind(providerId, minDate)
     .all<BookingRow>();
   return (res.results ?? [])
-    .filter((b) => ACTIVE_BOOKING_STATUSES.has(b.booking_status) && bookingMatchesIgIdentity(b, senderId, senderUsername))
+    .filter(
+      (b) =>
+        ACTIVE_BOOKING_STATUSES.has(b.booking_status) &&
+        (bookingMatchesIgIdentity(b, senderId, senderUsername) ||
+          Boolean(cleanPhone && phoneDigitsMatch(b.client_whatsapp, cleanPhone))),
+    )
     .slice(0, 10);
 }
 
@@ -2707,6 +2728,7 @@ async function processDmReceiptAttachment(params: {
   db: D1Database;
   ai: WorkersAiBinding | undefined;
   provider: Provider;
+  channel?: DmChannelPlatform;
   attachmentUrl: string;
   nowIso: string;
   lang: DmReplyLang;
@@ -2757,13 +2779,15 @@ async function processDmReceiptAttachment(params: {
     }
 
     if (attempt.kind === 'download_failed' || attempt.kind === 'cdn_html_or_http') {
+      const platAr = params.channel === 'whatsapp' ? 'واتساب' : 'إنستغرام';
+      const platEn = params.channel === 'whatsapp' ? 'WhatsApp' : 'Instagram';
       return {
         ok: false,
         reason: 'download_failed',
         replyText:
           params.lang === 'ar'
-            ? 'تعذر تحميل الصورة من إنستغرام حالياً. من فضلك جرب إرسال الصورة مرة أخرى.'
-            : 'Unable to download your image from Instagram right now. Please try sending the photo again.',
+            ? `تعذر تحميل الصورة من ${platAr} حالياً. من فضلك جرب إرسال الصورة مرة أخرى.`
+            : `Unable to download your image from ${platEn} right now. Please try sending the photo again.`,
       };
     }
 
@@ -2934,18 +2958,20 @@ async function processIncomingDmBookingCore(
 
   if (!convo) {
     const newId = `dm_${crypto.randomUUID().replace(/-/g, '')}`;
+    const initialChannel: DmChannelPlatform = input.channel === 'whatsapp' ? 'whatsapp' : 'instagram';
     await db
       .prepare(
         `INSERT INTO dm_conversations (
-          id, store_slug, zernio_account_id, sender_id, thread_id, state,
+          id, store_slug, platform, zernio_account_id, sender_id, thread_id, state,
           draft_service_id, draft_date, draft_time, handoff_paused, last_message_at,
           last_inbound_message_id, last_reply_text, last_reply_at, preferred_lang, menu_page,
           sender_name, sender_username, last_message_text, handoff_reason, last_booking_id
-        ) VALUES (?, ?, ?, ?, ?, 'collecting', '', '', '', 0, ?, '', '', '', '', 0, ?, ?, ?, '', '')`,
+        ) VALUES (?, ?, ?, ?, ?, ?, 'collecting', '', '', '', 0, ?, '', '', '', '', 0, ?, ?, ?, '', '')`,
       )
       .bind(
         newId,
         provider.slug,
+        initialChannel,
         input.accountId,
         input.senderId,
         input.threadId,
@@ -2968,6 +2994,11 @@ async function processIncomingDmBookingCore(
 
   if (!convo) return { action: 'skipped' };
 
+  const effectiveChannel: DmChannelPlatform =
+    input.channel === 'whatsapp' || convo.platform === 'whatsapp' ? 'whatsapp' : 'instagram';
+  const senderPhoneHint =
+    (input.senderPhone || '').trim() || (effectiveChannel === 'whatsapp' ? input.senderId.trim() : '');
+
   // Deduplicate exact inbound message retry at conversation turn level too
   if (inboundMsgId && convo.last_inbound_message_id === inboundMsgId) {
     return { action: 'skipped' };
@@ -2976,7 +3007,13 @@ async function processIncomingDmBookingCore(
   const inboundSenderDisplay =
     input.senderName.slice(0, 80) ||
     convo.sender_name ||
-    (convo.sender_username ? `@${convo.sender_username}` : 'Instagram Client');
+    (convo.sender_username
+      ? effectiveChannel === 'whatsapp'
+        ? convo.sender_username
+        : `@${convo.sender_username}`
+      : effectiveChannel === 'whatsapp'
+        ? 'WhatsApp Client'
+        : 'Instagram Client');
 
   await recordDmMessage(db, {
     conversationId: convo.id,
@@ -3163,6 +3200,7 @@ async function processIncomingDmBookingCore(
           senderId: input.senderId,
           threadId: input.threadId,
           accountId: input.accountId,
+          channel: effectiveChannel,
           senderUsername: input.senderUsername || convo.sender_username || '',
           senderName: input.senderName || convo.sender_name || '',
         },
@@ -3171,10 +3209,11 @@ async function processIncomingDmBookingCore(
       )
     : '';
   const storefrontBookingUrl = isHqStore
-    ? resolveZahyaHqTargetUrl(input.origin, 'hq_create_store', 'ig_dm')
+    ? resolveZahyaHqTargetUrl(input.origin, 'hq_create_store', effectiveChannel === 'whatsapp' ? 'wa_dm' : 'ig_dm')
     : buildStorefrontIgBookingUrl(input.origin, provider.slug, {
         openDrawer: true,
         igToken: igBookingToken || undefined,
+        channel: effectiveChannel,
       });
 
   const buildMainMenuButton = (): DmInteractiveButton => ({
@@ -3220,6 +3259,7 @@ async function processIncomingDmBookingCore(
         cancel: buttonTemplates.btn_cancel,
       },
       bookingUrl: storefrontBookingUrl,
+      channel: effectiveChannel,
     });
     await saveTurnReply(db, convo!.id, {
       state: 'awaiting_menu',
@@ -3522,7 +3562,7 @@ async function processIncomingDmBookingCore(
 
   const presentMatchedBookingsForCancelOrReschedule = async (
     matches: BookingRow[],
-    source: 'ig' | 'phone',
+    source: 'ig' | 'wa' | 'phone',
   ): Promise<DmBotOutcome> => {
     if (matches.length === 0) {
       const replyText =
@@ -3530,9 +3570,13 @@ async function processIncomingDmBookingCore(
           ? lang === 'ar'
             ? `لم نجد حجوزات نشطة مسجلة بحساب إنستغرام الخاص بك في ${provider.name}.\nمن فضلك ابعت رقم الموبايل أو الواتساب المسجل به الحجز للبحث عنه:`
             : `We couldn't find active bookings linked to your Instagram account at ${provider.name}.\nPlease reply with the mobile/WhatsApp number used for your booking:`
-          : lang === 'ar'
-            ? `لم نجد حجوزات نشطة مسجلة بهذا الرقم في ${provider.name}.\nتأكد من الرقم وأعد إرساله، أو تواصل مع أحد موظفينا:`
-            : `No active bookings were found under that phone number at ${provider.name}.\nPlease double-check the number and try again, or talk to our team:`;
+          : source === 'wa'
+            ? lang === 'ar'
+              ? `لم نجد حجوزات نشطة مرتبطة برقم واتساب الخاص بك في ${provider.name}.\nمن فضلك ابعت رقم الموبايل أو الواتساب المسجل به الحجز للبحث عنه:`
+              : `We couldn't find active bookings linked to your WhatsApp number at ${provider.name}.\nPlease reply with the phone number used for your booking:`
+            : lang === 'ar'
+              ? `لم نجد حجوزات نشطة مسجلة بهذا الرقم في ${provider.name}.\nتأكد من الرقم وأعد إرساله، أو تواصل مع أحد موظفينا:`
+              : `No active bookings were found under that phone number at ${provider.name}.\nPlease double-check the number and try again, or talk to our team:`;
       const buttons: DmInteractiveButton[] = [buildComplaintHandoffButton(), buildMainMenuButton()];
 
       await saveTurnReply(db, convo!.id, {
@@ -3820,7 +3864,7 @@ async function processIncomingDmBookingCore(
       db,
       existing,
       'client',
-      'Cancelled via Instagram DM',
+      effectiveChannel === 'whatsapp' ? 'Cancelled via WhatsApp' : 'Cancelled via Instagram DM',
       bumpSyncVersion,
       nowMs,
     );
@@ -3879,7 +3923,7 @@ async function processIncomingDmBookingCore(
         db,
         existing,
         'client',
-        'Cancelled via Instagram DM',
+        effectiveChannel === 'whatsapp' ? 'Cancelled via WhatsApp' : 'Cancelled via Instagram DM',
         bumpSyncVersion,
         nowMs,
       );
@@ -3991,12 +4035,13 @@ async function processIncomingDmBookingCore(
       ? resolveZahyaHqTargetUrl(
           input.origin,
           offer?.id || 'hq_create_store',
-          input.storyReply ? 'ig_story' : 'ig_dm',
+          input.storyReply ? 'ig_story' : effectiveChannel === 'whatsapp' ? 'wa_dm' : 'ig_dm',
         )
       : buildStorefrontIgBookingUrl(input.origin, provider.slug, {
           ...(offer ? { serviceId: offer.id } : {}),
           openDrawer: true,
           igToken: igBookingToken || undefined,
+          channel: effectiveChannel,
         });
     const ctaTitle = sanitizeButtonTitle(
       opts.ctaLabel?.trim() ||
@@ -4262,8 +4307,12 @@ async function processIncomingDmBookingCore(
         input.senderId,
         senderUsername,
         nowCairoDate,
+        senderPhoneHint,
       );
-      return presentMatchedBookingsForCancelOrReschedule(matches, 'ig');
+      return presentMatchedBookingsForCancelOrReschedule(
+        matches,
+        effectiveChannel === 'whatsapp' ? 'wa' : 'ig',
+      );
     }
     if (matchedIbPayload.startsWith(IG_IB_OFFER_PREFIX)) {
       const targetOfferId = matchedIbPayload.slice(IG_IB_OFFER_PREFIX.length).trim();
@@ -4410,6 +4459,43 @@ async function processIncomingDmBookingCore(
           : menuTextShortcut;
 
   if (menuChoice === 'BOOK') {
+    if (effectiveChannel === 'whatsapp' && storefrontBookingUrl) {
+      const linkMsg =
+        lang === 'ar'
+          ? `أهلاً بك في ${provider.name} ✨\nاضغط على الزر بالأسفل لاختيار الخدمة والموعد المناسب وإتمام حجزك فوراً:`
+          : `Welcome to ${provider.name} ✨\nTap the button below to choose your service(s), pick your slot, and complete your booking:`;
+      await saveTurnReply(db, convo!.id, {
+        state: 'awaiting_service',
+        draftServiceId: '',
+        draftDate: '',
+        draftTime: '',
+        handoffPaused: 0,
+        lastMessageAt: nowIso,
+        senderName,
+        senderUsername,
+        lastMessageText: effectiveInboundDisplay.slice(0, 400),
+        inboundMessageId: inboundMsgId,
+        replyText: `${linkMsg}\n\n🔗 ${storefrontBookingUrl}`,
+        preferredLang: lang,
+        menuPage: 0,
+        draftClientName: '',
+        draftClientPhone: '',
+        draftFlowMode: 'book',
+        draftCancelBookingIds: '',
+      });
+      return wrapOutcome({
+        action: 'replied',
+        replyText: `${linkMsg}\n\n🔗 ${storefrontBookingUrl}`,
+        replyMessages: [`${linkMsg}\n\n🔗 ${storefrontBookingUrl}`],
+        structuredReplies: [
+          {
+            text: sliceSafeUnicode(linkMsg, 640),
+            fallbackText: sliceSafeUnicode(`${linkMsg}\n\n🔗 ${storefrontBookingUrl}`, 900),
+            buttons: [buildBookNowButton()],
+          },
+        ],
+      });
+    }
     return sendServiceCatalogCarousels();
   }
   if (menuChoice === 'INQUIRY') {
@@ -4422,8 +4508,12 @@ async function processIncomingDmBookingCore(
       input.senderId,
       senderUsername,
       nowCairoDate,
+      senderPhoneHint,
     );
-    return presentMatchedBookingsForCancelOrReschedule(matches, 'ig');
+    return presentMatchedBookingsForCancelOrReschedule(
+      matches,
+      effectiveChannel === 'whatsapp' ? 'wa' : 'ig',
+    );
   }
 
   // Handle Cancellation / Reschedule Postback Payloads directly
@@ -4488,8 +4578,12 @@ async function processIncomingDmBookingCore(
       input.senderId,
       senderUsername,
       nowCairoDate,
+      senderPhoneHint,
     );
-    return presentMatchedBookingsForCancelOrReschedule(matches, 'ig');
+    return presentMatchedBookingsForCancelOrReschedule(
+      matches,
+      effectiveChannel === 'whatsapp' ? 'wa' : 'ig',
+    );
   }
   if (cleanPayload.startsWith(CANCEL_CONFIRM_SINGLE_PREFIX)) {
     const targetId = cleanPayload.slice(CANCEL_CONFIRM_SINGLE_PREFIX.length).trim();
@@ -4514,7 +4608,10 @@ async function processIncomingDmBookingCore(
       .bind(pickedId, provider.id)
       .first<BookingRow>();
     if (row && ACTIVE_BOOKING_STATUSES.has(row.booking_status)) {
-      return presentMatchedBookingsForCancelOrReschedule([row], 'ig');
+      return presentMatchedBookingsForCancelOrReschedule(
+        [row],
+        effectiveChannel === 'whatsapp' ? 'wa' : 'ig',
+      );
     }
   }
 
@@ -4876,8 +4973,12 @@ async function processIncomingDmBookingCore(
         input.senderId,
         senderUsername,
         nowCairoDate,
+        senderPhoneHint,
       );
-      return presentMatchedBookingsForCancelOrReschedule(matches, 'ig');
+      return presentMatchedBookingsForCancelOrReschedule(
+        matches,
+        effectiveChannel === 'whatsapp' ? 'wa' : 'ig',
+      );
     }
   }
 
@@ -5175,8 +5276,12 @@ async function processIncomingDmBookingCore(
         input.senderId,
         senderUsername,
         nowCairoDate,
+        senderPhoneHint,
       );
-      return presentMatchedBookingsForCancelOrReschedule(matches, 'ig');
+      return presentMatchedBookingsForCancelOrReschedule(
+        matches,
+        effectiveChannel === 'whatsapp' ? 'wa' : 'ig',
+      );
     }
     const replyText =
       lang === 'ar'
@@ -6181,6 +6286,7 @@ async function processIncomingDmBookingCore(
       db,
       ai,
       provider,
+      channel: effectiveChannel,
       attachmentUrl: cleanAttachmentUrl,
       nowIso,
       lang,

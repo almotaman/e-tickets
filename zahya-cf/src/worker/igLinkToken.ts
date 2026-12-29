@@ -4,6 +4,7 @@ export interface IgBookingTokenPayload {
   u: string;
   t: string;
   a: string;
+  ch?: 'instagram' | 'whatsapp';
   un?: string;
   n?: string;
   exp: number;
@@ -81,6 +82,7 @@ export async function signIgBookingContextToken(
     senderId: string;
     threadId?: string;
     accountId: string;
+    channel?: 'instagram' | 'whatsapp';
     senderUsername?: string;
     senderName?: string;
   },
@@ -103,6 +105,7 @@ export async function signIgBookingContextToken(
     u: cleanSender,
     t: cleanThread,
     a: cleanAccount,
+    ...(input.channel === 'whatsapp' ? { ch: 'whatsapp' as const } : {}),
     ...(input.senderUsername?.trim()
       ? { un: input.senderUsername.trim().replace(/^@+/, '').slice(0, 64) }
       : {}),
@@ -178,6 +181,7 @@ export async function verifyIgBookingContextToken(
     u: parsed.u.trim(),
     t: parsed.t.trim(),
     a: parsed.a.trim(),
+    ...(parsed.ch === 'whatsapp' ? { ch: 'whatsapp' as const } : {}),
     ...(typeof parsed.un === 'string' && parsed.un.trim()
       ? { un: parsed.un.trim().replace(/^@+/, '').slice(0, 64) }
       : {}),
@@ -189,7 +193,7 @@ export async function verifyIgBookingContextToken(
 export function buildStorefrontIgBookingUrl(
   origin: string,
   storeSlug: string,
-  opts?: { serviceId?: string; openDrawer?: boolean; igToken?: string },
+  opts?: { serviceId?: string; openDrawer?: boolean; igToken?: string; channel?: 'instagram' | 'whatsapp' },
 ): string {
   const cleanOrigin = origin.trim().replace(/\/+$/, '');
   const cleanSlug = storeSlug.trim().toLowerCase();
@@ -203,6 +207,9 @@ export function buildStorefrontIgBookingUrl(
   }
   if (opts?.igToken?.trim()) {
     params.set('ig_t', opts.igToken.trim());
+  }
+  if (opts?.channel === 'whatsapp') {
+    params.set('dm_ch', 'whatsapp');
   }
   const qs = params.toString();
   return `${cleanOrigin}/${encodeURIComponent(cleanSlug)}${qs ? `?${qs}` : ''}`;

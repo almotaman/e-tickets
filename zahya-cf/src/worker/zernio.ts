@@ -40,6 +40,7 @@ import {
   ZAHYA_HQ_STORE_SLUG,
 } from '../shared/zahyaHq.ts';
 import type {
+  DmChannelPlatform,
   DmHandoffThread,
   DmTemplateActiveServiceSample,
   DmTemplateDescriptor,
@@ -100,12 +101,17 @@ export interface ZernioEnv {
 export interface ZernioConnectionRow {
   id: string;
   store_slug: string;
+  platform?: string;
   zernio_profile_id: string;
   zernio_account_id: string | null;
   ig_handle: string;
   status: string;
   connected_at: string;
   updated_at: string;
+}
+
+export function normalizeZernioPlatform(raw?: unknown): DmChannelPlatform {
+  return String(raw ?? '').trim().toLowerCase() === 'whatsapp' ? 'whatsapp' : 'instagram';
 }
 
 function json(data: unknown, status = 200): Response {
@@ -312,15 +318,16 @@ function isInstagramWindowExpiredError(status: number, rawMessage: string, data:
 export function classifyZernioSendFailure(
   status: number,
   data: Record<string, unknown>,
+  channel: DmChannelPlatform = 'instagram',
 ): Pick<ZernioSendResult, 'httpStatus' | 'error' | 'code' | 'windowExpired'> {
+  const platName = channel === 'whatsapp' ? 'WhatsApp' : 'Instagram';
   const detail = extractZernioErrorMessage(data);
   if (isInstagramWindowExpiredError(status, detail, data)) {
     return {
       httpStatus: 422,
       code: 'messaging_window_expired',
       windowExpired: true,
-      error:
-        "Instagram's 24-hour messaging window has expired for this conversation. Wait for the client to send a new DM or reply directly inside Instagram.",
+      error: `${platName}'s 24-hour messaging window has expired for this conversation. Wait for the client to send a new message or reply directly inside ${platName}.`,
     };
   }
   if (status === 404) {
@@ -328,7 +335,7 @@ export function classifyZernioSendFailure(
       httpStatus: 404,
       code: 'thread_not_found',
       windowExpired: false,
-      error: detail || 'Instagram could not find this DM conversation thread anymore.',
+      error: detail || `${platName} could not find this conversation thread anymore.`,
     };
   }
   if (status === 401 || status === 403) {
@@ -337,8 +344,8 @@ export function classifyZernioSendFailure(
       code: 'zernio_auth_error',
       windowExpired: false,
       error: detail
-        ? `Instagram authorization error: ${detail}. Reconnect Instagram in Settings if this continues.`
-        : 'Instagram authorization failed. Reconnect Instagram in Settings.',
+        ? `${platName} authorization error: ${detail}. Reconnect ${platName} in Settings if this continues.`
+        : `${platName} authorization failed. Reconnect ${platName} in Settings.`,
     };
   }
   if (status === 429) {
@@ -346,7 +353,7 @@ export function classifyZernioSendFailure(
       httpStatus: 429,
       code: 'rate_limited',
       windowExpired: false,
-      error: 'Instagram rate limit reached. Please wait a moment and try sending again.',
+      error: `${platName} rate limit reached. Please wait a moment and try sending again.`,
     };
   }
   if (status >= 400 && status < 500) {
@@ -354,7 +361,7 @@ export function classifyZernioSendFailure(
       httpStatus: 422,
       code: 'zernio_rejected',
       windowExpired: false,
-      error: detail ? `Instagram rejected DM: ${detail}` : `Instagram rejected this DM (HTTP ${status}).`,
+      error: detail ? `${platName} rejected message: ${detail}` : `${platName} rejected this message (HTTP ${status}).`,
     };
   }
   return {
@@ -362,8 +369,8 @@ export function classifyZernioSendFailure(
     code: 'zernio_upstream_error',
     windowExpired: false,
     error: detail
-      ? `Instagram messaging gateway error (${status}): ${detail}`
-      : `Instagram messaging gateway failed (HTTP ${status || 502}).`,
+      ? `${platName} messaging gateway error (${status}): ${detail}`
+      : `${platName} messaging gateway failed (HTTP ${status || 502}).`,
   };
 }
 
@@ -372,7 +379,9 @@ export async function sendZernioReplyDetailed(
   conversationId: string,
   accountId: string,
   message: string,
+  channel: DmChannelPlatform = 'instagram',
 ): Promise<ZernioSendResult> {
+  const platName = channel === 'whatsapp' ? 'WhatsApp' : 'Instagram';
   let res: { ok: boolean; status: number; data: Record<string, unknown> };
   try {
     res = await zernioFetchJson(
@@ -389,6 +398,7 @@ export async function sendZernioReplyDetailed(
       JSON.stringify({
         level: 'error',
         event: 'zernio_send_reply_network_error',
+        channel,
         accountId,
         conversationId,
         error: errMsg,
@@ -399,14 +409,14 @@ export async function sendZernioReplyDetailed(
       httpStatus: 502,
       upstreamStatus: 0,
       externalMessageId: '',
-      error: 'Could not reach Instagram messaging gateway (Zernio). Please try again.',
+      error: `Could not reach ${platName} messaging gateway. Please try again.`,
       code: 'zernio_network_error',
       windowExpired: false,
     };
   }
 
   if (!res.ok) {
-    const classified = classifyZernioSendFailure(res.status, res.data);
+    const classified = classifyZernioSendFailure(res.status, res.data, channel);
     console.error(
       JSON.stringify({
         level: 'error',
@@ -456,9 +466,117 @@ export async function sendZernioReply(
   conversationId: string,
   accountId: string,
   message: string,
+  channel: DmChannelPlatform = 'instagram',
 ): Promise<boolean> {
-  const res = await sendZernioReplyDetailed(apiKey, conversationId, accountId, message);
+  const res = await sendZernioReplyDetailed(apiKey, conversationId, accountId, message, channel);
   return res.ok;
+}
+
+/**
+ * Formats structured Zahya bot payloads as official WhatsApp Cloud API `interactive` messages
+ * (separating `cta_url` link bubbles from `button`/`list` quick replies per Meta's WhatsApp schema).
+ */
+export function buildWhatsAppZernioBodies(
+  accountId: string,
+  payload: DmStructuredReply,
+): Array<Record<string, unknown>> {
+  const makeCtaUrlBody = (textBody: string, title: string, url: string): Record<string, unknown> => ({
+    accountId,
+    interactive: {
+      type: 'cta_url',
+      body: { text: sliceSafeUnicode(textBody.trim() || 'Open link:', 1024) },
+      action: {
+        name: 'cta_url',
+        parameters: {
+          display_text: sliceSafeUnicode(title.trim() || 'Open', 20),
+          url,
+        },
+      },
+    },
+  });
+
+  const makeReplyButtonsBody = (
+    textBody: string,
+    buttons: Array<{ title: string; payload?: string }>,
+  ): Record<string, unknown> => ({
+    accountId,
+    interactive: {
+      type: 'button',
+      body: { text: sliceSafeUnicode(textBody.trim() || 'Choose:', 1024) },
+      action: {
+        buttons: buttons.slice(0, 3).map((b, i) => ({
+          type: 'reply',
+          reply: {
+            id: sliceSafeUnicode(b.payload || b.title || `opt_${i + 1}`, 256),
+            title: sliceSafeUnicode(b.title.trim() || `Option ${i + 1}`, 20),
+          },
+        })),
+      },
+    },
+  });
+
+  if (payload.buttons && payload.buttons.length > 0) {
+    const urlBtns = payload.buttons.filter((b) => b.type === 'url' && b.url);
+    const postbackBtns = payload.buttons.filter((b) => b.type !== 'url');
+    if (urlBtns.length > 0 && postbackBtns.length === 0) {
+      return [makeCtaUrlBody(payload.text, urlBtns[0].title, urlBtns[0].url!)];
+    }
+    if (postbackBtns.length > 0 && urlBtns.length === 0) {
+      return [makeReplyButtonsBody(payload.text, postbackBtns)];
+    }
+    if (urlBtns.length > 0 && postbackBtns.length > 0) {
+      const followPrompt = /[\u0600-\u06FF]/.test(payload.text) ? 'خيارات إضافية:' : 'More options:';
+      return [
+        makeCtaUrlBody(payload.text, urlBtns[0].title, urlBtns[0].url!),
+        makeReplyButtonsBody(followPrompt, postbackBtns),
+      ];
+    }
+  }
+
+  if (payload.quickReplies && payload.quickReplies.length > 0) {
+    if (payload.quickReplies.length <= 3) {
+      return [
+        makeReplyButtonsBody(
+          payload.text,
+          payload.quickReplies.map((q) => ({ title: q.title, payload: q.payload })),
+        ),
+      ];
+    }
+    const isArabic = /[\u0600-\u06FF]/.test(payload.text);
+    return [
+      {
+        accountId,
+        interactive: {
+          type: 'list',
+          body: { text: sliceSafeUnicode(payload.text.trim() || 'Choose:', 1024) },
+          action: {
+            button: isArabic ? 'اختر' : 'Choose',
+            sections: [
+              {
+                rows: payload.quickReplies.slice(0, 10).map((qr, i) => ({
+                  id: sliceSafeUnicode(qr.payload || qr.title || `row_${i + 1}`, 200),
+                  title: sliceSafeUnicode(qr.title.trim() || `Option ${i + 1}`, 24),
+                })),
+              },
+            ],
+          },
+        },
+      },
+    ];
+  }
+
+  if (payload.template && payload.template.type === 'generic' && payload.template.elements.length === 1) {
+    const firstEl = payload.template.elements[0];
+    const urlBtn = firstEl.buttons?.find((b) => b.type === 'url' && b.url);
+    if (urlBtn?.url) {
+      const bodyStr = [firstEl.title, firstEl.subtitle, payload.text].filter(Boolean).join('\n');
+      return [makeCtaUrlBody(bodyStr, urlBtn.title, urlBtn.url)];
+    }
+  }
+
+  const plainBody = (payload.fallbackText || payload.text || '').trim();
+  const chunks = splitTextToMaxChars(plainBody || 'Choose:', 900);
+  return chunks.map((chunk) => ({ accountId, message: chunk }));
 }
 
 function buildSanitizedZernioBody(
@@ -529,12 +647,71 @@ export async function sendZernioStructuredMessage(
   conversationId: string,
   accountId: string,
   payload: DmStructuredReply,
+  opts?: { channel?: DmChannelPlatform },
 ): Promise<ZernioSendResult> {
+  const channel: DmChannelPlatform = opts?.channel ?? 'instagram';
   const sendBody = async (bodyObj: Record<string, unknown>) =>
     zernioFetchJson(apiKey, `/inbox/conversations/${encodeURIComponent(conversationId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(bodyObj),
     }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
+
+  if (channel === 'whatsapp') {
+    const waBodies = buildWhatsAppZernioBodies(accountId, payload);
+    let lastOkResult: ZernioSendResult | null = null;
+    let firstFailure: { status: number; data: Record<string, unknown> } | null = null;
+    for (const waBody of waBodies) {
+      const resWa = await sendBody(waBody);
+      if (resWa.ok) {
+        lastOkResult = {
+          ok: true,
+          httpStatus: 200,
+          upstreamStatus: resWa.status,
+          externalMessageId: String(
+            (resWa.data.message as Record<string, unknown> | undefined)?.id ?? resWa.data.id ?? '',
+          ).trim(),
+          error: '',
+          code: '',
+          windowExpired: false,
+        };
+      } else {
+        firstFailure = { status: resWa.status, data: resWa.data };
+        break;
+      }
+    }
+    if (!firstFailure && lastOkResult) {
+      return lastOkResult;
+    }
+    const textFallbackWa = (payload.fallbackText || payload.text || '').trim();
+    if (textFallbackWa && firstFailure && (firstFailure.status === 400 || firstFailure.status === 422)) {
+      const chunks = splitTextToMaxChars(textFallbackWa, 900);
+      let lastRes: ZernioSendResult = {
+        ok: true,
+        httpStatus: 200,
+        upstreamStatus: 200,
+        externalMessageId: '',
+        error: '',
+        code: '',
+        windowExpired: false,
+      };
+      for (const chunk of chunks) {
+        lastRes = await sendZernioReplyDetailed(apiKey, conversationId, accountId, chunk, 'whatsapp');
+      }
+      return lastRes;
+    }
+    const failStatus = firstFailure?.status ?? 502;
+    const failData = firstFailure?.data ?? {};
+    const classifiedWa = classifyZernioSendFailure(failStatus, failData, 'whatsapp');
+    return {
+      ok: false,
+      httpStatus: classifiedWa.httpStatus,
+      upstreamStatus: failStatus,
+      externalMessageId: '',
+      error: classifiedWa.error,
+      code: classifiedWa.code,
+      windowExpired: classifiedWa.windowExpired,
+    };
+  }
 
   const firstBody = buildSanitizedZernioBody(accountId, payload, false);
   const res1 = await sendBody(firstBody);
@@ -962,12 +1139,13 @@ export async function checkAndSyncZernioCommentWebhook(
 
 export async function resolveZernioThreadIdForSender(
   apiKey: string,
-  params: { accountId: string; senderId: string; senderUsername?: string },
+  params: { accountId: string; senderId: string; senderUsername?: string; channel?: DmChannelPlatform },
 ): Promise<string> {
+  const channel: DmChannelPlatform = params.channel ?? 'instagram';
   try {
     const res = await zernioFetchJson(
       apiKey,
-      `/inbox/conversations?accountId=${encodeURIComponent(params.accountId)}&platform=instagram&limit=40`,
+      `/inbox/conversations?accountId=${encodeURIComponent(params.accountId)}&platform=${encodeURIComponent(channel)}&limit=40`,
       { method: 'GET' },
     );
     if (!res.ok) return '';
@@ -990,7 +1168,7 @@ export async function resolveZernioThreadIdForSender(
         [...participants, ...sender].some((p) => {
           if (!p || typeof p !== 'object') return false;
           const rec = p as Record<string, unknown>;
-          const pid = String(rec.id ?? rec._id ?? '').trim();
+          const pid = String(rec.id ?? rec._id ?? rec.phoneNumber ?? rec.phone ?? '').trim();
           const pun = String(rec.username ?? '').trim().replace(/^@+/, '').toLowerCase();
           return (params.senderId && pid === params.senderId) || (targetUsername && pun === targetUsername);
         });
@@ -1002,14 +1180,36 @@ export async function resolveZernioThreadIdForSender(
   return '';
 }
 
-function normalizeHandle(raw: string): string {
-  const trimmed = raw.trim().replace(/^@+/, '');
-  return trimmed ? `@${trimmed.toLowerCase()}` : '';
+function normalizeHandle(raw: string, platform: DmChannelPlatform = 'instagram'): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (platform === 'whatsapp') {
+    return trimmed.replace(/^@+/, '').slice(0, 64);
+  }
+  const cleanIg = trimmed.replace(/^@+/, '');
+  return cleanIg ? `@${cleanIg.toLowerCase()}` : '';
 }
 
-function mapConnectionStatus(row: ZernioConnectionRow | null): InstagramConnectionStatus {
+function extractZernioAccountHandle(
+  rec: Record<string, unknown>,
+  platform: DmChannelPlatform,
+  fallback = '',
+): string {
+  const raw =
+    platform === 'whatsapp'
+      ? rec.phoneNumber ?? rec.displayPhoneNumber ?? rec.phone ?? rec.username ?? rec.handle ?? rec.displayName ?? rec.name ?? fallback
+      : rec.username ?? rec.handle ?? rec.displayName ?? fallback;
+  return normalizeHandle(String(raw ?? ''), platform);
+}
+
+function mapConnectionStatus(
+  row: ZernioConnectionRow | null,
+  platform: DmChannelPlatform = 'instagram',
+): InstagramConnectionStatus {
+  const effectivePlatform = row?.platform ? normalizeZernioPlatform(row.platform) : platform;
   if (!row || row.status === 'disconnected') {
     return {
+      platform: effectivePlatform,
       connected: false,
       status: row?.status === 'disconnected' ? 'disconnected' : 'not_connected',
       igHandle: '',
@@ -1019,9 +1219,10 @@ function mapConnectionStatus(row: ZernioConnectionRow | null): InstagramConnecti
   }
   const connected = row.status === 'connected' && Boolean(row.zernio_account_id);
   return {
+    platform: effectivePlatform,
     connected,
     status: connected ? 'connected' : row.status === 'connecting' ? 'connecting' : 'not_connected',
-    igHandle: row.ig_handle ? normalizeHandle(row.ig_handle) : '',
+    igHandle: row.ig_handle ? normalizeHandle(row.ig_handle, effectivePlatform) : '',
     connectedAt: row.connected_at || '',
     updatedAt: row.updated_at || '',
   };
@@ -1123,14 +1324,24 @@ async function loadRecentMessagesByConvo(
 }
 
 function mapHandoffRow(row: DmConversationRow, messages?: DmThreadMessage[]): DmHandoffThread {
+  const rowPlatform = normalizeZernioPlatform(row.platform);
   const recentMessages = messages && messages.length > 0 ? messages : buildFallbackMessagesForRow(row);
   return {
     id: row.id,
     storeSlug: row.store_slug,
+    platform: rowPlatform,
     senderId: row.sender_id,
     threadId: row.thread_id,
     state: row.state,
-    senderName: row.sender_name || (row.sender_username ? `@${row.sender_username}` : 'Instagram Client'),
+    senderName:
+      row.sender_name ||
+      (row.sender_username
+        ? rowPlatform === 'whatsapp'
+          ? row.sender_username
+          : `@${row.sender_username}`
+        : rowPlatform === 'whatsapp'
+          ? 'WhatsApp Client'
+          : 'Instagram Client'),
     senderUsername: row.sender_username || '',
     lastMessageText: row.last_message_text || '',
     handoffReason: row.handoff_reason || '',
@@ -1538,22 +1749,32 @@ export async function sendStaffDmReplyForStore(
     }
   }
 
+  const convoPlatform = normalizeZernioPlatform(convo.platform);
+  const platName = convoPlatform === 'whatsapp' ? 'WhatsApp' : 'Instagram';
+
   const threadId = (convo.thread_id || '').trim();
   if (!threadId) {
-    return { ok: false, httpStatus: 400, error: 'Cannot reply: this handoff conversation is missing an Instagram thread ID.' };
+    return { ok: false, httpStatus: 400, error: `Cannot reply: this handoff conversation is missing a ${platName} thread ID.` };
   }
 
-  const storeConn = await env.DB.prepare(
-    'SELECT * FROM zernio_connections WHERE store_slug = ? LIMIT 1',
+  let storeConn = await env.DB.prepare(
+    'SELECT * FROM zernio_connections WHERE store_slug = ? AND platform = ? LIMIT 1',
   )
-    .bind(provider.slug)
+    .bind(provider.slug, convoPlatform)
     .first<ZernioConnectionRow>();
+  if (!storeConn && convo.zernio_account_id) {
+    storeConn = await env.DB.prepare(
+      'SELECT * FROM zernio_connections WHERE store_slug = ? AND zernio_account_id = ? LIMIT 1',
+    )
+      .bind(provider.slug, convo.zernio_account_id)
+      .first<ZernioConnectionRow>();
+  }
 
   if (storeConn && storeConn.status === 'disconnected') {
     return {
       ok: false,
       httpStatus: 409,
-      error: 'Instagram is disconnected for this store. Reconnect Instagram in Settings before sending DMs.',
+      error: `${platName} is disconnected for this store. Reconnect ${platName} in Settings before sending messages.`,
     };
   }
 
@@ -1563,7 +1784,7 @@ export async function sendStaffDmReplyForStore(
     return {
       ok: false,
       httpStatus: 409,
-      error: 'This DM belongs to an older Instagram connection that is no longer active on this store.',
+      error: `This chat belongs to an older ${platName} connection that is no longer active on this store.`,
     };
   }
 
@@ -1572,7 +1793,7 @@ export async function sendStaffDmReplyForStore(
     return {
       ok: false,
       httpStatus: 409,
-      error: 'No connected Instagram account found for this handoff thread. Reconnect Instagram in Settings.',
+      error: `No connected ${platName} account found for this handoff thread. Reconnect ${platName} in Settings.`,
     };
   }
 
@@ -1580,7 +1801,7 @@ export async function sendStaffDmReplyForStore(
     return {
       ok: false,
       httpStatus: 503,
-      error: 'Instagram DM delivery is not configured (missing ZERNIO_API_KEY).',
+      error: `${platName} DM delivery is not configured (missing ZERNIO_API_KEY).`,
     };
   }
 
@@ -1592,7 +1813,7 @@ export async function sendStaffDmReplyForStore(
         recipientId: (convo.sender_id || '').trim(),
         message: cleanMsg,
       })
-    : await sendZernioReplyDetailed(env.ZERNIO_API_KEY!, threadId, accountId, cleanMsg);
+    : await sendZernioReplyDetailed(env.ZERNIO_API_KEY!, threadId, accountId, cleanMsg, convoPlatform);
 
   if (!sendRes.ok) {
     console.error(
@@ -1752,17 +1973,18 @@ export async function loadDmHandoffsForStore(
 }
 
 /**
- * Ensures one Zernio account ID and one Instagram handle belong exclusively to a single store.
- * Any older store row holding the same accountId or normalized IG handle is cleanly disconnected.
+ * Ensures one Zernio account ID and one channel handle/phone belong exclusively to a single store.
+ * Any older store row holding the same accountId or normalized (platform, handle) is cleanly disconnected.
  */
 async function releaseOtherStoreHandleConflicts(
   env: ZernioEnv,
   keepStoreSlug: string,
+  platform: DmChannelPlatform,
   accountId: string,
-  igHandle: string,
+  handleRaw: string,
   nowIso: string,
 ): Promise<void> {
-  const normalizedHandle = normalizeHandle(igHandle);
+  const normalizedHandle = normalizeHandle(handleRaw, platform).toLowerCase();
   const allRowsRes = await env.DB.prepare(
     "SELECT * FROM zernio_connections WHERE store_slug != ? AND status != 'disconnected'",
   )
@@ -1770,9 +1992,13 @@ async function releaseOtherStoreHandleConflicts(
     .all<ZernioConnectionRow>();
 
   for (const other of allRowsRes.results ?? []) {
+    const otherPlatform = normalizeZernioPlatform(other.platform);
     const sameAccount = Boolean(accountId && other.zernio_account_id === accountId);
     const sameHandle = Boolean(
-      normalizedHandle && other.ig_handle && normalizeHandle(other.ig_handle) === normalizedHandle,
+      otherPlatform === platform &&
+        normalizedHandle &&
+        other.ig_handle &&
+        normalizeHandle(other.ig_handle, otherPlatform).toLowerCase() === normalizedHandle,
     );
     if (!sameAccount && !sameHandle) continue;
 
@@ -1782,6 +2008,7 @@ async function releaseOtherStoreHandleConflicts(
         event: 'zernio_supersede_duplicate_connection',
         supersededStore: other.store_slug,
         claimingStore: keepStoreSlug,
+        platform,
         oldAccountId: other.zernio_account_id || '',
         newAccountId: accountId,
         igHandle: normalizedHandle,
@@ -1811,6 +2038,7 @@ async function syncZernioAccountForProfile(
   hint?: { accountId?: string; username?: string },
 ): Promise<ZernioConnectionRow> {
   if (!env.ZERNIO_API_KEY || !row.zernio_profile_id || row.status === 'disconnected') return row;
+  const rowPlatform = normalizeZernioPlatform(row.platform);
   try {
     const accountsRes = await zernioFetchJson(
       env.ZERNIO_API_KEY,
@@ -1839,11 +2067,11 @@ async function syncZernioAccountForProfile(
       });
     }
 
-    const igAcc =
+    const matchedAcc =
       listRaw.find((a): a is Record<string, unknown> => {
         if (!a || typeof a !== 'object') return false;
         const rec = a as Record<string, unknown>;
-        if (String(rec.platform ?? '').toLowerCase() !== 'instagram') return false;
+        if (String(rec.platform ?? '').trim().toLowerCase() !== rowPlatform) return false;
         if (hint?.accountId) {
           const aid = String(rec.id ?? rec._id ?? rec.accountId ?? '').trim();
           return aid === hint.accountId;
@@ -1855,20 +2083,18 @@ async function syncZernioAccountForProfile(
           Boolean(
             a &&
               typeof a === 'object' &&
-              String((a as Record<string, unknown>).platform ?? '').toLowerCase() === 'instagram',
+              String((a as Record<string, unknown>).platform ?? '').trim().toLowerCase() === rowPlatform,
           ),
       );
-    if (!igAcc) return row;
+    if (!matchedAcc) return row;
 
-    const accId = String(igAcc.id ?? igAcc._id ?? igAcc.accountId ?? '').trim();
+    const accId = String(matchedAcc.id ?? matchedAcc._id ?? matchedAcc.accountId ?? '').trim();
     if (!accId) return row;
-    const handle = normalizeHandle(
-      String(igAcc.username ?? igAcc.handle ?? igAcc.displayName ?? hint?.username ?? ''),
-    );
+    const handle = extractZernioAccountHandle(matchedAcc, rowPlatform, hint?.username ?? '');
     const now = new Date().toISOString();
     const connectedAt = row.connected_at || now;
 
-    await releaseOtherStoreHandleConflicts(env, row.store_slug, accId, handle, now);
+    await releaseOtherStoreHandleConflicts(env, row.store_slug, rowPlatform, accId, handle, now);
 
     await env.DB.prepare(
       `UPDATE zernio_connections SET
@@ -1880,6 +2106,7 @@ async function syncZernioAccountForProfile(
 
     return {
       ...row,
+      platform: rowPlatform,
       zernio_account_id: accId,
       ig_handle: handle,
       status: 'connected',
@@ -1915,18 +2142,19 @@ export async function handleMerchantZernioRoutes(
   }
 
   const storeSlug = provider.slug;
+  const reqUrl = new URL(request.url);
 
   if (path === '/api/integrations/zernio/status' && method === 'GET') {
-    const reqUrl = new URL(request.url);
+    const platform = normalizeZernioPlatform(reqUrl.searchParams.get('platform'));
     const syncRequested = reqUrl.searchParams.get('sync') === '1';
     const hintProfileId = reqUrl.searchParams.get('profileId')?.trim() || '';
     const hintAccountId = reqUrl.searchParams.get('accountId')?.trim() || '';
     const hintUsername = reqUrl.searchParams.get('username')?.trim() || '';
 
     let row = await env.DB.prepare(
-      "SELECT * FROM zernio_connections WHERE store_slug = ? ORDER BY CASE WHEN status = 'connected' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
+      "SELECT * FROM zernio_connections WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = ? ORDER BY CASE WHEN status = 'connected' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
     )
-      .bind(storeSlug)
+      .bind(storeSlug, platform)
       .first<ZernioConnectionRow>();
     if (!row && hintProfileId && env.ZERNIO_API_KEY) {
       // Only link hintProfileId if Zernio confirms externalId === storeSlug
@@ -1949,33 +2177,39 @@ export async function handleMerchantZernioRoutes(
         const now = new Date().toISOString();
         await env.DB.prepare(
           `INSERT INTO zernio_connections (
-            id, store_slug, zernio_profile_id, zernio_account_id, ig_handle, status, connected_at, updated_at
-          ) VALUES (?, ?, ?, NULL, '', 'connecting', '', ?)`,
+            id, store_slug, platform, zernio_profile_id, zernio_account_id, ig_handle, status, connected_at, updated_at
+          ) VALUES (?, ?, ?, ?, NULL, '', 'connecting', '', ?)`,
         )
-          .bind(`zc_${crypto.randomUUID().replace(/-/g, '')}`, storeSlug, hintProfileId, now)
+          .bind(`zc_${crypto.randomUUID().replace(/-/g, '')}`, storeSlug, platform, hintProfileId, now)
           .run();
-        row = await env.DB.prepare('SELECT * FROM zernio_connections WHERE store_slug = ? LIMIT 1')
-          .bind(storeSlug)
+        row = await env.DB.prepare(
+          "SELECT * FROM zernio_connections WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = ? LIMIT 1",
+        )
+          .bind(storeSlug, platform)
           .first<ZernioConnectionRow>();
       }
     }
     if (row && (syncRequested || (row.zernio_profile_id && row.status === 'connecting'))) {
-      row = await syncZernioAccountForProfile(env, row, {
+      row = await syncZernioAccountForProfile(env, { ...row, platform: row.platform || platform }, {
         accountId: hintAccountId || undefined,
         username: hintUsername || undefined,
       });
     }
-    return json(mapConnectionStatus(row ?? null));
+    return json(mapConnectionStatus(row ?? null, platform));
   }
 
   if (path === '/api/integrations/zernio/connect' && method === 'POST') {
+    const reqBody = await readJsonBodySafe(request);
+    const platform = normalizeZernioPlatform(reqBody.platform ?? reqUrl.searchParams.get('platform'));
+    const platName = platform === 'whatsapp' ? 'WhatsApp' : 'Instagram';
+
     const mappedProvider = mapProviderRow(provider);
     if (!options?.skipProCheck && !isProviderProActive({ planTier: mappedProvider.planTier, proExpiresAt: mappedProvider.proExpiresAt })) {
       return json(
         {
-          error: `Zahya Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) is required to connect Instagram. Submit your transfer receipt to unlock.`,
+          error: `Zahya Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) is required to connect ${platName}. Submit your transfer receipt to unlock.`,
           code: 'pro_required',
-          upgradeUrl: '/admin/upgrade',
+          upgradeUrl: platform === 'whatsapp' ? '/admin/upgrade?feature=whatsapp' : '/admin/upgrade',
           priceEgp: PRO_PLAN_PRICE_EGP,
         },
         402,
@@ -1983,14 +2217,24 @@ export async function handleMerchantZernioRoutes(
     }
 
     if (!env.ZERNIO_API_KEY) {
-      return json({ error: 'Instagram integration is not configured yet on this environment.' }, 503);
+      return json({ error: `${platName} integration is not configured yet on this environment.` }, 503);
     }
 
-    const existing = await env.DB.prepare('SELECT * FROM zernio_connections WHERE store_slug = ? LIMIT 1')
-      .bind(storeSlug)
+    const existing = await env.DB.prepare(
+      "SELECT * FROM zernio_connections WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = ? LIMIT 1",
+    )
+      .bind(storeSlug, platform)
       .first<ZernioConnectionRow>();
 
     let profileId = existing?.zernio_profile_id || '';
+    if (!profileId) {
+      const siblingRow = await env.DB.prepare(
+        "SELECT zernio_profile_id FROM zernio_connections WHERE store_slug = ? AND zernio_profile_id != '' LIMIT 1",
+      )
+        .bind(storeSlug)
+        .first<{ zernio_profile_id?: string }>();
+      profileId = (siblingRow?.zernio_profile_id ?? '').trim();
+    }
     if (!profileId) {
       const listRes = await zernioFetchJson(env.ZERNIO_API_KEY, '/profiles', { method: 'GET' });
       const profiles = Array.isArray(listRes.data.profiles)
@@ -2017,7 +2261,7 @@ export async function handleMerchantZernioRoutes(
         }),
       });
       if (!created.ok) {
-        return json({ error: 'Could not initialize Instagram connection profile.' }, 502);
+        return json({ error: `Could not initialize ${platName} connection profile.` }, 502);
       }
       const pObj = (created.data.profile as Record<string, unknown> | undefined) ?? created.data;
       profileId = String(pObj.id ?? pObj._id ?? '').trim();
@@ -2037,34 +2281,69 @@ export async function handleMerchantZernioRoutes(
     } else {
       await env.DB.prepare(
         `INSERT INTO zernio_connections (
-          id, store_slug, zernio_profile_id, zernio_account_id, ig_handle, status, connected_at, updated_at
-        ) VALUES (?, ?, ?, NULL, '', ?, '', ?)`,
+          id, store_slug, platform, zernio_profile_id, zernio_account_id, ig_handle, status, connected_at, updated_at
+        ) VALUES (?, ?, ?, ?, NULL, '', ?, '', ?)`,
       )
-        .bind(`zc_${crypto.randomUUID().replace(/-/g, '')}`, storeSlug, profileId, nextStatus, now)
+        .bind(`zc_${crypto.randomUUID().replace(/-/g, '')}`, storeSlug, platform, profileId, nextStatus, now)
         .run();
     }
 
-    const cleanRedirectPath = options?.redirectPath || '/admin?tab=instagram&ig=connected';
+    const cleanRedirectPath =
+      options?.redirectPath ||
+      (platform === 'whatsapp' ? '/admin?tab=whatsapp&wa=connected' : '/admin?tab=instagram&ig=connected');
     const redirectUrl = `${origin}${cleanRedirectPath.startsWith('/') ? cleanRedirectPath : `/${cleanRedirectPath}`}`;
-    const connectRes = await zernioFetchJson(
-      env.ZERNIO_API_KEY,
-      `/connect/instagram?profileId=${encodeURIComponent(profileId)}&redirect_url=${encodeURIComponent(redirectUrl)}`,
-      { method: 'GET' },
-    );
+
+    let connectRes: { ok: boolean; status: number; data: Record<string, unknown> };
+    if (platform === 'whatsapp') {
+      // Meta WhatsApp Coexistence QR onboarding (`onboarding: 'business_app'`) keeps the store's
+      // existing mobile WhatsApp Business app & calls active concurrently with automated cloud replies.
+      connectRes = await zernioFetchJson(
+        env.ZERNIO_API_KEY,
+        '/connections',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            platform: 'whatsapp',
+            profileId,
+            redirectUrl,
+            onboarding: 'business_app',
+          }),
+        },
+        ZERNIO_API_V2_BASE,
+      );
+      if (!connectRes.ok && (connectRes.status === 404 || connectRes.status === 405)) {
+        connectRes = await zernioFetchJson(
+          env.ZERNIO_API_KEY,
+          `/connect/whatsapp?profileId=${encodeURIComponent(profileId)}&redirect_url=${encodeURIComponent(redirectUrl)}&onboarding=business_app`,
+          { method: 'GET' },
+        );
+      }
+    } else {
+      connectRes = await zernioFetchJson(
+        env.ZERNIO_API_KEY,
+        `/connect/instagram?profileId=${encodeURIComponent(profileId)}&redirect_url=${encodeURIComponent(redirectUrl)}`,
+        { method: 'GET' },
+      );
+    }
+
     const connectUrl = String(
       connectRes.data.authUrl ?? connectRes.data.connectUrl ?? connectRes.data.url ?? '',
     ).trim();
     if (!connectRes.ok || !connectUrl) {
-      return json({ error: 'Unable to obtain Instagram authorization link right now.' }, 502);
+      return json({ error: `Unable to obtain ${platName} authorization link right now.` }, 502);
     }
 
     await bumpSyncVersion(env.DB, provider.id);
-    return json({ connectUrl, status: nextStatus });
+    return json({ connectUrl, status: nextStatus, platform });
   }
 
   if (path === '/api/integrations/zernio/disconnect' && method === 'POST') {
-    const existing = await env.DB.prepare('SELECT * FROM zernio_connections WHERE store_slug = ? LIMIT 1')
-      .bind(storeSlug)
+    const reqBody = await readJsonBodySafe(request);
+    const platform = normalizeZernioPlatform(reqBody.platform ?? reqUrl.searchParams.get('platform'));
+    const existing = await env.DB.prepare(
+      "SELECT * FROM zernio_connections WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = ? LIMIT 1",
+    )
+      .bind(storeSlug, platform)
       .first<ZernioConnectionRow>();
 
     if (existing?.zernio_account_id && env.ZERNIO_API_KEY) {
@@ -2084,7 +2363,7 @@ export async function handleMerchantZernioRoutes(
       await bumpSyncVersion(env.DB, provider.id);
     }
 
-    return json({ disconnected: true, status: 'disconnected' });
+    return json({ disconnected: true, status: 'disconnected', platform });
   }
 
   return null;
@@ -2988,12 +3267,15 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
   }
 
   let effectiveThreadId = igContext.t.trim() || (convo?.thread_id ?? '').trim();
+  const channelPlatform: DmChannelPlatform =
+    igContext.ch === 'whatsapp' || convo?.platform === 'whatsapp' ? 'whatsapp' : 'instagram';
   const apiKey = (opts.apiKey ?? '').trim();
   if (!effectiveThreadId && apiKey && !opts.sendStructuredReply) {
     effectiveThreadId = await resolveZernioThreadIdForSender(apiKey, {
       accountId: igContext.a,
       senderId: igContext.u,
       senderUsername: igContext.un || convo?.sender_username || '',
+      channel: channelPlatform,
     });
   }
 
@@ -3027,14 +3309,15 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
     await db
       .prepare(
         `INSERT INTO dm_conversations (
-          id, store_slug, zernio_account_id, sender_id, thread_id, state, draft_service_id, draft_date, draft_time,
+          id, store_slug, platform, zernio_account_id, sender_id, thread_id, state, draft_service_id, draft_date, draft_time,
           handoff_paused, last_message_at, last_inbound_message_id, last_reply_text, last_reply_at,
           preferred_lang, sender_name, sender_username, last_message_text, handoff_reason, last_booking_id
-        ) VALUES (?, ?, ?, ?, ?, 'booked', '', '', '', 0, ?, '', '', '', '', ?, ?, '', '', ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, 'booked', '', '', '', 0, ?, '', '', '', '', ?, ?, '', '', ?)`,
       )
       .bind(
         convoId,
         provider.slug,
+        channelPlatform,
         igContext.a,
         igContext.u,
         effectiveThreadId,
@@ -3124,7 +3407,9 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
 
   const sendResult = opts.sendStructuredReply
     ? await opts.sendStructuredReply(effectiveThreadId, igContext.a, payload)
-    : await sendZernioStructuredMessage(apiKey, effectiveThreadId, igContext.a, payload);
+    : await sendZernioStructuredMessage(apiKey, effectiveThreadId, igContext.a, payload, {
+        channel: channelPlatform,
+      });
 
   if (!sendResult.ok) {
     return { ok: false, skipped: sendResult.error || 'send_failed' };
@@ -3195,7 +3480,7 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
 
   const convo = await db
     .prepare(
-      `SELECT c.*
+      `SELECT c.*, zc.platform AS conn_platform
        FROM dm_conversations c
        JOIN zernio_connections zc
          ON zc.store_slug = c.store_slug
@@ -3206,10 +3491,11 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
        LIMIT 1`,
     )
     .bind(provider.slug, igSenderId)
-    .first<DmConversationRow>();
+    .first<DmConversationRow & { conn_platform?: string }>();
 
   const accountId = (convo?.zernio_account_id ?? '').trim();
   const threadId = (convo?.thread_id ?? '').trim();
+  const channelPlatform = normalizeZernioPlatform(convo?.conn_platform || convo?.platform);
   if (!convo || !accountId || !threadId) {
     return { sent: false, reason: 'no_connected_ig_thread' };
   }
@@ -3261,7 +3547,9 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
 
   const sendResult = opts.sendStructuredReply
     ? await opts.sendStructuredReply(threadId, accountId, payload)
-    : await sendZernioStructuredMessage(apiKey, threadId, accountId, payload);
+    : await sendZernioStructuredMessage(apiKey, threadId, accountId, payload, {
+        channel: channelPlatform,
+      });
 
   if (!sendResult.ok) {
     console.warn(
@@ -3468,11 +3756,17 @@ async function resolveZernioStoryReplyContext(
 }
 
 export interface WebhookDeps {
-  sendReply?: (input: { conversationId: string; accountId: string; message: string }) => Promise<boolean>;
+  sendReply?: (input: {
+    conversationId: string;
+    accountId: string;
+    message: string;
+    channel?: DmChannelPlatform;
+  }) => Promise<boolean>;
   sendStructuredReply?: (input: {
     conversationId: string;
     accountId: string;
     payload: DmStructuredReply;
+    channel?: DmChannelPlatform;
   }) => Promise<boolean>;
   sendCommentPrivateReply?: (input: {
     postId: string;
@@ -3610,19 +3904,24 @@ export async function handleZernioWebhook(
   ).trim();
   const externalSlug = String(firstProfile.externalId ?? '').trim();
 
-  // 1. Handle account.connected (profileId/externalId onboarding handshake)
+  // 1. Handle account.connected (profileId/externalId onboarding handshake for Instagram & WhatsApp)
   if (eventType === 'account.connected') {
-    const handle = normalizeHandle(
-      String(accountObj.username ?? accountObj.handle ?? accountObj.displayName ?? ''),
+    const accountPlatform = normalizeZernioPlatform(
+      accountObj.platform ?? v2Object.platform ?? payload.platform,
     );
+    const handle = extractZernioAccountHandle(accountObj, accountPlatform);
     let existing = profileId
-      ? await env.DB.prepare('SELECT * FROM zernio_connections WHERE zernio_profile_id = ? LIMIT 1')
-          .bind(profileId)
+      ? await env.DB.prepare(
+          "SELECT * FROM zernio_connections WHERE zernio_profile_id = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = ? LIMIT 1",
+        )
+          .bind(profileId, accountPlatform)
           .first<ZernioConnectionRow>()
       : null;
     if (!existing && externalSlug) {
-      existing = await env.DB.prepare('SELECT * FROM zernio_connections WHERE store_slug = ? LIMIT 1')
-        .bind(externalSlug)
+      existing = await env.DB.prepare(
+        "SELECT * FROM zernio_connections WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = ? LIMIT 1",
+      )
+        .bind(externalSlug, accountPlatform)
         .first<ZernioConnectionRow>();
     }
     const resolvedSlug = existing?.store_slug || externalSlug;
@@ -3631,6 +3930,7 @@ export async function handleZernioWebhook(
         JSON.stringify({
           level: 'warn',
           event: 'zernio_account_connected_unmapped',
+          platform: accountPlatform,
           accountId,
           profileId,
           externalSlug,
@@ -3639,16 +3939,17 @@ export async function handleZernioWebhook(
       return json({ ok: true, ignored: 'missing_store_or_account' });
     }
 
-    await releaseOtherStoreHandleConflicts(env, resolvedSlug, accountId, handle, nowIso);
+    await releaseOtherStoreHandleConflicts(env, resolvedSlug, accountPlatform, accountId, handle, nowIso);
 
     if (existing) {
       await env.DB.prepare(
         `UPDATE zernio_connections SET
-          zernio_profile_id = ?, zernio_account_id = ?, ig_handle = ?,
+          platform = ?, zernio_profile_id = ?, zernio_account_id = ?, ig_handle = ?,
           status = 'connected', connected_at = ?, updated_at = ?
          WHERE id = ? AND store_slug = ?`,
       )
         .bind(
+          accountPlatform,
           profileId || existing.zernio_profile_id,
           accountId,
           handle || existing.ig_handle,
@@ -3661,9 +3962,9 @@ export async function handleZernioWebhook(
     } else {
       await env.DB.prepare(
         `INSERT INTO zernio_connections (
-          id, store_slug, zernio_profile_id, zernio_account_id, ig_handle, status, connected_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'connected', ?, ?)
-        ON CONFLICT(store_slug) DO UPDATE SET
+          id, store_slug, platform, zernio_profile_id, zernio_account_id, ig_handle, status, connected_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, ?)
+        ON CONFLICT(store_slug, platform) DO UPDATE SET
           zernio_profile_id = excluded.zernio_profile_id,
           zernio_account_id = excluded.zernio_account_id,
           ig_handle = CASE WHEN excluded.ig_handle != '' THEN excluded.ig_handle ELSE zernio_connections.ig_handle END,
@@ -3673,6 +3974,7 @@ export async function handleZernioWebhook(
         .bind(
           `zc_${crypto.randomUUID().replace(/-/g, '')}`,
           resolvedSlug,
+          accountPlatform,
           profileId,
           accountId,
           handle,
@@ -3688,7 +3990,7 @@ export async function handleZernioWebhook(
         .first<{ id: string }>();
       if (prov) await bumpSyncVersion(env.DB, prov.id);
     }
-    return json({ ok: true, eventType, storeSlug: resolvedSlug, accountId });
+    return json({ ok: true, eventType, platform: accountPlatform, storeSlug: resolvedSlug, accountId });
   }
 
   // Strictly require an exact connected zernio_account_id match (zero fallback to profileId or any default store)
@@ -4057,7 +4359,7 @@ export async function handleZernioWebhook(
     });
   }
 
-  // 3. Handle message.received (Instagram DM & Story Reply)
+  // 3. Handle message.received (Instagram DM, Story Reply, & WhatsApp Business DM)
   if (eventType === 'message.received') {
     const msgObj =
       payload.message && typeof payload.message === 'object' && !Array.isArray(payload.message)
@@ -4069,16 +4371,26 @@ export async function handleZernioWebhook(
       {};
     const senderObj = (msgObj.sender as Record<string, unknown> | undefined) ?? {};
 
-    const platform = String(msgObj.platform ?? accountObj.platform ?? 'instagram').trim().toLowerCase();
+    const rawPlatform = String(
+      msgObj.platform ?? accountObj.platform ?? conn.platform ?? 'instagram',
+    )
+      .trim()
+      .toLowerCase();
     const direction = String(msgObj.direction ?? 'incoming').trim().toLowerCase();
-    if (platform !== 'instagram' || direction === 'outgoing') {
-      return json({ ok: true, ignored: 'non_incoming_instagram' });
+    if ((rawPlatform !== 'instagram' && rawPlatform !== 'whatsapp') || direction === 'outgoing') {
+      return json({ ok: true, ignored: 'non_incoming_dm' });
     }
+    const platform: DmChannelPlatform = normalizeZernioPlatform(rawPlatform);
 
     const threadId = String(
       msgObj.conversationId ?? convoObj.id ?? convoObj._id ?? payload.conversationId ?? '',
     ).trim();
-    const senderId = String(senderObj.id ?? payload.senderId ?? '').trim();
+    const senderId = String(
+      senderObj.id ?? senderObj.phoneNumber ?? senderObj.phone ?? payload.senderId ?? '',
+    ).trim();
+    const senderPhone = String(
+      senderObj.phoneNumber ?? senderObj.phone ?? (platform === 'whatsapp' ? senderId : ''),
+    ).trim();
     if (!threadId || (senderId && senderId === accountId)) {
       return json({ ok: true, ignored: 'missing_thread_or_self' });
     }
@@ -4116,15 +4428,42 @@ export async function handleZernioWebhook(
         : payload.postback && typeof payload.postback === 'object'
           ? (payload.postback as Record<string, unknown>)
           : {};
+    const rawInteractive =
+      msgObj.interactive && typeof msgObj.interactive === 'object' && !Array.isArray(msgObj.interactive)
+        ? (msgObj.interactive as Record<string, unknown>)
+        : payload.interactive && typeof payload.interactive === 'object' && !Array.isArray(payload.interactive)
+          ? (payload.interactive as Record<string, unknown>)
+          : {};
+    const waBtnReply =
+      rawInteractive.button_reply && typeof rawInteractive.button_reply === 'object'
+        ? (rawInteractive.button_reply as Record<string, unknown>)
+        : rawInteractive.buttonReply && typeof rawInteractive.buttonReply === 'object'
+          ? (rawInteractive.buttonReply as Record<string, unknown>)
+          : {};
+    const waListReply =
+      rawInteractive.list_reply && typeof rawInteractive.list_reply === 'object'
+        ? (rawInteractive.list_reply as Record<string, unknown>)
+        : rawInteractive.listReply && typeof rawInteractive.listReply === 'object'
+          ? (rawInteractive.listReply as Record<string, unknown>)
+          : {};
     const postbackPayload = String(
       msgMeta.postbackPayload ??
         msgMeta.quickReplyPayload ??
+        msgMeta.interactiveReplyId ??
+        msgMeta.buttonId ??
         msgMeta.payload ??
         rawPostback.payload ??
+        waBtnReply.id ??
+        waListReply.id ??
         '',
     ).trim();
     const postbackTitle = String(
-      msgMeta.postbackTitle ?? msgMeta.title ?? rawPostback.title ?? '',
+      msgMeta.postbackTitle ??
+        msgMeta.title ??
+        rawPostback.title ??
+        waBtnReply.title ??
+        waListReply.title ??
+        '',
     ).trim();
     const rawAttachments = Array.isArray(msgObj.attachments)
       ? msgObj.attachments
@@ -4255,8 +4594,10 @@ export async function handleZernioWebhook(
         {
           storeSlug: conn.store_slug,
           accountId,
+          channel: platform,
           threadId,
           senderId,
+          ...(senderPhone ? { senderPhone } : {}),
           messageId: inboundMsgId,
           senderName: String(senderObj.name ?? '').trim(),
           senderUsername: String(senderObj.username ?? '').trim(),
@@ -4332,8 +4673,10 @@ export async function handleZernioWebhook(
           {
             storeSlug: conn.store_slug,
             accountId,
+            channel: platform,
             threadId,
             senderId,
+            ...(senderPhone ? { senderPhone } : {}),
             messageId: leaseSnapshot?.pending_message_id || `${leaseToken}_merged`,
             senderName: String(senderObj.name ?? '').trim(),
             senderUsername: String(senderObj.username ?? '').trim(),
@@ -4360,11 +4703,23 @@ export async function handleZernioWebhook(
         if (outcome.structuredReplies && outcome.structuredReplies.length > 0) {
           for (const sr of outcome.structuredReplies) {
             if (deps.sendStructuredReply) {
-              await deps.sendStructuredReply({ conversationId: threadId, accountId, payload: sr });
+              await deps.sendStructuredReply({
+                conversationId: threadId,
+                accountId,
+                payload: sr,
+                channel: platform,
+              });
             } else if (deps.sendReply) {
-              await deps.sendReply({ conversationId: threadId, accountId, message: sr.text });
+              await deps.sendReply({
+                conversationId: threadId,
+                accountId,
+                message: sr.text,
+                channel: platform,
+              });
             } else if (env.ZERNIO_API_KEY) {
-              await sendZernioStructuredMessage(env.ZERNIO_API_KEY, threadId, accountId, sr);
+              await sendZernioStructuredMessage(env.ZERNIO_API_KEY, threadId, accountId, sr, {
+                channel: platform,
+              });
             }
           }
         } else {
@@ -4377,9 +4732,14 @@ export async function handleZernioWebhook(
           const safeChunks = rawChunks.flatMap((chunk) => splitTextToMaxChars(chunk, 900));
           for (const chunk of safeChunks) {
             if (deps.sendReply) {
-              await deps.sendReply({ conversationId: threadId, accountId, message: chunk });
+              await deps.sendReply({
+                conversationId: threadId,
+                accountId,
+                message: chunk,
+                channel: platform,
+              });
             } else if (env.ZERNIO_API_KEY) {
-              await sendZernioReply(env.ZERNIO_API_KEY, threadId, accountId, chunk);
+              await sendZernioReply(env.ZERNIO_API_KEY, threadId, accountId, chunk, platform);
             }
           }
         }

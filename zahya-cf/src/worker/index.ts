@@ -314,7 +314,7 @@ export default {
             .all<PortfolioRow>(),
           loadPublicStaffForProvider(env.DB, provRow.id),
           env.DB.prepare(
-            "SELECT ig_handle FROM zernio_connections WHERE store_slug = ? AND status = 'connected' LIMIT 1",
+            "SELECT ig_handle FROM zernio_connections WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = 'instagram' AND status = 'connected' LIMIT 1",
           )
             .bind(provRow.slug)
             .first<{ ig_handle?: string }>()
@@ -627,7 +627,7 @@ export default {
             )
           : null;
         const attributedSource = classifyTrafficSource({
-          explicitChannel: rawSourceChannel,
+          explicitChannel: rawSourceChannel || (verifiedIg?.ch === 'whatsapp' ? 'wa_dm' : undefined),
           hasIgToken: Boolean(verifiedIg),
         });
         const attributedCampaign = sanitizeUtmTag(rawUtmCampaign, 64);
@@ -715,6 +715,7 @@ export default {
             igLinked,
             igAckSent,
             igHandle,
+            ...(verifiedIg ? { dmChannel: verifiedIg.ch === 'whatsapp' ? 'whatsapp' : 'instagram' } : {}),
           },
           201,
         );

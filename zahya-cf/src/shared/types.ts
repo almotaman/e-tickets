@@ -303,7 +303,10 @@ export interface SuperadminOverviewResponse {
   proUpgradeRequests?: ProUpgradeRequest[];
 }
 
+export type DmChannelPlatform = 'instagram' | 'whatsapp';
+
 export interface InstagramConnectionStatus {
+  platform?: DmChannelPlatform;
   connected: boolean;
   status: 'not_connected' | 'connecting' | 'connected' | 'disconnected';
   igHandle: string;
@@ -323,6 +326,7 @@ export interface DmThreadMessage {
 export interface DmHandoffThread {
   id: string;
   storeSlug: string;
+  platform?: DmChannelPlatform;
   senderId: string;
   threadId: string;
   state: string;

@@ -68,6 +68,7 @@ export function DmMessageEditorCard({
   embedded = false,
   apiBase = '/api/admin/dm-templates',
   hqMode = false,
+  channel = 'instagram',
 }: {
   adminFetch: AuthedFetcher;
   onSaved: (msg: string) => Promise<void>;
@@ -75,6 +76,7 @@ export function DmMessageEditorCard({
   embedded?: boolean;
   apiBase?: string;
   hqMode?: boolean;
+  channel?: 'instagram' | 'whatsapp';
 }) {
   const cleanApiBase = apiBase.replace(/\/+$/, '');
   const [data, setData] = useState<DmTemplatesApiResponse | null>(null);
@@ -652,11 +654,23 @@ export function DmMessageEditorCard({
           <div>
             {embedded ? (
               <h3 className="text-sm font-semibold text-ink">
-                {editLang === 'ar' ? 'تخصيص رسائل الرد التلقائي على إنستغرام' : 'Instagram DM Auto-Reply Messages'}
+                {channel === 'whatsapp'
+                  ? editLang === 'ar'
+                    ? 'تخصيص رسائل الرد التلقائي على واتساب'
+                    : 'WhatsApp Auto-Reply Messages'
+                  : editLang === 'ar'
+                    ? 'تخصيص رسائل الرد التلقائي على إنستغرام'
+                    : 'Instagram DM Auto-Reply Messages'}
               </h3>
             ) : (
               <h2 className="font-display text-xl font-medium">
-                {editLang === 'ar' ? 'تخصيص رسائل الرد التلقائي على إنستغرام' : 'Instagram DM Auto-Reply Messages'}
+                {channel === 'whatsapp'
+                  ? editLang === 'ar'
+                    ? 'تخصيص رسائل الرد التلقائي على واتساب'
+                    : 'WhatsApp Auto-Reply Messages'
+                  : editLang === 'ar'
+                    ? 'تخصيص رسائل الرد التلقائي على إنستغرام'
+                    : 'Instagram DM Auto-Reply Messages'}
               </h2>
             )}
             <p className="mt-1 text-xs leading-5 text-stone-600">

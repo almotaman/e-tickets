@@ -84,6 +84,24 @@ function readIgContextToken(slug: string): string {
   }
 }
 
+function readDmChannelFromUrl(slug: string): 'instagram' | 'whatsapp' {
+  const q = new URLSearchParams(window.location.search);
+  const explicit = q.get('dm_ch')?.trim().toLowerCase();
+  if (explicit === 'whatsapp' || explicit === 'instagram') {
+    try {
+      sessionStorage.setItem(`zahya_dm_ch:${slug}`, explicit);
+    } catch {
+      // Ignore storage error.
+    }
+    return explicit;
+  }
+  try {
+    return sessionStorage.getItem(`zahya_dm_ch:${slug}`) === 'whatsapp' ? 'whatsapp' : 'instagram';
+  } catch {
+    return 'instagram';
+  }
+}
+
 function readInitialServiceSelectionFromUrl(): { svcIds: string[]; openDrawer: boolean } {
   const params = new URLSearchParams(window.location.search);
   const raw = [
@@ -126,6 +144,7 @@ export function StorefrontPage({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [igContextToken, setIgContextToken] = useState<string>(() => readIgContextToken(slug));
+  const [dmChannel, setDmChannel] = useState<'instagram' | 'whatsapp'>(() => readDmChannelFromUrl(slug));
 
   const t = useMemo(() => getCopy(lang), [lang]);
   const isRtl = lang === 'ar';
@@ -133,6 +152,7 @@ export function StorefrontPage({
   useEffect(() => {
     setActiveTab(readStorefrontTabFromUrl());
     setIgContextToken(readIgContextToken(slug));
+    setDmChannel(readDmChannelFromUrl(slug));
     setServiceQuery('');
     setSvcCat('__all__');
     const onPop = () => setActiveTab(readStorefrontTabFromUrl());
@@ -495,9 +515,13 @@ export function StorefrontPage({
       <section id="services" className="mx-auto max-w-7xl px-3.5 pb-8 pt-4 sm:px-8 sm:pb-12 sm:pt-6">
         {igContextToken && (
           <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 text-xs text-indigo-950">
-            {lang === 'ar'
-              ? 'أهلاً بك من إنستغرام 👋 اختر خدمتك واملأ الحجز، وفور تأكيد الإدارة للإيصال هيوصلك كود الـ QR تلقائياً في رسائل إنستغرام.'
-              : 'Welcome from Instagram 👋 Pick your service(s) below — once our team confirms your receipt, your QR Pass will be sent automatically to your IG DM.'}
+            {dmChannel === 'whatsapp'
+              ? lang === 'ar'
+                ? 'أهلاً بك من واتساب 👋 اختر خدمتك واملأ الحجز، وفور تأكيد الإدارة للإيصال هيوصلك كود الـ QR تلقائياً في محادثة واتساب.'
+                : 'Welcome from WhatsApp 👋 Pick your service(s) below — once our team confirms your receipt, your QR Pass will be sent automatically to your WhatsApp chat.'
+              : lang === 'ar'
+                ? 'أهلاً بك من إنستغرام 👋 اختر خدمتك واملأ الحجز، وفور تأكيد الإدارة للإيصال هيوصلك كود الـ QR تلقائياً في رسائل إنستغرام.'
+                : 'Welcome from Instagram 👋 Pick your service(s) below — once our team confirms your receipt, your QR Pass will be sent automatically to your IG DM.'}
           </div>
         )}
 
@@ -888,6 +912,7 @@ export function StorefrontPage({
           staff={staff}
           initialStaffId={preferredStaffId}
           igContextToken={igContextToken}
+          initialDmChannel={dmChannel}
           lang={lang}
           onClose={() => {
             setDrawerOpen(false);
@@ -925,6 +950,7 @@ function BookingModal({
   staff,
   initialStaffId = 'any',
   igContextToken = '',
+  initialDmChannel = 'instagram',
   lang,
   onClose,
   onRemove,
@@ -936,6 +962,7 @@ function BookingModal({
   staff: PublicStaffMember[];
   initialStaffId?: string;
   igContextToken?: string;
+  initialDmChannel?: 'instagram' | 'whatsapp';
   lang: UiLang;
   onClose: () => void;
   onRemove: (id: string) => void;
@@ -978,6 +1005,7 @@ function BookingModal({
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState<Booking | null>(null);
   const [igAutoQrQueued, setIgAutoQrQueued] = useState(false);
+  const [confirmedDmChannel, setConfirmedDmChannel] = useState<'instagram' | 'whatsapp'>(initialDmChannel);
   const storeProActive = isProviderProActive(provider);
   const detailsTrackedRef = useRef(false);
   const slotTrackedRef = useRef(false);
@@ -1111,15 +1139,20 @@ function BookingModal({
         igLinked?: boolean;
         igAckSent?: boolean;
         igHandle?: string;
+        dmChannel?: 'instagram' | 'whatsapp';
         error?: string;
       };
       if (!res.ok || !data.booking) {
         throw new Error(data.error || 'Could not complete your booking.');
       }
+      if (data.dmChannel === 'whatsapp' || data.dmChannel === 'instagram') {
+        setConfirmedDmChannel(data.dmChannel);
+      }
       if (data.igLinked) {
         setIgAutoQrQueued(true);
         try {
           sessionStorage.removeItem(`zahya_ig_t:${provider.slug}`);
+          sessionStorage.removeItem(`zahya_dm_ch:${provider.slug}`);
         } catch {
           // Ignore storage error.
         }
@@ -1197,9 +1230,13 @@ function BookingModal({
                   {lang === 'ar' ? 'تم استلام طلب حجزك ✅' : 'Booking Request Sent ✅'}
                 </h3>
                 <p className="mx-auto max-w-sm text-xs leading-5 text-stone-600 sm:text-sm">
-                  {lang === 'ar'
-                    ? 'أرسلنا لك رسالة تأكيد الانتظار في محادثة إنستغرام الآن. فور مراجعة الإدارة والموافقة، سيصلك كود الدخول (QR) تلقائياً في نفس الشات.'
-                    : 'We sent your pending confirmation message inside your Instagram chat. As soon as the studio approves your booking, your QR Check-In Pass will arrive automatically in DM.'}
+                  {confirmedDmChannel === 'whatsapp'
+                    ? lang === 'ar'
+                      ? 'أرسلنا لك رسالة تأكيد الانتظار على واتساب الآن. فور مراجعة الإدارة والموافقة، سيصلك كود الدخول (QR) تلقائياً في نفس محادثة واتساب.'
+                      : 'We sent your pending confirmation message on WhatsApp. As soon as the studio approves your booking, your QR Check-In Pass will arrive automatically on WhatsApp.'
+                    : lang === 'ar'
+                      ? 'أرسلنا لك رسالة تأكيد الانتظار في محادثة إنستغرام الآن. فور مراجعة الإدارة والموافقة، سيصلك كود الدخول (QR) تلقائياً في نفس الشات.'
+                      : 'We sent your pending confirmation message inside your Instagram chat. As soon as the studio approves your booking, your QR Check-In Pass will arrive automatically in DM.'}
                 </p>
               </div>
 
@@ -1231,9 +1268,13 @@ function BookingModal({
                   </span>
                 </p>
                 <p className="text-xs leading-5 text-emerald-900">
-                  {lang === 'ar'
-                    ? 'اضغط على علامة ✕ في أعلى الشاشة لإغلاق هذه الصفحة والعودة مباشرة إلى محادثة إنستغرام.'
-                    : 'Tap the ✕ at the top of your screen to close this page and go straight back to your Instagram chat.'}
+                  {confirmedDmChannel === 'whatsapp'
+                    ? lang === 'ar'
+                      ? 'اضغط على علامة ✕ في أعلى الشاشة لإغلاق هذه الصفحة والعودة مباشرة إلى محادثة واتساب.'
+                      : 'Tap the ✕ at the top of your screen to close this page and return straight to WhatsApp.'
+                    : lang === 'ar'
+                      ? 'اضغط على علامة ✕ في أعلى الشاشة لإغلاق هذه الصفحة والعودة مباشرة إلى محادثة إنستغرام.'
+                      : 'Tap the ✕ at the top of your screen to close this page and go straight back to your Instagram chat.'}
                 </p>
               </div>
             </div>
@@ -1241,9 +1282,13 @@ function BookingModal({
             <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:p-6">
               {igAutoQrQueued && (
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-medium text-emerald-950">
-                  {lang === 'ar'
-                    ? '📩 تم ربط الحجز بحسابك على إنستغرام — سيصلك كود الـ QR تلقائياً في الرسائل ✅'
-                    : '📩 Linked to your Instagram DM — your QR Check-In Pass is sent to your DM automatically ✅'}
+                  {confirmedDmChannel === 'whatsapp'
+                    ? lang === 'ar'
+                      ? '📩 تم ربط الحجز بمحادثة واتساب — سيصلك كود الـ QR تلقائياً في الرسائل ✅'
+                      : '📩 Linked to WhatsApp — your QR Check-In Pass is sent to your WhatsApp chat automatically ✅'
+                    : lang === 'ar'
+                      ? '📩 تم ربط الحجز بحسابك على إنستغرام — سيصلك كود الـ QR تلقائياً في الرسائل ✅'
+                      : '📩 Linked to your Instagram DM — your QR Check-In Pass is sent to your DM automatically ✅'}
                 </div>
               )}
               <p className="text-sm text-stone-600">{t.pendingDepositMsg}</p>

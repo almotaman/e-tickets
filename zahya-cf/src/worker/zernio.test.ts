@@ -40,7 +40,7 @@ import {
   loadAllProUpgradeRequests,
 } from './proPlanWorker.ts';
 import { loadStoreAnalytics, loadSuperadminAnalytics, recordAnalyticsEvents } from './analytics.ts';
-import { sanitizeMetaPixelId } from '../shared/analytics.ts';
+import { classifyTrafficSource, sanitizeMetaPixelId } from '../shared/analytics.ts';
 import { ZAHYA_HQ_PRICING_PAYLOAD, ZAHYA_HQ_STORE_SLUG } from '../shared/zahyaHq.ts';
 import {
   handleSuperadminRequest,
@@ -55,6 +55,7 @@ import {
   verifyIgBookingContextToken,
 } from './igLinkToken.ts';
 import {
+  buildWhatsAppZernioBodies,
   checkAndSyncZernioCommentWebhook,
   classifyZernioSendFailure,
   computeZernioSignature,
@@ -212,9 +213,27 @@ function createInMemoryZernioDb(seed: {
       const norm = sql.replace(/\s+/g, ' ').trim();
       const makeRunner = (params: unknown[]) => ({
             async first<T>() {
+              if (norm.includes('SELECT zernio_profile_id FROM zernio_connections WHERE store_slug = ?')) {
+                const match = connections.find((c) => c.store_slug === params[0] && Boolean(c.zernio_profile_id));
+                return (match ? { zernio_profile_id: match.zernio_profile_id } : null) as unknown as T;
+              }
+              if (norm.includes('FROM zernio_connections WHERE store_slug = ? AND zernio_account_id = ?')) {
+                return (
+                  connections.find((c) => c.store_slug === params[0] && c.zernio_account_id === params[1]) ?? null
+                ) as unknown as T;
+              }
               if (norm.includes('FROM zernio_connections WHERE store_slug = ?')) {
+                const filterPlat =
+                  (norm.includes('AND platform = ?') || norm.includes("COALESCE(NULLIF(platform, ''), 'instagram') = ?")) &&
+                  typeof params[1] === 'string'
+                    ? String(params[1])
+                    : '';
                 const matching = connections
-                  .filter((c) => c.store_slug === params[0])
+                  .filter(
+                    (c) =>
+                      c.store_slug === params[0] &&
+                      (!filterPlat || String(c.platform || 'instagram') === filterPlat),
+                  )
                   .sort((a, b) => (a.status === 'connected' ? 0 : 1) - (b.status === 'connected' ? 0 : 1));
                 return (matching[0] ?? null) as unknown as T;
               }
@@ -229,9 +248,14 @@ function createInMemoryZernioDb(seed: {
                 ) as unknown as T;
               }
               if (norm.includes('FROM zernio_connections WHERE zernio_profile_id = ?')) {
+                const filterPlat =
+                  norm.includes("COALESCE(NULLIF(platform, ''), 'instagram') = ?") && typeof params[1] === 'string'
+                    ? String(params[1])
+                    : '';
                 return (
                   connections.find((c) => {
                     if (c.zernio_profile_id !== params[0]) return false;
+                    if (filterPlat && String(c.platform || 'instagram') !== filterPlat) return false;
                     if (norm.includes("status != 'disconnected'")) return c.status !== 'disconnected';
                     if (norm.includes("status = 'connected'")) return c.status === 'connected';
                     return true;
@@ -254,19 +278,23 @@ function createInMemoryZernioDb(seed: {
                 return (proUpgradeRequests.find((r) => r.id === params[0]) ?? null) as unknown as T;
               }
               if (norm.includes('FROM dm_conversations c JOIN zernio_connections zc') && norm.includes('WHERE c.store_slug = ? AND c.sender_id = ?')) {
-                const connectedIds = new Set(
+                const connByAcct = new Map(
                   connections
                     .filter((zc) => zc.store_slug === params[0] && zc.status === 'connected' && zc.zernio_account_id)
-                    .map((zc) => zc.zernio_account_id),
+                    .map((zc) => [String(zc.zernio_account_id), zc]),
                 );
                 const matching = conversations
                   .filter(
                     (c) =>
                       c.store_slug === params[0] &&
                       c.sender_id === params[1] &&
-                      connectedIds.has(c.zernio_account_id ?? ''),
+                      connByAcct.has(String(c.zernio_account_id ?? '')),
                   )
-                  .sort((a, b) => String(b.last_message_at ?? '').localeCompare(String(a.last_message_at ?? '')));
+                  .sort((a, b) => String(b.last_message_at ?? '').localeCompare(String(a.last_message_at ?? '')))
+                  .map((c) => ({
+                    ...c,
+                    conn_platform: connByAcct.get(String(c.zernio_account_id ?? ''))?.platform ?? 'instagram',
+                  }));
                 return (matching[0] ?? null) as unknown as T;
               }
               if (norm.includes('FROM dm_conversations WHERE store_slug = ? AND zernio_account_id = ? AND sender_id = ?')) {
@@ -8826,6 +8854,382 @@ test('Superadmin Zahya HQ Instagram suite: strict auth, tenant isolation from lu
     assert.equal(resumeRes.status, 200);
     assert.equal(hqConv.handoff_paused, 0);
     assert.equal(analyticsEvents.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, interactive Quick Reply + cta_url flow, QR pass & live staff chat', async () => {
+  const proExpiry = '2027-06-01T00:00:00.000Z';
+  const proStore: ProviderRow = { ...SAMPLE_SALON, plan_tier: 'pro', pro_expires_at: proExpiry };
+  const freeStore: ProviderRow = { ...RASHMA_SALON, plan_tier: 'free', pro_expires_at: '' };
+  const { db, connections, conversations, bookings, dmMessages } = createInMemoryZernioDb({
+    providers: [proStore, freeStore],
+    services: [HAIR_SERVICE],
+    connections: [
+      {
+        id: 'zc_saha_ig',
+        store_slug: SAMPLE_SALON.slug,
+        platform: 'instagram',
+        zernio_profile_id: 'prof_saha_shared',
+        zernio_account_id: 'acc_saha_ig',
+        ig_handle: '@melanin_eg',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  bookings.push({
+    id: 'bk_wa_lookup_1',
+    provider_id: SAMPLE_SALON.id,
+    clerk_user_id: '',
+    client_email: '',
+    service_id: HAIR_SERVICE.id,
+    service_ids: HAIR_SERVICE.id,
+    service_summary: HAIR_SERVICE.title,
+    client_name: 'Salma Hassan',
+    client_whatsapp: '+201099988877',
+    booking_date: '2026-12-30',
+    start_time: '14:00',
+    end_time: '15:00',
+    location_mode: 'studio',
+    client_address: '',
+    total_price: 800,
+    deposit_required: 200,
+    currency: 'EGP',
+    receipt_url: '',
+    deposit_status: 'verified',
+    booking_status: 'confirmed',
+    qr_token: 'qr_wa_test_1',
+    qr_status: 'valid',
+    notes: '',
+    created_at: '2026-12-28T10:00:00.000Z',
+  } as unknown as Record<string, unknown>);
+
+  const zernioRequests: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const urlStr = String(url);
+    if (urlStr.includes('zernio.com')) {
+      const bodyObj = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      zernioRequests.push({ url: urlStr, method: String(init?.method || 'GET'), body: bodyObj });
+      if (urlStr.endsWith('/v2/connections')) {
+        return new Response(
+          JSON.stringify({
+            id: 'conn_wa_1',
+            platform: 'whatsapp',
+            status: 'awaiting_authorization',
+            authUrl: 'https://www.facebook.com/v25.0/dialog/oauth?onboarding=business_app&mock=1',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (urlStr.includes('/inbox/conversations/') && urlStr.endsWith('/messages')) {
+        return new Response(
+          JSON.stringify({ ok: true, id: `zm_wa_${zernioRequests.length}`, message: { id: `zm_wa_${zernioRequests.length}` } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return origFetch(url as RequestInfo | URL, init);
+  };
+
+  const env = {
+    DB: db,
+    ZERNIO_API_KEY: 'zernio_wa_test_key',
+    ZERNIO_WEBHOOK_SECRET: 'whsec_wa_test',
+  };
+
+  const proOwnerAuth = {
+    clerkUserId: proStore.clerk_user_id ?? 'user_owner_saha',
+    email: proStore.email,
+    provider: proStore,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    roleName: 'Owner',
+    permissions: ['manage_settings', 'view_schedule', 'manage_bookings'] as const,
+    teamMember: null,
+  };
+  const freeOwnerAuth = {
+    clerkUserId: freeStore.clerk_user_id ?? 'user_owner_rashma',
+    email: freeStore.email,
+    provider: freeStore,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    roleName: 'Owner',
+    permissions: ['manage_settings'] as const,
+    teamMember: null,
+  };
+
+  try {
+    // 1. Free tier paywalls WhatsApp Coexistence Connect cleanly (402 with feature=whatsapp)
+    const freeConnectRes = await handleMerchantZernioRoutes(
+      new Request('https://www.zahya.tech/api/integrations/zernio/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: 'whatsapp' }),
+      }),
+      env,
+      freeOwnerAuth as never,
+      '/api/integrations/zernio/connect',
+      'POST',
+      'https://www.zahya.tech',
+      async () => {},
+    );
+    assert.equal(freeConnectRes?.status, 402);
+    const freeBody = (await freeConnectRes?.json()) as { upgradeUrl?: string };
+    assert.equal(freeBody.upgradeUrl, '/admin/upgrade?feature=whatsapp');
+
+    // 2. Pro store initiates WhatsApp Coexistence QR connect without clobbering existing Instagram row
+    const waConnectRes = await handleMerchantZernioRoutes(
+      new Request('https://www.zahya.tech/api/integrations/zernio/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: 'whatsapp' }),
+      }),
+      env,
+      proOwnerAuth as never,
+      '/api/integrations/zernio/connect',
+      'POST',
+      'https://www.zahya.tech',
+      async () => {},
+    );
+    assert.equal(waConnectRes?.status, 200);
+    const waConnectJson = (await waConnectRes?.json()) as { connectUrl?: string; platform?: string };
+    assert.match(waConnectJson.connectUrl || '', /onboarding=business_app/);
+    assert.equal(waConnectJson.platform, 'whatsapp');
+
+    const v2Req = zernioRequests.find((r) => r.url.endsWith('/v2/connections'));
+    assert.ok(v2Req);
+    assert.equal(v2Req.body.platform, 'whatsapp');
+    assert.equal(v2Req.body.profileId, 'prof_saha_shared');
+    assert.equal(v2Req.body.onboarding, 'business_app');
+    assert.match(String(v2Req.body.redirectUrl), /\/admin\?tab=whatsapp&wa=connected$/);
+    assert.equal(connections.filter((c) => c.store_slug === SAMPLE_SALON.slug).length, 2);
+
+    // 3. Complete Meta Coexistence callback via account.connected webhook (phone number kept without @ prefix)
+    const accConnBody = JSON.stringify({
+      id: 'evt_wa_conn_1',
+      event: 'account.connected',
+      account: {
+        id: 'acc_saha_wa',
+        platform: 'whatsapp',
+        profileId: 'prof_saha_shared',
+        phoneNumber: '+201012345678',
+      },
+    });
+    const accSig = await computeZernioSignature(accConnBody, 'whsec_wa_test');
+    const accRes = await handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-zernio-signature': accSig },
+        body: accConnBody,
+      }),
+      env,
+      'https://www.zahya.tech',
+      async () => {},
+    );
+    assert.equal(accRes.status, 200);
+
+    // Status endpoints remain strictly platform-scoped
+    const [igStatRes, waStatRes] = await Promise.all([
+      handleMerchantZernioRoutes(
+        new Request('https://www.zahya.tech/api/integrations/zernio/status?platform=instagram'),
+        env,
+        proOwnerAuth as never,
+        '/api/integrations/zernio/status',
+        'GET',
+        'https://www.zahya.tech',
+        async () => {},
+      ),
+      handleMerchantZernioRoutes(
+        new Request('https://www.zahya.tech/api/integrations/zernio/status?platform=whatsapp'),
+        env,
+        proOwnerAuth as never,
+        '/api/integrations/zernio/status',
+        'GET',
+        'https://www.zahya.tech',
+        async () => {},
+      ),
+    ]);
+    const igStat = (await igStatRes?.json()) as { connected: boolean; igHandle: string; platform: string };
+    const waStat = (await waStatRes?.json()) as { connected: boolean; igHandle: string; platform: string };
+    assert.equal(igStat.connected, true);
+    assert.equal(igStat.igHandle, '@melanin_eg');
+    assert.equal(waStat.connected, true);
+    assert.equal(waStat.igHandle, '+201012345678');
+
+    // 4. WhatsApp Greeting sends 1 bubble with 3 Quick Reply buttons -> tap Book Now sends cta_url link!
+    const sendWaWebhook = async (evtId: string, msgObj: Record<string, unknown>) => {
+      const bodyStr = JSON.stringify({
+        id: evtId,
+        event: 'message.received',
+        account: { id: 'acc_saha_wa', platform: 'whatsapp' },
+        message: {
+          conversationId: 'thr_wa_client_1',
+          platform: 'whatsapp',
+          direction: 'incoming',
+          sender: { id: '201099988877', phoneNumber: '+201099988877', name: 'Salma' },
+          ...msgObj,
+        },
+      });
+      const sig = await computeZernioSignature(bodyStr, 'whsec_wa_test');
+      return handleZernioWebhook(
+        new Request('https://www.zahya.tech/api/webhooks/zernio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-zernio-signature': sig },
+          body: bodyStr,
+        }),
+        env,
+        'https://www.zahya.tech',
+        async () => {},
+        { nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 720, nowIso: '2026-12-29T10:00:00.000Z' } },
+      );
+    };
+
+    const gWaRes = await sendWaWebhook('evt_wa_msg_1', { id: 'mw_1', text: 'أهلاً' });
+    assert.equal(gWaRes.status, 200);
+    const greetCall = zernioRequests.find((r) => r.url.includes('/thr_wa_client_1/messages'));
+    assert.ok(greetCall);
+    const greetInteractive = greetCall.body.interactive as {
+      type: string;
+      action?: { buttons?: Array<{ type: string; reply?: { id: string; title: string } }> };
+    };
+    assert.equal(greetInteractive.type, 'button');
+    assert.equal(greetInteractive.action?.buttons?.length, 3);
+    assert.equal(greetInteractive.action?.buttons?.[0]?.reply?.id, 'ZAHYA_MENU:BOOK');
+    assert.equal(greetInteractive.action?.buttons?.[1]?.reply?.id, 'ZAHYA_MENU:INQUIRY');
+    assert.equal(greetInteractive.action?.buttons?.[2]?.reply?.id, 'ZAHYA_MENU:CANCEL');
+
+    // Tap Book Now quick reply -> immediately emits WhatsApp cta_url booking link with dm_ch=whatsapp
+    const beforeBookCount = zernioRequests.length;
+    const bookTapRes = await sendWaWebhook('evt_wa_msg_2', {
+      id: 'mw_2',
+      text: 'احجز الآن',
+      interactive: { type: 'button_reply', button_reply: { id: 'ZAHYA_MENU:BOOK', title: 'احجز الآن' } },
+    });
+    assert.equal(bookTapRes.status, 200);
+    const bookLinkReq = zernioRequests.slice(beforeBookCount).find((r) => r.url.includes('/thr_wa_client_1/messages'));
+    assert.ok(bookLinkReq);
+    const bookCta = bookLinkReq.body.interactive as {
+      type: string;
+      action?: { name: string; parameters?: { display_text: string; url: string } };
+    };
+    assert.equal(bookCta.type, 'cta_url');
+    assert.equal(bookCta.action?.name, 'cta_url');
+    assert.match(bookCta.action?.parameters?.url || '', /ig_t=/);
+    assert.match(bookCta.action?.parameters?.url || '', /dm_ch=whatsapp/);
+
+    // Verify signed token decodes ch='whatsapp' & classifies analytics as wa_dm
+    const tokenParam = new URL(bookCta.action!.parameters!.url).searchParams.get('ig_t')!;
+    const decodedTok = await verifyIgBookingContextToken(tokenParam, 'whsec_wa_test');
+    assert.equal(decodedTok?.ch, 'whatsapp');
+    assert.equal(classifyTrafficSource({ hasIgToken: true, explicitChannel: 'wa_dm' }), 'wa_dm');
+
+    // 5. Tapping Cancel/Reschedule matches client's booking automatically by WhatsApp phone!
+    const beforeCancelCount = zernioRequests.length;
+    const cancelTapRes = await sendWaWebhook('evt_wa_msg_3', {
+      id: 'mw_3',
+      text: 'إلغاء الحجز',
+      interactive: { type: 'button_reply', button_reply: { id: 'ZAHYA_MENU:CANCEL', title: 'إلغاء الحجز' } },
+    });
+    assert.equal(cancelTapRes.status, 200);
+    const cancelMatchReq = zernioRequests.slice(beforeCancelCount).find((r) => r.url.includes('/thr_wa_client_1/messages'));
+    assert.ok(cancelMatchReq);
+    const cancelBtns = (cancelMatchReq.body.interactive as { action?: { buttons?: Array<{ reply?: { id: string } }> } }).action?.buttons ?? [];
+    assert.equal(cancelBtns.some((b) => (b.reply?.id || '').includes('ZAHYA_CXL_ACT:CANCEL:bk_wa_lookup_1')), true);
+
+    // 6. Inquiries handoff + Staff Reply succeeds concurrently while Instagram is STILL connected!
+    const inqRes = await sendWaWebhook('evt_wa_msg_4', {
+      id: 'mw_4',
+      text: 'الأسئلة والاستفسارات',
+      interactive: { type: 'button_reply', button_reply: { id: 'ZAHYA_MENU:INQUIRY', title: 'الأسئلة' } },
+    });
+    assert.equal(inqRes.status, 200);
+
+    const handoffs = await loadDmHandoffsForStore(db, SAMPLE_SALON.slug);
+    const waHandoff = handoffs.find((h) => h.threadId === 'thr_wa_client_1');
+    assert.ok(waHandoff);
+    assert.equal(waHandoff.platform, 'whatsapp');
+
+    const staffReplyRes = await handleAdminDmHandoffRoutes(
+      new Request(`https://www.zahya.tech/api/admin/dm-handoffs/${waHandoff.id}/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'أهلاً سلمى! نرحب بكِ في صالون MELANIN ✨' }),
+      }),
+      env,
+      proOwnerAuth as never,
+      `/api/admin/dm-handoffs/${waHandoff.id}/reply`,
+      'POST',
+      async () => {},
+    );
+    assert.equal(staffReplyRes?.status, 200);
+    assert.equal(dmMessages.some((m) => m.sender_role === 'staff' && m.thread_id === 'thr_wa_client_1'), true);
+
+    // 7. Admin confirms booking -> Auto QR Check-In Pass sends native WhatsApp cta_url button
+    const prevCountQr = zernioRequests.length;
+    const qrConfirmRes = await sendInstagramQrPassOnConfirmIfLinked(db, {
+      apiKey: env.ZERNIO_API_KEY,
+      provider: { id: SAMPLE_SALON.id, slug: SAMPLE_SALON.slug, name: SAMPLE_SALON.name },
+      booking: {
+        id: 'bk_wa_confirm_2',
+        ig_sender_id: '201099988877',
+        service_summary: HAIR_SERVICE.title,
+        booking_date: '2026-12-31',
+        start_time: '16:00',
+        end_time: '17:00',
+        qr_token: 'qr_wa_auto_pass_2',
+        booking_status: 'confirmed',
+        deposit_status: 'verified',
+        client_name: 'Salma',
+      },
+      previousBookingStatus: 'pending',
+      previousDepositStatus: 'pending_review',
+      origin: 'https://www.zahya.tech',
+    });
+    assert.equal(qrConfirmRes.sent, true);
+    const qrReq = zernioRequests.slice(prevCountQr).find((r) => r.url.includes('/thr_wa_client_1/messages'));
+    assert.ok(qrReq);
+    const qrInteractive = qrReq.body.interactive as { type: string; action?: { parameters?: { url: string } } };
+    assert.equal(qrInteractive.type, 'cta_url');
+    assert.match(qrInteractive.action?.parameters?.url || '', /\/check-in\/qr_wa_auto_pass_2$/);
+
+    // 8. Check buildWhatsAppZernioBodies quickReplies > 3 converts cleanly into WhatsApp list message
+    const listBodies = buildWhatsAppZernioBodies('acc_saha_wa', {
+      text: 'اختر اليوم:',
+      quickReplies: [
+        { title: 'السبت', payload: 'D1' },
+        { title: 'الأحد', payload: 'D2' },
+        { title: 'الإثنين', payload: 'D3' },
+        { title: 'الثلاثاء', payload: 'D4' },
+      ],
+    });
+    assert.equal((listBodies[0].interactive as { type: string }).type, 'list');
+    assert.equal(conversations.some((c) => c.platform === 'whatsapp' && c.store_slug === SAMPLE_SALON.slug), true);
+
+    // 9. Disconnecting WhatsApp keeps Instagram connected
+    const waDiscRes = await handleMerchantZernioRoutes(
+      new Request('https://www.zahya.tech/api/integrations/zernio/disconnect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: 'whatsapp' }),
+      }),
+      env,
+      proOwnerAuth as never,
+      '/api/integrations/zernio/disconnect',
+      'POST',
+      'https://www.zahya.tech',
+      async () => {},
+    );
+    assert.equal(waDiscRes?.status, 200);
+    assert.equal(connections.find((c) => c.id === 'zc_saha_ig')?.status, 'connected');
   } finally {
     globalThis.fetch = origFetch;
   }

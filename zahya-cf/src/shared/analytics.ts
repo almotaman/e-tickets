@@ -133,6 +133,18 @@ export function classifyTrafficSource(params: {
 
   if (igHint === 'story' || utmSrc === 'ig_story' || exp === 'ig_story') return 'ig_story';
   if (igHint === 'comment' || utmSrc === 'ig_comment' || exp === 'ig_comment') return 'ig_comment';
+  if (
+    exp === 'wa_dm' ||
+    utmSrc === 'wa_dm' ||
+    utmSrc === 'whatsapp_dm' ||
+    exp === 'whatsapp' ||
+    utmSrc === 'whatsapp' ||
+    utmSrc === 'wa' ||
+    ref.includes('whatsapp.com') ||
+    ref === 'wa.me'
+  ) {
+    return exp === 'wa_dm' || utmSrc === 'wa_dm' || utmSrc === 'whatsapp_dm' ? 'wa_dm' : 'whatsapp';
+  }
   if (params.hasIgToken || utmSrc === 'ig_dm' || utmSrc === 'instagram_dm' || exp === 'ig_dm') return 'ig_dm';
   if (
     exp === 'ig_bio' ||
@@ -143,9 +155,6 @@ export function classifyTrafficSource(params: {
     ref.endsWith('instagram.com')
   ) {
     return 'ig_bio';
-  }
-  if (exp === 'whatsapp' || utmSrc === 'whatsapp' || utmSrc === 'wa' || ref.includes('whatsapp.com') || ref === 'wa.me') {
-    return 'whatsapp';
   }
   if (exp === 'facebook' || utmSrc === 'facebook' || utmSrc === 'fb' || ref.includes('facebook.com') || ref.includes('fb.com')) {
     return 'facebook';
@@ -178,6 +187,7 @@ const SOURCE_LABELS: Record<string, { en: string; ar: string }> = {
   ig_story: { en: 'Instagram Story Reply', ar: 'رد على ستوري إنستغرام' },
   ig_comment: { en: 'Instagram Comment-to-DM', ar: 'تعليق إنستغرام (Comment-to-DM)' },
   ig_dm: { en: 'Instagram DM Bot', ar: 'رسائل إنستغرام الآلية (DM)' },
+  wa_dm: { en: 'WhatsApp Business Bot', ar: 'رسائل واتساب الآلية' },
   ig_bio: { en: 'Instagram Bio / Link', ar: 'بايو / رابط إنستغرام' },
   directory: { en: 'Zahya Directory', ar: 'دليل زاهية' },
   whatsapp: { en: 'WhatsApp Share', ar: 'واتساب' },
