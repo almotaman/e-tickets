@@ -1,5 +1,6 @@
 import { ArrowRight, CheckCircle2, Store, Ticket } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { beginTrackedPage, trackZahyaEvent } from '../lib/tracking.ts';
 import { ScopedSignInCard, ScopedSignUpCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { CurrencyPicker } from '../components/CurrencyControls.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
@@ -54,6 +55,15 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    beginTrackedPage({
+      scope: 'onboarding',
+      eventType: 'signup_view',
+      stepName: 'signup_start',
+      targetLabel: 'Signup & Onboarding',
+    });
+  }, []);
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
@@ -65,8 +75,15 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, whatsappNumber, businessType, currencyMode }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { provider?: { slug?: string }; error?: string };
       if (!res.ok) throw new Error(data.error || 'Could not create your booking page.');
+      trackZahyaEvent({
+        eventType: 'store_created',
+        stepName: 'store_created',
+        scope: 'onboarding',
+        storeSlug: data.provider?.slug || '',
+        targetLabel: name.trim(),
+      });
       navigate('/admin');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Setup failed.');

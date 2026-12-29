@@ -23,6 +23,13 @@ import {
   selectBestIgRule,
   suggestOfferBundleDefaults,
 } from './igGrowth.ts';
+import {
+  classifyTrafficSource,
+  detectDeviceType,
+  formatAnalyticsSourceLabel,
+  sanitizeAnalyticsRange,
+  sanitizeMetaPixelId,
+} from './analytics.ts';
 import { hasDisjointPortfolioCurrencies, parsePortfolioServiceIds, resolveBookablePortfolioServices } from './portfolioLinks.ts';
 import { buildBookingWhatsAppMessage } from './whatsappMessage.ts';
 import type { Booking, Provider, PublicStaffMember, Service } from './types.ts';
@@ -493,5 +500,28 @@ test('Offers & Packages helpers compute savings, bundle totals, expiry, and IG G
   ]);
   assert.equal(sanitizedIbs.length, 4);
   assert.equal(sanitizedIbs[1].payloadKey, buildIceBreakerPayload('offer', sanitizedIbs[1].id, 'ofr_1'));
+});
+
+test('analytics attribution, device detection, range normalization, and strict Meta Pixel validation', () => {
+  assert.equal(classifyTrafficSource({ igSourceHint: 'story' }), 'ig_story');
+  assert.equal(classifyTrafficSource({ igSourceHint: 'comment' }), 'ig_comment');
+  assert.equal(classifyTrafficSource({ hasIgToken: true }), 'ig_dm');
+  assert.equal(classifyTrafficSource({ referrerHost: 'l.instagram.com' }), 'ig_bio');
+  assert.equal(classifyTrafficSource({ utmSource: 'bazaar_qr' }), 'bazaar_qr');
+  assert.equal(classifyTrafficSource({ isInternalDirectoryReferrer: true }), 'directory');
+  assert.equal(classifyTrafficSource({}), 'direct');
+  assert.match(formatAnalyticsSourceLabel('ig_story', 'en'), /Story Reply/);
+
+  assert.equal(detectDeviceType('Mozilla/5.0 Instagram 310.0'), 'ig_webview');
+  assert.equal(detectDeviceType('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)'), 'mobile');
+  assert.equal(detectDeviceType('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'desktop');
+
+  assert.equal(sanitizeAnalyticsRange('30d'), '30d');
+  assert.equal(sanitizeAnalyticsRange('bogus'), '7d');
+
+  assert.deepEqual(sanitizeMetaPixelId(' 123456789012345 '), { ok: true, value: '123456789012345' });
+  assert.deepEqual(sanitizeMetaPixelId(''), { ok: true, value: '' });
+  assert.equal(sanitizeMetaPixelId('<script>alert(1)</script>').ok, false);
+  assert.equal(sanitizeMetaPixelId('12345').ok, false);
 });
 

@@ -39,6 +39,9 @@ import {
   handleSuperadminProRoutes,
   loadAllProUpgradeRequests,
 } from './proPlanWorker.ts';
+import { loadStoreAnalytics, loadSuperadminAnalytics, recordAnalyticsEvents } from './analytics.ts';
+import { sanitizeMetaPixelId } from '../shared/analytics.ts';
+import { handleSuperadminRequest } from './superadmin.ts';
 import { mapBookingRow, mapProviderRow, mapServiceRow, type BookingRow, type ProviderRow, type ServiceRow } from './db.ts';
 import { evaluateReceiptAgainstBooking } from './receiptVision.ts';
 import {
@@ -180,6 +183,7 @@ function createInMemoryZernioDb(seed: {
   const proUpgradeRequests: Array<Record<string, unknown>> = [];
   const igAutomationRules: Array<Record<string, unknown>> = [];
   const igIceBreakers: Array<Record<string, unknown>> = [];
+  const analyticsEvents: Array<Record<string, unknown>> = [];
 
   function findTable(name: string): Array<Record<string, unknown>> | null {
     if (name === 'providers') return providers as unknown as Array<Record<string, unknown>>;
@@ -194,6 +198,7 @@ function createInMemoryZernioDb(seed: {
     if (name === 'pro_upgrade_requests') return proUpgradeRequests;
     if (name === 'ig_automation_rules') return igAutomationRules;
     if (name === 'ig_ice_breakers') return igIceBreakers;
+    if (name === 'analytics_events') return analyticsEvents;
     return null;
   }
 
@@ -370,6 +375,62 @@ function createInMemoryZernioDb(seed: {
                     if (norm.includes('is_active = 1') && Number(r.is_active ?? 1) !== 1) return false;
                     return true;
                   }) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM analytics_events WHERE store_slug = ? AND created_at >=')) {
+                return {
+                  results: analyticsEvents
+                    .filter((e) => e.store_slug === params[0] && String(e.created_at) >= String(params[1]))
+                    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM analytics_events WHERE created_at >=')) {
+                return {
+                  results: analyticsEvents
+                    .filter((e) => String(e.created_at) >= String(params[0]))
+                    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM bookings WHERE provider_id = ? AND created_at >=')) {
+                return {
+                  results: bookings
+                    .filter((b) => b.provider_id === params[0] && String(b.created_at) >= String(params[1]))
+                    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM bookings WHERE created_at >=')) {
+                return {
+                  results: bookings
+                    .filter((b) => String(b.created_at) >= String(params[0]))
+                    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM providers ORDER BY created_at DESC')) {
+                return {
+                  results: [...providers].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) as unknown as T[],
+                };
+              }
+              if (norm.includes('SELECT provider_id, COUNT(*) AS cnt FROM services')) {
+                const counts = new Map<string, number>();
+                for (const s of services) {
+                  if (Number(s.is_active) === 1) {
+                    counts.set(s.provider_id, (counts.get(s.provider_id) || 0) + 1);
+                  }
+                }
+                return {
+                  results: [...counts.entries()].map(([provider_id, cnt]) => ({ provider_id, cnt })) as unknown as T[],
+                };
+              }
+              if (norm.includes("SELECT store_slug FROM zernio_connections WHERE status = 'connected'")) {
+                return {
+                  results: connections
+                    .filter((c) => c.status === 'connected')
+                    .map((c) => ({ store_slug: c.store_slug })) as unknown as T[],
+                };
+              }
+              if (norm.includes('FROM pro_upgrade_requests WHERE created_at >=')) {
+                return {
+                  results: proUpgradeRequests.filter((r) => String(r.created_at) >= String(params[0])) as unknown as T[],
                 };
               }
               if (norm.includes('FROM ig_ice_breakers WHERE store_slug = ?')) {
@@ -685,6 +746,13 @@ function createInMemoryZernioDb(seed: {
         },
       };
     },
+    async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+      const results = [];
+      for (const s of stmts) {
+        results.push(await s.run());
+      }
+      return results;
+    },
   } as unknown as D1Database;
 
   return {
@@ -702,6 +770,7 @@ function createInMemoryZernioDb(seed: {
     proUpgradeRequests,
     igAutomationRules,
     igIceBreakers,
+    analyticsEvents,
   };
 }
 
@@ -8058,6 +8127,314 @@ test('Comment auto-reply status notes never mention Zernio or technical webhook 
     },
   );
   assert.equal(receivedSyncFlag, true);
+});
+
+test('Pixel tracking records first-party events, gates Pro store insights cleanly, and builds Superadmin SaaS + Exit funnels', async () => {
+  const freeStore: ProviderRow = {
+    ...RASHMA_SALON,
+    id: 'prv_an_free',
+    slug: 'free-studio',
+    name: 'Free Studio',
+    plan_tier: 'free',
+    pro_expires_at: '',
+    created_at: '2026-12-28T08:00:00.000Z',
+  };
+  const proStore: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_an_pro',
+    slug: 'pro-studio',
+    name: 'Pro Studio',
+    plan_tier: 'pro',
+    pro_expires_at: '2027-01-30T00:00:00.000Z',
+    meta_pixel_id: '987654321012345',
+    created_at: '2026-12-28T09:00:00.000Z',
+  };
+
+  const { db, bookings, igAutomationRules, analyticsEvents } = createInMemoryZernioDb({
+    providers: [freeStore, proStore],
+    services: [
+      { ...HAIR_SERVICE, id: 'svc_an_1', provider_id: 'prv_an_pro', title: 'Silk Press' },
+    ],
+    connections: [
+      {
+        id: 'zc_an_pro',
+        store_slug: 'pro-studio',
+        zernio_profile_id: 'prof_an',
+        zernio_account_id: 'acc_an',
+        ig_handle: 'prostudio',
+        status: 'connected',
+        connected_at: '2026-12-28T09:10:00.000Z',
+        updated_at: '2026-12-28T09:10:00.000Z',
+      },
+    ],
+  });
+
+  igAutomationRules.push({
+    id: 'igr_an_1',
+    provider_id: 'prv_an_pro',
+    store_slug: 'pro-studio',
+    rule_name: 'Story Promo',
+    trigger_type: 'story_reply',
+    match_mode: 'contains',
+    keywords: 'عرض',
+    linked_offer_id: 'svc_an_1',
+    reply_dm_text: 'hi',
+    public_comment_reply: '',
+    cta_button_label: 'Book',
+    priority: 5,
+    is_active: 1,
+    trigger_count: 14,
+    last_triggered_at: '2026-12-28T12:00:00.000Z',
+    created_at: '2026-12-28T09:15:00.000Z',
+    updated_at: '2026-12-28T12:00:00.000Z',
+  });
+
+  bookings.push(
+    {
+      id: 'bk_an_1',
+      provider_id: 'prv_an_pro',
+      service_id: 'svc_an_1',
+      service_ids: 'svc_an_1',
+      service_summary: 'Silk Press',
+      client_name: 'Salma',
+      client_whatsapp: '01011112222',
+      booking_date: '2026-12-29',
+      start_time: '12:00',
+      end_time: '13:00',
+      location_mode: 'studio',
+      client_address: '',
+      total_price: 800,
+      deposit_required: 200,
+      currency: 'EGP',
+      receipt_url: '',
+      deposit_status: 'unpaid',
+      booking_status: 'confirmed',
+      qr_token: 'qr_an_1',
+      qr_status: 'active',
+      notes: '',
+      ig_sender_id: 'ig_u_1',
+      ig_username: 'salma_ig',
+      source_channel: 'ig_story',
+      utm_campaign: 'december_launch',
+      created_at: '2026-12-28T11:30:00.000Z',
+    },
+    {
+      id: 'bk_an_free_1',
+      provider_id: 'prv_an_free',
+      service_id: 'svc_f',
+      service_ids: 'svc_f',
+      service_summary: 'Piercing',
+      client_name: 'Mona',
+      client_whatsapp: '01033334444',
+      booking_date: '2026-12-29',
+      start_time: '14:00',
+      end_time: '14:30',
+      location_mode: 'studio',
+      client_address: '',
+      total_price: 450,
+      deposit_required: 0,
+      currency: 'EGP',
+      receipt_url: '',
+      deposit_status: 'unpaid',
+      booking_status: 'confirmed',
+      qr_token: 'qr_an_f1',
+      qr_status: 'active',
+      notes: '',
+      source_channel: 'direct',
+      created_at: '2026-12-28T12:00:00.000Z',
+    },
+  );
+
+  // Bot user agent should be ignored unless Instagram webview
+  const botReq = new Request('https://www.zahya.tech/api/track', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'user-agent': 'Googlebot/2.1' },
+  });
+  const botOut = await recordAnalyticsEvents(botReq, db, {
+    events: [{ sessionId: 's_bot', scope: 'platform', eventType: 'page_view', stepName: 'home_view' }],
+  });
+  assert.equal(botOut.recorded, 0);
+
+  // Real user journeys: converted Story session + abandoned Receipt session + Merchant Bazaar QR signup session
+  const realReq = new Request('https://www.zahya.tech/api/track', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'user-agent': 'Mozilla/5.0 Instagram 310.0' },
+  });
+  const recOut = await recordAnalyticsEvents(
+    realReq,
+    db,
+    {
+      events: [
+        {
+          sessionId: 's_bazaar_1',
+          visitorId: 'v_bazaar_1',
+          scope: 'platform',
+          eventType: 'page_view',
+          stepName: 'home_view',
+          pagePath: '/',
+          utmSource: 'bazaar_qr',
+          utmCampaign: 'december_launch',
+          timestamp: '2026-12-28T08:40:00.000Z',
+        },
+        {
+          sessionId: 's_bazaar_1',
+          visitorId: 'v_bazaar_1',
+          scope: 'onboarding',
+          eventType: 'signup_view',
+          stepName: 'signup_start',
+          pagePath: '/signup',
+          utmSource: 'bazaar_qr',
+          utmCampaign: 'december_launch',
+          timestamp: '2026-12-28T08:41:00.000Z',
+        },
+        {
+          sessionId: 's_bazaar_1',
+          visitorId: 'v_bazaar_1',
+          scope: 'onboarding',
+          eventType: 'store_created',
+          stepName: 'store_created',
+          storeSlug: 'pro-studio',
+          targetLabel: 'Pro Studio',
+          utmSource: 'bazaar_qr',
+          utmCampaign: 'december_launch',
+          timestamp: '2026-12-28T08:43:00.000Z',
+        },
+        {
+          sessionId: 's_story_win',
+          visitorId: 'v_win',
+          storeSlug: 'pro-studio',
+          scope: 'store',
+          eventType: 'page_view',
+          stepName: 'store_visit',
+          pagePath: '/pro-studio',
+          igSourceHint: 'story',
+          hasIgToken: true,
+          utmCampaign: 'december_launch',
+          timestamp: '2026-12-28T11:25:00.000Z',
+        },
+        {
+          sessionId: 's_story_win',
+          visitorId: 'v_win',
+          storeSlug: 'pro-studio',
+          scope: 'store',
+          eventType: 'service_select',
+          stepName: 'service_view',
+          targetLabel: 'Silk Press',
+          igSourceHint: 'story',
+          timestamp: '2026-12-28T11:26:00.000Z',
+        },
+        {
+          sessionId: 's_story_win',
+          visitorId: 'v_win',
+          storeSlug: 'pro-studio',
+          scope: 'store',
+          eventType: 'booking_complete',
+          stepName: 'booking_complete',
+          targetLabel: 'Silk Press',
+          igSourceHint: 'story',
+          timestamp: '2026-12-28T11:30:00.000Z',
+        },
+        {
+          sessionId: 's_drop_receipt',
+          visitorId: 'v_drop',
+          storeSlug: 'pro-studio',
+          scope: 'store',
+          eventType: 'page_view',
+          stepName: 'store_visit',
+          pagePath: '/pro-studio',
+          sourceChannel: 'ig_bio',
+          timestamp: '2026-12-28T12:00:00.000Z',
+        },
+        {
+          sessionId: 's_drop_receipt',
+          visitorId: 'v_drop',
+          storeSlug: 'pro-studio',
+          scope: 'store',
+          eventType: 'booking_open',
+          stepName: 'booking_open',
+          targetLabel: 'Silk Press',
+          sourceChannel: 'ig_bio',
+          timestamp: '2026-12-28T12:00:20.000Z',
+        },
+        {
+          sessionId: 's_drop_receipt',
+          visitorId: 'v_drop',
+          storeSlug: 'pro-studio',
+          scope: 'store',
+          eventType: 'booking_details',
+          stepName: 'booking_details',
+          sourceChannel: 'ig_bio',
+          timestamp: '2026-12-28T12:01:00.000Z',
+        },
+        {
+          sessionId: 's_drop_receipt',
+          visitorId: 'v_drop',
+          storeSlug: 'pro-studio',
+          scope: 'store',
+          eventType: 'page_exit',
+          stepName: 'booking_details',
+          pagePath: '/pro-studio',
+          durationMs: 65000,
+          scrollPct: 80,
+          sourceChannel: 'ig_bio',
+          timestamp: '2026-12-28T12:01:05.000Z',
+        },
+        {
+          sessionId: 's_free_visit',
+          visitorId: 'v_free',
+          storeSlug: 'free-studio',
+          scope: 'store',
+          eventType: 'page_view',
+          stepName: 'store_visit',
+          pagePath: '/free-studio',
+          timestamp: '2026-12-28T11:50:00.000Z',
+        },
+      ],
+    },
+    '2026-12-28T12:05:00.000Z',
+  );
+  assert.equal(recOut.recorded, 11);
+  assert.equal(analyticsEvents.length, 11);
+
+  const nowRef = new Date('2026-12-28T20:00:00.000Z');
+  const freeAnalytics = await loadStoreAnalytics(db, mapProviderRow(freeStore), '7d', nowRef);
+  assert.equal(freeAnalytics.isPro, false);
+  assert.equal(freeAnalytics.basic.totalViews, 1);
+  assert.equal(freeAnalytics.basic.totalBookings, 1);
+  assert.equal(freeAnalytics.proInsights, null);
+
+  const proAnalytics = await loadStoreAnalytics(db, mapProviderRow(proStore), '7d', nowRef);
+  assert.equal(proAnalytics.isPro, true);
+  assert.equal(proAnalytics.metaPixelId, '987654321012345');
+  assert.equal(proAnalytics.basic.totalViews, 2);
+  assert.equal(proAnalytics.basic.totalBookings, 1);
+  assert.ok(proAnalytics.proInsights);
+  assert.equal(proAnalytics.proInsights!.igAutomationRoi.ruleTriggers, 14);
+  assert.equal(proAnalytics.proInsights!.igAutomationRoi.igBookings, 1);
+  assert.equal(proAnalytics.proInsights!.exitSteps[0]?.exits, 1);
+  assert.match(proAnalytics.proInsights!.exitSteps[0]?.stepName || '', /Name & Phone/);
+  assert.ok(proAnalytics.proInsights!.trafficSources.some((s) => s.sourceChannel === 'ig_story' && s.bookings === 1));
+  assert.equal(proAnalytics.proInsights!.devices[0]?.deviceType, 'ig_webview');
+
+  const superAnalytics = await loadSuperadminAnalytics(db, '30d', '', nowRef);
+  assert.equal(superAnalytics.kpis.storeSignups, 2);
+  assert.equal(superAnalytics.kpis.totalBookings, 2);
+  assert.equal(superAnalytics.kpis.activeProStores, 1);
+  assert.ok(superAnalytics.utmCampaigns.some((c) => c.campaign === 'december_launch'));
+  assert.equal(superAnalytics.saasOnboardingFunnel.find((s) => s.key === 'store_created')?.count, 2);
+  assert.equal(superAnalytics.saasOnboardingFunnel.find((s) => s.key === 'connected_ig')?.count, 1);
+
+  // Verify /api/superadmin/analytics requires superadmin auth (no Clerk token -> 401)
+  const deniedSuperRes = await handleSuperadminRequest(
+    new Request('https://www.zahya.tech/api/superadmin/analytics', { method: 'GET' }),
+    { DB: db },
+    '/api/superadmin/analytics',
+    'GET',
+    async () => {},
+  );
+  assert.equal(deniedSuperRes.status, 401);
+
+  assert.equal(sanitizeMetaPixelId('abc<script>').ok, false);
 });
 
 

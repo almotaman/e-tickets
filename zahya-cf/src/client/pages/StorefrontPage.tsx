@@ -14,7 +14,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { MyBookingsPanel } from '../components/MyBookingsPanel.tsx';
 import { DownloadQrButton, GuestQrWarningFlag, QrCodeBox } from '../components/QrCodeBox.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
@@ -25,6 +25,14 @@ import { fetchWithClerk } from '../lib/clerk.ts';
 import { getCopy, readSavedLang, saveLang, type UiLang } from '../lib/i18n.ts';
 import { optimizeImageForUpload } from '../lib/optimizeImage.ts';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
+import {
+  beginTrackedPage,
+  captureOrReadAttribution,
+  syncStoreMetaPixel,
+  trackStoreMetaPixelEvent,
+  trackZahyaEvent,
+} from '../lib/tracking.ts';
+import { isProviderProActive } from '../../shared/proPlan.ts';
 import { shouldShowGuestQrWarning } from '../../shared/passUi.ts';
 import {
   computeMultiServiceQuote,
@@ -177,6 +185,30 @@ export function StorefrontPage({
           setServices(loadedServices);
           setOffers(loadedOffers);
           setStaff(data.staff ?? []);
+          const storePro = isProviderProActive(data.provider);
+          syncStoreMetaPixel(data.provider.metaPixelId, storePro);
+          const viewedSvc = serviceId ? allCatalog.find((s) => s.id === serviceId) : undefined;
+          beginTrackedPage({
+            storeSlug: data.provider.slug,
+            scope: 'store',
+            stepName: viewedSvc ? 'service_view' : 'store_visit',
+            targetLabel: viewedSvc ? viewedSvc.title : data.provider.name,
+          });
+          if (viewedSvc) {
+            trackZahyaEvent({
+              eventType: 'service_view',
+              stepName: 'service_view',
+              storeSlug: data.provider.slug,
+              scope: 'store',
+              targetId: viewedSvc.id,
+              targetLabel: viewedSvc.title,
+            });
+            trackStoreMetaPixelEvent(data.provider.metaPixelId, storePro, 'ViewContent', {
+              content_name: viewedSvc.title,
+              content_ids: [viewedSvc.id],
+              content_type: 'product',
+            });
+          }
           const initial = readInitialServiceSelectionFromUrl();
           if (initial.svcIds.length > 0) {
             const validIds = initial.svcIds.filter((id) => allCatalog.some((s) => s.id === id));
@@ -267,9 +299,24 @@ export function StorefrontPage({
   const accentStyle = { '--accent': provider.accentColor || '#8b5e68' } as React.CSSProperties;
 
   function toggleService(svc: Service) {
-    setSelectedIds((prev) =>
-      prev.includes(svc.id) ? prev.filter((id) => id !== svc.id) : prev.length >= 10 ? prev : [...prev, svc.id],
-    );
+    setSelectedIds((prev) => {
+      if (prev.includes(svc.id)) return prev.filter((id) => id !== svc.id);
+      if (prev.length >= 10) return prev;
+      trackZahyaEvent({
+        eventType: 'service_select',
+        stepName: 'service_view',
+        storeSlug: provider!.slug,
+        scope: 'store',
+        targetId: svc.id,
+        targetLabel: svc.title,
+      });
+      trackStoreMetaPixelEvent(provider!.metaPixelId, isProviderProActive(provider!), 'ViewContent', {
+        content_name: svc.title,
+        content_ids: [svc.id],
+        content_type: 'product',
+      });
+      return [...prev, svc.id];
+    });
   }
 
   const detailService = serviceId ? allCatalog.find((s) => s.id === serviceId) : undefined;
@@ -409,6 +456,14 @@ export function StorefrontPage({
             onBack={() => navigate(storeBaseHref)}
             onToggleSelect={() => toggleService(detailService)}
             onBookNow={() => {
+              trackZahyaEvent({
+                eventType: 'service_select',
+                stepName: 'service_view',
+                storeSlug: provider.slug,
+                scope: 'store',
+                targetId: detailService.id,
+                targetLabel: detailService.title,
+              });
               setSelectedIds((prev) =>
                 prev.includes(detailService.id)
                   ? prev
@@ -923,6 +978,36 @@ function BookingModal({
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState<Booking | null>(null);
   const [igAutoQrQueued, setIgAutoQrQueued] = useState(false);
+  const storeProActive = isProviderProActive(provider);
+  const detailsTrackedRef = useRef(false);
+  const slotTrackedRef = useRef(false);
+
+  useEffect(() => {
+    trackZahyaEvent({
+      eventType: 'booking_open',
+      stepName: 'booking_open',
+      storeSlug: provider.slug,
+      scope: 'store',
+      targetLabel: services.map((s) => s.title).join(' + '),
+    });
+    trackStoreMetaPixelEvent(provider.metaPixelId, storeProActive, 'InitiateCheckout', {
+      num_items: services.length,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!detailsTrackedRef.current && clientName.trim().length >= 2 && clientWhatsapp.trim().length >= 6) {
+      detailsTrackedRef.current = true;
+      trackZahyaEvent({
+        eventType: 'booking_details',
+        stepName: 'booking_details',
+        storeSlug: provider.slug,
+        scope: 'store',
+        targetLabel: services.map((s) => s.title).join(' + '),
+      });
+    }
+  }, [clientName, clientWhatsapp, provider.slug, services]);
 
   useEffect(() => {
     const fullName = user?.fullName?.trim();
@@ -1003,6 +1088,18 @@ function BookingModal({
       if (igContextToken.trim()) {
         fd.set('igContextToken', igContextToken.trim());
       }
+      const attr = captureOrReadAttribution();
+      fd.set('sourceChannel', attr.sourceChannel);
+      if (attr.utmCampaign) {
+        fd.set('utmCampaign', attr.utmCampaign);
+      }
+      trackZahyaEvent({
+        eventType: 'booking_submit',
+        stepName: receiptFile ? 'booking_receipt' : 'booking_details',
+        storeSlug: provider.slug,
+        scope: 'store',
+        targetLabel: quote.titlesSummary,
+      });
       if (receiptFile) {
         const compressed = await optimizeImageForUpload(receiptFile);
         fd.set('receipt', compressed, compressed.name);
@@ -1036,6 +1133,20 @@ function BookingModal({
           // Ignore BroadcastChannel restriction.
         }
       }
+      trackZahyaEvent({
+        eventType: 'booking_complete',
+        stepName: 'booking_complete',
+        storeSlug: provider.slug,
+        scope: 'store',
+        targetId: data.booking.id,
+        targetLabel: data.booking.serviceSummary,
+        meta: { total: data.booking.totalPrice, currency: data.booking.currency },
+      });
+      trackStoreMetaPixelEvent(provider.metaPixelId, storeProActive, 'Purchase', {
+        value: data.booking.totalPrice,
+        currency: data.booking.currency,
+        content_name: data.booking.serviceSummary,
+      });
       setConfirmed(data.booking);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Booking failed.');
@@ -1346,7 +1457,19 @@ function BookingModal({
                       <button
                         key={slot.startTime}
                         type="button"
-                        onClick={() => setSelectedTime(slot.startTime)}
+                        onClick={() => {
+                          setSelectedTime(slot.startTime);
+                          if (!slotTrackedRef.current) {
+                            slotTrackedRef.current = true;
+                            trackZahyaEvent({
+                              eventType: 'booking_datetime',
+                              stepName: 'booking_datetime',
+                              storeSlug: provider.slug,
+                              scope: 'store',
+                              targetLabel: `${date} ${slot.startTime}`,
+                            });
+                          }
+                        }}
                         className={`min-h-11 rounded-lg border py-2 text-xs font-semibold tabular-nums transition ${
                           selectedTime === slot.startTime
                             ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
@@ -1447,8 +1570,18 @@ function BookingModal({
                   accept="image/*"
                   className="sr-only"
                   onChange={(e) => {
-                    setReceiptFile(e.target.files?.[0] ?? null);
+                    const nextFile = e.target.files?.[0] ?? null;
+                    setReceiptFile(nextFile);
                     setError('');
+                    if (nextFile) {
+                      trackZahyaEvent({
+                        eventType: 'booking_receipt',
+                        stepName: 'booking_receipt',
+                        storeSlug: provider.slug,
+                        scope: 'store',
+                        targetLabel: nextFile.name,
+                      });
+                    }
                   }}
                 />
               </label>

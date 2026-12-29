@@ -106,6 +106,7 @@ export interface Provider {
   greetingFollowupMinutes?: number;
   planTier?: PlanTier;
   proExpiresAt?: string;
+  metaPixelId?: string;
   offersHomeService: boolean;
   openHour: number;
   closeHour: number;
@@ -184,6 +185,8 @@ export interface Booking {
   cancelledAt?: string;
   cancelledBy?: 'client' | 'admin' | '';
   cancellationReason?: string;
+  sourceChannel?: string;
+  utmCampaign?: string;
   createdAt: string;
   providerName?: string;
   providerSlug?: string;
@@ -492,4 +495,122 @@ export interface IgGrowthStateResponse {
   webhookStatusNote: string;
   rules: IgAutomationRule[];
   iceBreakers: IgIceBreakerItem[];
+}
+
+export interface AnalyticsFunnelStep {
+  key: string;
+  label: string;
+  count: number;
+  pctOfStart: number;
+  dropOffFromPrevPct: number;
+}
+
+export interface AnalyticsSourceStat {
+  sourceChannel: string;
+  label: string;
+  views: number;
+  visitors: number;
+  bookings: number;
+  conversionPct: number;
+  revenueByCurrency: Record<string, number>;
+}
+
+export interface AnalyticsClickStat {
+  targetLabel: string;
+  eventType: string;
+  clicks: number;
+}
+
+export interface AnalyticsExitStat {
+  stepName: string;
+  pagePath: string;
+  exits: number;
+  avgDurationMs: number;
+  avgScrollPct: number;
+}
+
+export interface AnalyticsSessionSummary {
+  sessionId: string;
+  storeSlug: string;
+  sourceChannel: string;
+  utmCampaign: string;
+  deviceType: string;
+  country: string;
+  city: string;
+  startedAt: string;
+  lastStep: string;
+  converted: boolean;
+  totalDurationMs: number;
+  maxScrollPct: number;
+  events: Array<{
+    eventType: string;
+    stepName: string;
+    targetLabel: string;
+    offsetSeconds: number;
+  }>;
+}
+
+export interface AdminAnalyticsResponse {
+  range: string;
+  isPro: boolean;
+  metaPixelId: string;
+  basic: {
+    totalViews: number;
+    uniqueVisitors: number;
+    totalBookings: number;
+    confirmedBookings: number;
+    cancelledBookings: number;
+    conversionRatePct: number;
+    revenueByCurrency: Record<string, number>;
+    topBookedServices: Array<{ title: string; count: number; revenue: number; currency: string }>;
+    dailySeries: Array<{ date: string; views: number; bookings: number }>;
+  };
+  proInsights: {
+    trafficSources: AnalyticsSourceStat[];
+    bookingFunnel: AnalyticsFunnelStep[];
+    topClicks: AnalyticsClickStat[];
+    exitSteps: AnalyticsExitStat[];
+    devices: Array<{ deviceType: string; sessions: number; bookings: number }>;
+    locations: Array<{ label: string; sessions: number }>;
+    igAutomationRoi: {
+      activeRules: number;
+      ruleTriggers: number;
+      igBookings: number;
+      igRevenueByCurrency: Record<string, number>;
+    };
+    recentSessions: AnalyticsSessionSummary[];
+  } | null;
+}
+
+export interface SuperadminAnalyticsResponse {
+  range: string;
+  kpis: {
+    totalViews: number;
+    uniqueVisitors: number;
+    storeSignups: number;
+    activeProStores: number;
+    totalBookings: number;
+    completedBookingsRatePct: number;
+    gmvByCurrency: Record<string, number>;
+    estimatedMonthlyProEgp: number;
+  };
+  saasOnboardingFunnel: AnalyticsFunnelStep[];
+  platformCustomerFunnel: AnalyticsFunnelStep[];
+  trafficSources: AnalyticsSourceStat[];
+  utmCampaigns: Array<{ campaign: string; source: string; views: number; signups: number; bookings: number }>;
+  storeBreakdown: Array<{
+    slug: string;
+    name: string;
+    planTier: string;
+    views: number;
+    bookingStarts: number;
+    bookings: number;
+    conversionPct: number;
+    topExitStep: string;
+  }>;
+  clickHotspots: AnalyticsClickStat[];
+  exitHotspots: AnalyticsExitStat[];
+  devices: Array<{ deviceType: string; sessions: number; bookings: number }>;
+  locations: Array<{ label: string; sessions: number }>;
+  recentSessions: AnalyticsSessionSummary[];
 }

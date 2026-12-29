@@ -50,6 +50,7 @@ export interface ProviderRow {
   greeting_followup_minutes?: number;
   plan_tier?: string;
   pro_expires_at?: string;
+  meta_pixel_id?: string;
   offers_home_service: number;
   open_hour: number;
   close_hour: number;
@@ -129,6 +130,8 @@ export interface BookingRow {
   cancelled_at?: string;
   cancelled_by?: string;
   cancellation_reason?: string;
+  source_channel?: string;
+  utm_campaign?: string;
   created_at: string;
   provider_name?: string;
   provider_slug?: string;
@@ -205,6 +208,7 @@ export function mapProviderRow(row: ProviderRow): Provider {
         : Math.max(0, Math.min(1440, Math.round(Number(row.greeting_followup_minutes) || 0))),
     planTier: row.plan_tier === 'pro' ? 'pro' : 'free',
     proExpiresAt: row.pro_expires_at || '',
+    metaPixelId: row.meta_pixel_id || '',
     offersHomeService: Boolean(row.offers_home_service),
     openHour: Number(row.open_hour) || 10,
     closeHour: Number(row.close_hour) || 22,
@@ -359,6 +363,8 @@ export function mapBookingRow(row: BookingRow): Booking {
       | 'admin'
       | '',
     cancellationReason: row.cancellation_reason || '',
+    ...(row.source_channel ? { sourceChannel: row.source_channel } : {}),
+    ...(row.utm_campaign ? { utmCampaign: row.utm_campaign } : {}),
     createdAt: row.created_at,
     ...(row.provider_name ? { providerName: row.provider_name } : {}),
     ...(row.provider_slug ? { providerSlug: row.provider_slug } : {}),

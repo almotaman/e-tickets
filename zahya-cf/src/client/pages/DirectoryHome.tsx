@@ -5,6 +5,7 @@ import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { SignUpPromptModal } from '../components/SignUpPromptModal.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
+import { beginTrackedPage, trackZahyaEvent } from '../lib/tracking.ts';
 import { BUSINESS_VERTICALS, readSavedLang } from '../lib/i18n.ts';
 import { formatCurrencyModeLabel } from '../../shared/pricing.ts';
 import {
@@ -29,8 +30,24 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
   const [typeFilter, setTypeFilter] = useState('all');
 
   useEffect(() => {
+    beginTrackedPage({
+      scope: 'platform',
+      stepName: 'home_view',
+      targetLabel: 'Zahya Home',
+    });
+  }, []);
+
+  useEffect(() => {
     applySiteDocumentMeta(siteConfig);
   }, [siteConfig]);
+
+  useEffect(() => {
+    beginTrackedPage({
+      scope: 'platform',
+      stepName: 'home_view',
+      targetLabel: 'Zahya Home',
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -48,6 +65,14 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
   }, []);
 
   useEffect(() => {
+    beginTrackedPage({
+      scope: 'platform',
+      stepName: 'home_view',
+      targetLabel: 'Zahya Home',
+    });
+  }, []);
+
+  useEffect(() => {
     const onPop = () => setActiveTab(readDirectoryTabFromUrl());
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -60,6 +85,14 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
       window.history.pushState({}, '', targetUrl);
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  useEffect(() => {
+    beginTrackedPage({
+      scope: 'platform',
+      stepName: 'home_view',
+      targetLabel: 'Zahya Home',
+    });
   }, []);
 
   useEffect(() => {
@@ -130,6 +163,13 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
                 href="/signup"
                 onClick={(e) => {
                   e.preventDefault();
+                  trackZahyaEvent({
+                    eventType: 'cta_click',
+                    stepName: 'home_view',
+                    scope: 'platform',
+                    targetId: 'header_signup_mobile',
+                    targetLabel: siteConfig.headerCtaLabel || 'Create Store',
+                  });
                   navigate('/signup');
                 }}
                 className="whitespace-nowrap rounded-lg bg-ink px-2.5 py-1.5 text-xs font-medium text-white"
@@ -188,6 +228,13 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
               href="/signup"
               onClick={(e) => {
                 e.preventDefault();
+                trackZahyaEvent({
+                  eventType: 'cta_click',
+                  stepName: 'home_view',
+                  scope: 'platform',
+                  targetId: 'header_signup_desktop',
+                  targetLabel: siteConfig.headerCtaLabel || 'Create Store',
+                });
                 navigate('/signup');
               }}
               className="whitespace-nowrap rounded-lg bg-ink px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-stone-800"
@@ -303,6 +350,14 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
                 href={`/${prov.slug}`}
                 onClick={(e) => {
                   e.preventDefault();
+                  trackZahyaEvent({
+                    eventType: 'cta_click',
+                    stepName: 'home_view',
+                    scope: 'platform',
+                    storeSlug: prov.slug,
+                    targetId: prov.id,
+                    targetLabel: `Open Store: ${prov.name}`,
+                  });
                   navigate(`/${prov.slug}`);
                 }}
                 className="group flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-stone-200/80 bg-white p-4 transition-colors hover:border-stone-400 sm:p-5"

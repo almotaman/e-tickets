@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   ArrowLeft,
+  BarChart3,
   CheckCircle2,
   Crown,
   ExternalLink,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ScopedSignInCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
+import { SuperadminAnalyticsTab } from '../components/SuperadminAnalyticsTab.tsx';
 import { SuperadminSiteEditor } from '../components/SuperadminSiteEditor.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { DEFAULT_PRO_BILLING_SETTINGS, proPaymentMethodLabel } from '../../shared/proPlan.ts';
@@ -37,7 +39,7 @@ import type {
   SuperadminStoreSummary,
 } from '../../shared/types.ts';
 
-type SuperTab = 'home' | 'stores' | 'site' | 'upgrades' | 'team';
+type SuperTab = 'home' | 'analytics' | 'stores' | 'site' | 'upgrades' | 'team';
 
 export function SuperadminDashboard({ navigate }: { navigate: (to: string) => void }) {
   const { isLoaded, isSignedIn, getToken, signOutScope, user } = useScopedAuth();
@@ -483,6 +485,7 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
           {(
             [
               ['home', 'Home', LayoutDashboard, 0],
+              ['analytics', 'Analytics', BarChart3, 0],
               ['stores', `Stores (${data.stats.totalStores})`, Store, 0],
               ['site', 'Site Editor', Palette, 0],
               ['upgrades', 'Pro Upgrades', Crown, data.stats.proUpgradesWaiting],
@@ -685,6 +688,11 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
               </div>
             </section>
           </>
+        )}
+
+        {/* ANALYTICS TAB */}
+        {tab === 'analytics' && (
+          <SuperadminAnalyticsTab stores={data.stores} authedFetch={apiFetch} onError={setError} />
         )}
 
         {/* STORES TAB */}

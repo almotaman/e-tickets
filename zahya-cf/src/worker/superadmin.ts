@@ -1,4 +1,5 @@
 import { auditZernioLiveState, disconnectZernioAccountByAdmin, type ZernioEnv } from './zernio.ts';
+import { loadSuperadminAnalytics } from './analytics.ts';
 import { mapProviderRow, type ProviderRow } from './db.ts';
 import { verifyClerkRequest } from './clerkAuth.ts';
 import { storeUploadedImageInD1 } from './media.ts';
@@ -152,6 +153,16 @@ export async function handleSuperadminRequest(
       },
       403,
     );
+  }
+
+  if (path === '/api/superadmin/analytics' && method === 'GET') {
+    const reqUrl = new URL(request.url);
+    const report = await loadSuperadminAnalytics(
+      env.DB,
+      reqUrl.searchParams.get('range'),
+      reqUrl.searchParams.get('storeSlug'),
+    );
+    return json(report);
   }
 
   if (path === '/api/superadmin/overview' && method === 'GET') {

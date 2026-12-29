@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   Bot,
   CalendarDays,
   Check,
@@ -31,6 +32,7 @@ import {
   type ManualBookingInput,
   type ManualBookingResult,
 } from '../components/AdminScheduleCalendar.tsx';
+import { AdminAnalyticsTab } from '../components/AdminAnalyticsTab.tsx';
 import { AdminOffersTab } from '../components/AdminOffersTab.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
@@ -64,7 +66,7 @@ import type {
   StoreTeamMember,
 } from '../../shared/types.ts';
 
-type Tab = 'bookings' | 'services' | 'offers' | 'portfolio' | 'team' | 'instagram' | 'ai' | 'settings';
+type Tab = 'bookings' | 'analytics' | 'services' | 'offers' | 'portfolio' | 'team' | 'instagram' | 'ai' | 'settings';
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export function AdminDashboard({ navigate }: { navigate: (to: string) => void }) {
@@ -294,6 +296,9 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     const items: Array<[Tab, string, typeof CalendarDays]> = [];
     if (can('view_schedule') || can('manage_bookings')) {
       items.push(['bookings', `Schedule (${activeBookingsCount})`, CalendarDays]);
+    }
+    if (can('manage_settings')) {
+      items.push(['analytics', 'Analytics', BarChart3]);
     }
     if (can('manage_services')) {
       items.push(['services', `Services (${services.length})`, Scissors]);
@@ -703,6 +708,21 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             onResumeDmHandoff={resumeDmHandoff}
             onSendDmHandoffReply={sendDmHandoffReply}
             onRedeemQr={redeemQrToken}
+          />
+        )}
+
+        {tab === 'analytics' && can('manage_settings') && (
+          <AdminAnalyticsTab
+            provider={provider}
+            isPro={isProviderProActive(provider)}
+            adminFetch={adminFetch}
+            onOpenUpgrade={() => navigate('/admin/upgrade?feature=analytics')}
+            onSaved={async (msg) => {
+              setNotice(msg);
+              broadcastLiveChange();
+              await load({ silent: true });
+            }}
+            onError={setError}
           />
         )}
 
@@ -1609,6 +1629,7 @@ function SettingsTab({
   const [studioMapsUrl, setStudioMapsUrl] = useState(provider.studioMapsUrl);
   const [whatsappNumber, setWhatsappNumber] = useState(provider.whatsappNumber);
   const [instagramHandle, setInstagramHandle] = useState(provider.instagramHandle);
+  const [metaPixelId, setMetaPixelId] = useState(provider.metaPixelId || '');
   const [instapayHandle, setInstapayHandle] = useState(provider.instapayHandle);
   const [vodafoneCashNumber, setVodafoneCashNumber] = useState(provider.vodafoneCashNumber);
   const [bankakAccount, setBankakAccount] = useState(provider.bankakAccount);
@@ -1638,6 +1659,7 @@ function SettingsTab({
           studioMapsUrl,
           whatsappNumber,
           instagramHandle,
+          ...(isProviderProActive(provider) ? { metaPixelId } : {}),
           instapayHandle,
           vodafoneCashNumber,
           bankakAccount,
@@ -1706,6 +1728,18 @@ function SettingsTab({
       <div>
         <label className="field-label">Instagram Username</label>
         <input value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value)} className="field-input" />
+      </div>
+      <div>
+        <label className="field-label">
+          Meta Pixel ID {!isProviderProActive(provider) ? '(Pro)' : '(Optional)'}
+        </label>
+        <input
+          value={metaPixelId}
+          onChange={(e) => setMetaPixelId(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
+          disabled={!isProviderProActive(provider)}
+          placeholder={isProviderProActive(provider) ? '123456789012345' : 'Upgrade to Pro to enable'}
+          className="field-input disabled:bg-stone-50 disabled:text-stone-400"
+        />
       </div>
       <div>
         <label className="field-label">InstaPay Handle</label>

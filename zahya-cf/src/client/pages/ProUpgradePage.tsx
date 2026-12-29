@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
+import { beginTrackedPage, trackZahyaEvent } from '../lib/tracking.ts';
 import { optimizeImageForUpload } from '../lib/optimizeImage.ts';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import {
@@ -98,6 +99,15 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
   }, [adminFetch, isLoaded, isSignedIn, navigate]);
 
   useEffect(() => {
+    beginTrackedPage({
+      scope: 'upgrade',
+      eventType: 'upgrade_view',
+      stepName: 'upgrade_view',
+      targetLabel: featureHint || 'pro_upgrade',
+    });
+  }, [featureHint]);
+
+  useEffect(() => {
     void loadUpgradeState();
   }, [loadUpgradeState]);
 
@@ -146,6 +156,12 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
       if (!res.ok) {
         throw new Error(payload.error || 'Could not submit upgrade request.');
       }
+      trackZahyaEvent({
+        eventType: 'upgrade_submit',
+        stepName: 'upgrade_submit',
+        scope: 'upgrade',
+        targetLabel: paymentMethod,
+      });
       setReceiptUrl('');
       setSenderReference('');
       setNotes('');

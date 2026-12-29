@@ -24,12 +24,16 @@ import {
   sanitizeParsedAiExtraction,
 } from '../src/worker/dmBookingBot.ts';
 import { handleAdminCreateManualBookingRoute } from '../src/worker/index.ts';
+import { loadStoreAnalytics, loadSuperadminAnalytics, recordAnalyticsEvents } from '../src/worker/analytics.ts';
+import { sanitizeMetaPixelId } from '../src/shared/analytics.ts';
+import { mapProviderRow } from '../src/worker/db.ts';
 import {
   checkAndSyncZernioCommentWebhook,
   computeZernioSignature,
   extractStoryReplyFromObjects,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
+  handleAdminIgGrowthRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
   sendInstagramBookingSubmittedAckIfLinked,
@@ -113,6 +117,7 @@ const media = [];
 const messageTemplates = [];
 const igAutomationRules = [];
 const igIceBreakers = [];
+const analyticsEvents = [];
 const webhookEvents = new Set();
 const turnLeases = new Map();
 const outboundReplies = [];
@@ -192,9 +197,7 @@ function evalSimpleSqlExpr(expr, consumed, currentRow) {
 const db = {
   prepare(sql) {
     const norm = sql.replace(/\s+/g, ' ').trim();
-    return {
-      bind(...params) {
-        return {
+    const makeRunner = (params) => ({
           async first() {
             if (norm.includes('FROM dm_conversations c JOIN zernio_connections zc') && norm.includes('WHERE c.store_slug = ? AND c.sender_id = ?')) {
               const connectedIds = new Set(
@@ -317,6 +320,37 @@ const db = {
             }
             if (norm.includes('FROM services WHERE provider_id = ?')) {
               return { results: services.filter((s) => s.provider_id === params[0] && s.is_active === 1) };
+            }
+            if (norm.includes('FROM analytics_events WHERE store_slug = ? AND created_at >=')) {
+              return {
+                results: analyticsEvents
+                  .filter((e) => e.store_slug === params[0] && String(e.created_at) >= String(params[1]))
+                  .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))),
+              };
+            }
+            if (norm.includes('FROM analytics_events WHERE created_at >=')) {
+              return {
+                results: analyticsEvents
+                  .filter((e) => String(e.created_at) >= String(params[0]))
+                  .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))),
+              };
+            }
+            if (norm.includes('FROM bookings WHERE provider_id = ? AND created_at >=')) {
+              return {
+                results: bookings
+                  .filter((b) => b.provider_id === params[0] && String(b.created_at) >= String(params[1]))
+                  .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))),
+              };
+            }
+            if (norm.includes('FROM bookings WHERE created_at >=')) {
+              return {
+                results: bookings
+                  .filter((b) => String(b.created_at) >= String(params[0]))
+                  .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))),
+              };
+            }
+            if (norm.includes('FROM providers ORDER BY created_at DESC')) {
+              return { results: [...providers] };
             }
             if (norm.includes('FROM ig_automation_rules WHERE store_slug = ?')) {
               return {
@@ -458,7 +492,9 @@ const db = {
                         ? igAutomationRules
                         : tableName === 'ig_ice_breakers'
                           ? igIceBreakers
-                          : null;
+                          : tableName === 'analytics_events'
+                            ? analyticsEvents
+                            : null;
               if (targetList) {
                 const { inner: colsInner, endIdx: colsEnd } = extractParenBlock(norm, insertMatch[0].length - 1);
                 const cols = splitTopLevel(colsInner, ',');
@@ -534,9 +570,18 @@ const db = {
             }
             return { success: true, meta: { changes: 1 } };
           },
-        };
+        });
+    return {
+      ...makeRunner([]),
+      bind(...params) {
+        return makeRunner(params);
       },
     };
+  },
+  async batch(stmts) {
+    const out = [];
+    for (const s of stmts) out.push(await s.run());
+    return out;
   },
 };
 
@@ -2014,4 +2059,58 @@ const guardedVerify = sanitizeParsedAiExtraction(
 );
 assert.equal(guardedVerify.date_hint, null);
 console.log('[PASS] 32. Story Reply fallback & zero today-date hallucination on "عرض" verified');
+
+// 33. Verify first-party Pixel tracking, Free vs Pro Store Analytics gating, and Meta Pixel validation
+assert.equal(sanitizeMetaPixelId('123456789012345').ok, true);
+assert.equal(sanitizeMetaPixelId('bad<script>').ok, false);
+const trackRes = await recordAnalyticsEvents(
+  new Request('https://www.zahya.tech/api/track', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'user-agent': 'Mozilla/5.0 Instagram 310.0' },
+  }),
+  db,
+  {
+    events: [
+      {
+        sessionId: 'sess_verify_1',
+        visitorId: 'vis_verify_1',
+        storeSlug: STORE_SLUG,
+        scope: 'store',
+        eventType: 'page_view',
+        stepName: 'store_visit',
+        igSourceHint: 'story',
+        timestamp: '2026-12-28T10:00:00.000Z',
+      },
+      {
+        sessionId: 'sess_verify_1',
+        visitorId: 'vis_verify_1',
+        storeSlug: STORE_SLUG,
+        scope: 'store',
+        eventType: 'page_exit',
+        stepName: 'booking_details',
+        durationMs: 42000,
+        scrollPct: 75,
+        timestamp: '2026-12-28T10:00:42.000Z',
+      },
+    ],
+  },
+  '2026-12-28T10:01:00.000Z',
+);
+assert.equal(trackRes.recorded, 2);
+const storeReport = await loadStoreAnalytics(
+  db,
+  mapProviderRow({ ...providers[0], plan_tier: 'pro', pro_expires_at: '2027-02-01T00:00:00.000Z', meta_pixel_id: '123456789012345' }),
+  '30d',
+  new Date('2026-12-28T15:00:00.000Z'),
+);
+assert.equal(storeReport.isPro, true);
+assert.ok(storeReport.basic.totalViews >= 1);
+assert.ok(storeReport.proInsights && storeReport.proInsights.exitSteps.length >= 1);
+console.log('[PASS] 33. First-party Pixel events, Store Pro Analytics & Meta Pixel validation verified');
+
+// 34. Verify Superadmin Business Analytics computes funnels & click/exit hotspots cleanly
+const superReport = await loadSuperadminAnalytics(db, '30d', '', new Date('2026-12-28T15:00:00.000Z'));
+assert.ok(superReport.saasOnboardingFunnel.length >= 6);
+assert.ok(superReport.exitHotspots.length >= 1);
+console.log('[PASS] 34. Superadmin Business Analytics funnel & session inspector verified');
 

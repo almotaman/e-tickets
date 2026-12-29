@@ -43,6 +43,9 @@ import {
   type ServiceRow,
 } from './db.ts';
 import { cleanIgSafeText, isOfferExpired } from '../shared/igGrowth.ts';
+import { classifyTrafficSource, sanitizeMetaPixelId, sanitizeUtmTag } from '../shared/analytics.ts';
+import { isProviderProActive } from '../shared/proPlan.ts';
+import { loadStoreAnalytics, recordAnalyticsEvents } from './analytics.ts';
 import { isValidImageUrlInput, storeUploadedImageInD1 } from './media.ts';
 import type { WorkersAiBinding } from './receiptVision.ts';
 import {
@@ -235,6 +238,12 @@ export default {
         return json({ config });
       }
 
+      if (path === '/api/track' && method === 'POST') {
+        const body = await readJsonBody(request);
+        const result = await recordAnalyticsEvents(request, env.DB, body);
+        return json(result);
+      }
+
       // 2. Cached Media Serve (/api/media/:id)
       const mediaMatch = /^\/api\/media\/([A-Za-z0-9_-]{8,64})$/.exec(path);
       if (mediaMatch && method === 'GET') {
@@ -412,6 +421,8 @@ export default {
         let requestedCurrency: CurrencyCode | undefined;
         let requestedStaffId = 'any';
         let igContextToken = '';
+        let rawSourceChannel = '';
+        let rawUtmCampaign = '';
         let receiptFile: File | null = null;
 
         if (contentType.includes('multipart/form-data')) {
@@ -427,6 +438,8 @@ export default {
           notes = String(fd.get('notes') ?? '').trim();
           requestedStaffId = String(fd.get('staffMemberId') ?? 'any').trim() || 'any';
           igContextToken = String(fd.get('igContextToken') ?? '').trim();
+          rawSourceChannel = String(fd.get('sourceChannel') ?? '').trim();
+          rawUtmCampaign = String(fd.get('utmCampaign') ?? '').trim();
           const ccy = cleanCurrencyCode(fd.get('currency'));
           requestedCurrency = ccy || undefined;
           const fileEntry = fd.get('receipt');
@@ -444,6 +457,8 @@ export default {
           notes = String(body.notes ?? '').trim();
           requestedStaffId = String(body.staffMemberId ?? 'any').trim() || 'any';
           igContextToken = String(body.igContextToken ?? '').trim();
+          rawSourceChannel = String(body.sourceChannel ?? '').trim();
+          rawUtmCampaign = String(body.utmCampaign ?? '').trim();
           const ccy = cleanCurrencyCode(body.currency);
           requestedCurrency = ccy || undefined;
         }
@@ -611,6 +626,11 @@ export default {
               { expectedStoreSlug: provider.slug },
             )
           : null;
+        const attributedSource = classifyTrafficSource({
+          explicitChannel: rawSourceChannel,
+          hasIgToken: Boolean(verifiedIg),
+        });
+        const attributedCampaign = sanitizeUtmTag(rawUtmCampaign, 64);
         const createdAt = new Date().toISOString();
 
         await env.DB.prepare(
@@ -619,8 +639,9 @@ export default {
             client_name, client_whatsapp, booking_date, start_time, end_time,
             location_mode, client_address, total_price, deposit_required, currency,
             receipt_url, deposit_status, booking_status, qr_token, qr_status, notes,
-            ig_sender_id, ig_username, staff_member_id, staff_member_name, staff_assignment_mode, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'active', ?, ?, ?, ?, ?, ?, ?)`,
+            ig_sender_id, ig_username, staff_member_id, staff_member_name, staff_assignment_mode,
+            source_channel, utm_campaign, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
           .bind(
             bookingId,
@@ -649,6 +670,8 @@ export default {
             assignedStaffId,
             assignedStaffName,
             staffAssignmentMode,
+            attributedSource,
+            attributedCampaign,
             createdAt,
           )
           .run();
@@ -955,6 +978,18 @@ export default {
           return json({ syncVersion });
         }
 
+        if (path === '/api/admin/analytics' && method === 'GET') {
+          if (!hasStorePermission(auth, 'manage_settings')) {
+            return json({ error: 'Missing permission to view store analytics.' }, 403);
+          }
+          const report = await loadStoreAnalytics(
+            env.DB,
+            mapProviderRow(authedProvider),
+            url.searchParams.get('range'),
+          );
+          return json(report);
+        }
+
         if (path === '/api/admin/dashboard' && method === 'GET') {
           await purgeExpiredCancelledBookings(env.DB, authedProvider.id);
           await processDueGreetingFollowups(env.DB, {
@@ -1153,6 +1188,24 @@ export default {
                 [...new Set(body.serviceCategories.map((v) => String(v).trim()).filter(Boolean))].slice(0, 20),
               )
             : authedProvider.service_categories;
+          let metaPixelId = authedProvider.meta_pixel_id || '';
+          if (body.metaPixelId !== undefined) {
+            const pixelCheck = sanitizeMetaPixelId(body.metaPixelId);
+            if (!pixelCheck.ok) {
+              return json({ error: pixelCheck.error }, 400);
+            }
+            if (pixelCheck.value && !isProviderProActive(mapProviderRow(authedProvider))) {
+              return json(
+                {
+                  error: 'Zahya Pro is required to connect a custom Meta Pixel.',
+                  code: 'pro_required',
+                  upgradeUrl: '/admin/upgrade?feature=analytics',
+                },
+                402,
+              );
+            }
+            metaPixelId = pixelCheck.value;
+          }
 
           await env.DB.prepare(
             `UPDATE providers SET
@@ -1160,7 +1213,7 @@ export default {
               studio_address = ?, studio_maps_url = ?, whatsapp_number = ?, instagram_handle = ?,
               instapay_handle = ?, vodafone_cash_number = ?, bankak_account = ?,
               currency_mode = ?, deposit_percent = ?, require_deposit_receipt = ?, dm_menu_mode = ?, greeting_followup_minutes = ?, offers_home_service = ?,
-              open_hour = ?, close_hour = ?, working_days = ?, service_categories = ?,
+              open_hour = ?, close_hour = ?, working_days = ?, service_categories = ?, meta_pixel_id = ?,
               sync_version = COALESCE(sync_version, 1) + 1
              WHERE id = ?`,
           )
@@ -1187,6 +1240,7 @@ export default {
               closeHour,
               workingDays,
               serviceCategories,
+              metaPixelId,
               authedProvider.id,
             )
             .run();
