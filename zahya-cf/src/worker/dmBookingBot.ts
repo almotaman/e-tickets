@@ -2050,7 +2050,7 @@ export function buildGreetingMenuStructuredReply(opts: {
 
   const promptBody = sliceSafeUnicode(intro, 600);
   const fallbackText = sliceSafeUnicode(
-    bookingUrl
+    useDirectUrlButton && bookingUrl
       ? `${intro}\n\n🔗 ${buttons[0].title}:\n${bookingUrl}\n\n2️⃣ ${buttons[1].title}\n3️⃣ ${buttons[2].title}`
       : `${intro}\n\n1️⃣ ${buttons[0].title}\n2️⃣ ${buttons[1].title}\n3️⃣ ${buttons[2].title}`,
     900,
@@ -2462,7 +2462,14 @@ function matchMenuOptionText(text: string): 'BOOK' | 'INQUIRY' | 'CANCEL' | null
     .replace(/\s+/g, ' ')
     .trim();
   if (!norm) return null;
-  if (norm === '1' || norm.includes('عرض الاسعار و الحجز') || norm.includes('الاسعار والحجز') || norm === 'prices booking') {
+  if (
+    norm === '1' ||
+    norm.includes('عرض الاسعار و الحجز') ||
+    norm.includes('الاسعار والحجز') ||
+    norm.includes('احجز الان') ||
+    norm === 'prices booking' ||
+    norm === 'book now'
+  ) {
     return 'BOOK';
   }
   if (
@@ -3104,14 +3111,17 @@ async function processIncomingDmBookingCore(
   const buttonTemplates =
     buttonLang === lang ? storeTemplates : await loadDmTemplatesForStoreLang(db, provider.slug, buttonLang);
 
-  // Also match customized button labels if Zernio falls back to plain-text button clicks
+  // Also match customized (or default) button labels if a messaging gateway sends plain-text button clicks
   let customMenuShortcut: 'BOOK' | 'INQUIRY' | 'CANCEL' | null = null;
   if (convo.state === 'awaiting_menu' && cleanText) {
     const cleanNorm = normalizeArabicText(cleanText).trim();
     const cmp = (v?: string) => (v ? normalizeArabicText(v).trim() : '');
-    if (cleanNorm && cmp(buttonTemplates.btn_book) === cleanNorm) customMenuShortcut = 'BOOK';
-    else if (cleanNorm && cmp(buttonTemplates.btn_inquiry) === cleanNorm) customMenuShortcut = 'INQUIRY';
-    else if (cleanNorm && cmp(buttonTemplates.btn_cancel) === cleanNorm) customMenuShortcut = 'CANCEL';
+    const bookDefault = DM_TEMPLATE_SPECS.btn_book.defaults[buttonLang];
+    const inqDefault = DM_TEMPLATE_SPECS.btn_inquiry.defaults[buttonLang];
+    const cxlDefault = DM_TEMPLATE_SPECS.btn_cancel.defaults[buttonLang];
+    if (cleanNorm && cmp(buttonTemplates.btn_book || bookDefault) === cleanNorm) customMenuShortcut = 'BOOK';
+    else if (cleanNorm && cmp(buttonTemplates.btn_inquiry || inqDefault) === cleanNorm) customMenuShortcut = 'INQUIRY';
+    else if (cleanNorm && cmp(buttonTemplates.btn_cancel || cxlDefault) === cleanNorm) customMenuShortcut = 'CANCEL';
   }
 
   // Rapid-DM cooldown coalescing (<=3.5s after our last reply): prevent stacked menus/duplicate prompts

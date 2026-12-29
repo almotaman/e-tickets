@@ -9097,23 +9097,45 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     assert.equal(gWaRes.status, 200);
     const greetCall = zernioRequests.find((r) => r.url.includes('/thr_wa_client_1/messages'));
     assert.ok(greetCall);
-    const greetInteractive = greetCall.body.interactive as {
-      type: string;
-      action?: { buttons?: Array<{ type: string; reply?: { id: string; title: string } }> };
-    };
-    assert.equal(greetInteractive.type, 'button');
-    assert.equal(greetInteractive.action?.buttons?.length, 3);
-    assert.equal(greetInteractive.action?.buttons?.[0]?.reply?.id, 'ZAHYA_MENU:BOOK');
-    assert.equal(greetInteractive.action?.buttons?.[1]?.reply?.id, 'ZAHYA_MENU:INQUIRY');
-    assert.equal(greetInteractive.action?.buttons?.[2]?.reply?.id, 'ZAHYA_MENU:CANCEL');
+    assert.equal(greetCall.body.interactive, undefined);
+    const greetButtons = greetCall.body.buttons as Array<{ type: string; title: string; payload: string }>;
+    assert.equal(Array.isArray(greetButtons), true);
+    assert.equal(greetButtons.length, 3);
+    assert.equal(greetButtons[0]?.payload, 'ZAHYA_MENU:BOOK');
+    assert.equal(greetButtons[1]?.payload, 'ZAHYA_MENU:INQUIRY');
+    assert.equal(greetButtons[2]?.payload, 'ZAHYA_MENU:CANCEL');
 
-    // Tap Book Now quick reply -> immediately emits WhatsApp cta_url booking link with dm_ch=whatsapp
+    // Tap Book Now quick reply via Zernio's metadata.interactiveId -> emits WhatsApp cta_url booking link with dm_ch=whatsapp
     const beforeBookCount = zernioRequests.length;
-    const bookTapRes = await sendWaWebhook('evt_wa_msg_2', {
-      id: 'mw_2',
-      text: 'احجز الآن',
-      interactive: { type: 'button_reply', button_reply: { id: 'ZAHYA_MENU:BOOK', title: 'احجز الآن' } },
+    const bodyBookStr = JSON.stringify({
+      id: 'evt_wa_msg_2',
+      event: 'message.received',
+      account: { id: 'acc_saha_wa', platform: 'whatsapp' },
+      message: {
+        id: 'mw_2',
+        conversationId: 'thr_wa_client_1',
+        platform: 'whatsapp',
+        direction: 'incoming',
+        sender: { id: '201099988877', phoneNumber: '+201099988877', name: 'Salma' },
+        text: 'احجز الآن ✨',
+      },
+      metadata: {
+        interactiveType: 'button_reply',
+        interactiveId: 'ZAHYA_MENU:BOOK',
+      },
     });
+    const bookSig = await computeZernioSignature(bodyBookStr, 'whsec_wa_test');
+    const bookTapRes = await handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-zernio-signature': bookSig },
+        body: bodyBookStr,
+      }),
+      env,
+      'https://www.zahya.tech',
+      async () => {},
+      { nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 720, nowIso: '2026-12-29T10:01:00.000Z' } },
+    );
     assert.equal(bookTapRes.status, 200);
     const bookLinkReq = zernioRequests.slice(beforeBookCount).find((r) => r.url.includes('/thr_wa_client_1/messages'));
     assert.ok(bookLinkReq);
@@ -9142,8 +9164,8 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     assert.equal(cancelTapRes.status, 200);
     const cancelMatchReq = zernioRequests.slice(beforeCancelCount).find((r) => r.url.includes('/thr_wa_client_1/messages'));
     assert.ok(cancelMatchReq);
-    const cancelBtns = (cancelMatchReq.body.interactive as { action?: { buttons?: Array<{ reply?: { id: string } }> } }).action?.buttons ?? [];
-    assert.equal(cancelBtns.some((b) => (b.reply?.id || '').includes('ZAHYA_CXL_ACT:CANCEL:bk_wa_lookup_1')), true);
+    const cancelBtns = (cancelMatchReq.body.buttons as Array<{ payload?: string; title?: string }>) ?? [];
+    assert.equal(cancelBtns.some((b) => (b.payload || '').includes('ZAHYA_CXL_ACT:CANCEL:bk_wa_lookup_1')), true);
 
     // 6. Inquiries handoff + Staff Reply succeeds concurrently while Instagram is STILL connected!
     const inqRes = await sendWaWebhook('evt_wa_msg_4', {
@@ -9201,7 +9223,18 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     assert.equal(qrInteractive.type, 'cta_url');
     assert.match(qrInteractive.action?.parameters?.url || '', /\/check-in\/qr_wa_auto_pass_2$/);
 
-    // 8. Check buildWhatsAppZernioBodies quickReplies > 3 converts cleanly into WhatsApp list message
+    // 8. Check buildWhatsAppZernioBodies quickReplies > 3 converts to WhatsApp list message & <=20 UTF-16 safety
+    const emojiCapBodies = buildWhatsAppZernioBodies('acc_saha_wa', {
+      text: 'Choose:',
+      buttons: [
+        { type: 'postback', title: '1234567890123456789🎉', payload: 'A' },
+        { type: 'postback', title: '1234567890123456789🎉', payload: 'B' },
+      ],
+    });
+    const capBtns = emojiCapBodies[0].buttons as Array<{ title: string; payload: string }>;
+    assert.equal(capBtns.every((b) => b.title.length <= 20), true);
+    assert.notEqual(capBtns[0].title, capBtns[1].title);
+
     const listBodies = buildWhatsAppZernioBodies('acc_saha_wa', {
       text: 'اختر اليوم:',
       quickReplies: [

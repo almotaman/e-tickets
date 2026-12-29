@@ -380,8 +380,13 @@ export async function sendZernioReplyDetailed(
   accountId: string,
   message: string,
   channel: DmChannelPlatform = 'instagram',
+  opts?: { linkPreview?: boolean },
 ): Promise<ZernioSendResult> {
   const platName = channel === 'whatsapp' ? 'WhatsApp' : 'Instagram';
+  const reqBody: Record<string, unknown> = { accountId, message };
+  if (opts?.linkPreview === false) {
+    reqBody.linkPreview = false;
+  }
   let res: { ok: boolean; status: number; data: Record<string, unknown> };
   try {
     res = await zernioFetchJson(
@@ -389,7 +394,7 @@ export async function sendZernioReplyDetailed(
       `/inbox/conversations/${encodeURIComponent(conversationId)}/messages`,
       {
         method: 'POST',
-        body: JSON.stringify({ accountId, message }),
+        body: JSON.stringify(reqBody),
       },
     );
   } catch (err) {
@@ -472,9 +477,23 @@ export async function sendZernioReply(
   return res.ok;
 }
 
+function sliceSafeUtf16(value: string, maxUnits: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxUnits) return trimmed;
+  let out = '';
+  for (const ch of Array.from(trimmed)) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out.trim();
+}
+
 /**
- * Formats structured Zahya bot payloads as official WhatsApp Cloud API `interactive` messages
- * (separating `cta_url` link bubbles from `button`/`list` quick replies per Meta's WhatsApp schema).
+ * Formats structured Zahya bot payloads for Zernio's WhatsApp Inbox API:
+ * - Up to 3 reply buttons use top-level `buttons` (Zernio rejects `interactive.type: "button"`,
+ *   converting top-level `buttons` to native WhatsApp Cloud API reply buttons).
+ * - Link actions use `interactive: { type: "cta_url", ... }`.
+ * - 4..10 quick options use `interactive: { type: "list", ... }`.
  */
 export function buildWhatsAppZernioBodies(
   accountId: string,
@@ -488,7 +507,7 @@ export function buildWhatsAppZernioBodies(
       action: {
         name: 'cta_url',
         parameters: {
-          display_text: sliceSafeUnicode(title.trim() || 'Open', 20),
+          display_text: sliceSafeUtf16(title.trim() || 'Open', 20),
           url,
         },
       },
@@ -498,22 +517,27 @@ export function buildWhatsAppZernioBodies(
   const makeReplyButtonsBody = (
     textBody: string,
     buttons: Array<{ title: string; payload?: string }>,
-  ): Record<string, unknown> => ({
-    accountId,
-    interactive: {
-      type: 'button',
-      body: { text: sliceSafeUnicode(textBody.trim() || 'Choose:', 1024) },
-      action: {
-        buttons: buttons.slice(0, 3).map((b, i) => ({
-          type: 'reply',
-          reply: {
-            id: sliceSafeUnicode(b.payload || b.title || `opt_${i + 1}`, 256),
-            title: sliceSafeUnicode(b.title.trim() || `Option ${i + 1}`, 20),
-          },
-        })),
-      },
-    },
-  });
+  ): Record<string, unknown> => {
+    const usedTitles = new Set<string>();
+    const cleanBtns = buttons.slice(0, 3).map((b, i) => {
+      let title = sliceSafeUtf16(b.title.trim() || `Option ${i + 1}`, 20) || `Option ${i + 1}`;
+      if (usedTitles.has(title)) {
+        const suffix = ` ${i + 1}`;
+        title = `${sliceSafeUtf16(title, Math.max(1, 20 - suffix.length))}${suffix}`;
+      }
+      usedTitles.add(title);
+      return {
+        type: 'postback',
+        title,
+        payload: sliceSafeUtf16((b.payload || b.title || `opt_${i + 1}`).trim(), 256),
+      };
+    });
+    return {
+      accountId,
+      message: sliceSafeUnicode(textBody.trim() || 'Choose:', 1024),
+      buttons: cleanBtns,
+    };
+  };
 
   if (payload.buttons && payload.buttons.length > 0) {
     const urlBtns = payload.buttons.filter((b) => b.type === 'url' && b.url);
@@ -553,9 +577,10 @@ export function buildWhatsAppZernioBodies(
             button: isArabic ? 'اختر' : 'Choose',
             sections: [
               {
+                title: isArabic ? 'الخيارات' : 'Options',
                 rows: payload.quickReplies.slice(0, 10).map((qr, i) => ({
-                  id: sliceSafeUnicode(qr.payload || qr.title || `row_${i + 1}`, 200),
-                  title: sliceSafeUnicode(qr.title.trim() || `Option ${i + 1}`, 24),
+                  id: sliceSafeUtf16(qr.payload || qr.title || `row_${i + 1}`, 200),
+                  title: sliceSafeUtf16(qr.title.trim() || `Option ${i + 1}`, 24),
                 })),
               },
             ],
@@ -684,6 +709,16 @@ export async function sendZernioStructuredMessage(
     }
     const textFallbackWa = (payload.fallbackText || payload.text || '').trim();
     if (textFallbackWa && firstFailure && (firstFailure.status === 400 || firstFailure.status === 422)) {
+      console.warn(
+        JSON.stringify({
+          level: 'warn',
+          event: 'zernio_wa_interactive_fallback_to_text',
+          accountId,
+          conversationId,
+          status: firstFailure.status,
+          error: extractZernioErrorMessage(firstFailure.data) || null,
+        }),
+      );
       const chunks = splitTextToMaxChars(textFallbackWa, 900);
       let lastRes: ZernioSendResult = {
         ok: true,
@@ -695,7 +730,9 @@ export async function sendZernioStructuredMessage(
         windowExpired: false,
       };
       for (const chunk of chunks) {
-        lastRes = await sendZernioReplyDetailed(apiKey, conversationId, accountId, chunk, 'whatsapp');
+        lastRes = await sendZernioReplyDetailed(apiKey, conversationId, accountId, chunk, 'whatsapp', {
+          linkPreview: false,
+        });
       }
       return lastRes;
     }
@@ -4449,7 +4486,9 @@ export async function handleZernioWebhook(
     const postbackPayload = String(
       msgMeta.postbackPayload ??
         msgMeta.quickReplyPayload ??
+        msgMeta.interactiveId ??
         msgMeta.interactiveReplyId ??
+        msgMeta.buttonPayload ??
         msgMeta.buttonId ??
         msgMeta.payload ??
         rawPostback.payload ??
@@ -4459,6 +4498,8 @@ export async function handleZernioWebhook(
     ).trim();
     const postbackTitle = String(
       msgMeta.postbackTitle ??
+        msgMeta.interactiveTitle ??
+        msgMeta.buttonTitle ??
         msgMeta.title ??
         rawPostback.title ??
         waBtnReply.title ??

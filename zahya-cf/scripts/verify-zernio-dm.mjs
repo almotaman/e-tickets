@@ -2325,8 +2325,11 @@ assert.equal(waGreetRes.status, 200);
 assert.equal(waOut.length, 1);
 assert.equal(waOut[0].channel, 'whatsapp');
 const waGreetBodies = buildWhatsAppZernioBodies(WA_ACC_ID, waOut[0].payload);
-assert.equal(waGreetBodies[0].interactive.type, 'button');
-assert.equal(waGreetBodies[0].interactive.action.buttons.length, 3);
+assert.equal(waGreetBodies[0].interactive, undefined);
+assert.equal(Array.isArray(waGreetBodies[0].buttons), true);
+assert.equal(waGreetBodies[0].buttons.length, 3);
+assert.equal(waGreetBodies[0].buttons[0].payload, 'ZAHYA_MENU:BOOK');
+assert.equal(waOut[0].payload.fallbackText?.includes('ig_t='), false);
 
 const waBookTapRes = await sendSigned(
   {
@@ -2339,9 +2342,9 @@ const waBookTapRes = await sendSigned(
       platform: 'whatsapp',
       direction: 'incoming',
       sender: { id: '201088899900', phoneNumber: '+201088899900', name: 'Nour' },
-      text: 'احجز الآن',
-      interactive: { type: 'button_reply', button_reply: { id: 'ZAHYA_MENU:BOOK', title: 'احجز الآن' } },
+      text: 'احجز الآن ✨',
     },
+    metadata: { interactiveType: 'button_reply', interactiveId: 'ZAHYA_MENU:BOOK' },
   },
   undefined,
   {
