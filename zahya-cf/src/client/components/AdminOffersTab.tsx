@@ -10,7 +10,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { FloatingSelectionToolbar, HoldToConfirmButton } from './MotionPrimitives.tsx';
 import { CurrencyPicker } from './CurrencyControls.tsx';
 import {
   computeOfferSavingsPercent,
@@ -73,6 +74,7 @@ export function AdminOffersTab({
   const [staffIds, setStaffIds] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const descRef = useRef<HTMLTextAreaElement | null>(null);
 
   const todayYmd = useMemo(() => cairoTodayYmd(), []);
   const activeCurrencies = useMemo(() => parseCurrencyMode(currencyMode, ['EGP']), [currencyMode]);
@@ -407,9 +409,15 @@ export function AdminOffersTab({
               />
             </div>
 
-            <div className="sm:col-span-2">
+            <div className="relative sm:col-span-2">
               <label className="field-label">Offer Details / What&apos;s Included</label>
+              <FloatingSelectionToolbar
+                textareaRef={descRef}
+                value={description}
+                onChangeValue={setDescription}
+              />
               <textarea
+                ref={descRef}
                 rows={2}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -622,13 +630,12 @@ export function AdminOffersTab({
                     >
                       {offer.isActive ? 'Pause' : 'Activate'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void remove(offer)}
-                      className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs text-rose-700 hover:bg-rose-50"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    <HoldToConfirmButton
+                      compact
+                      ariaLabel="Hold to delete offer"
+                      icon={<Trash2 size={13} />}
+                      onConfirm={() => remove(offer)}
+                    />
                   </div>
                 </div>
               </article>

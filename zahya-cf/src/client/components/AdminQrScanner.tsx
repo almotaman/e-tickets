@@ -1,5 +1,6 @@
 import { Camera, CheckCircle2, Flashlight, RefreshCw, SwitchCamera, TriangleAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { AnimatedEmptyTransition, SwipeActionRow, triggerParticleBurst } from './MotionPrimitives.tsx';
 import { formatCurrency } from '../../shared/pricing.ts';
 import type { Booking } from '../../shared/types.ts';
 
@@ -86,10 +87,25 @@ export function CheckedInQueuePanel({
   canManageBookings?: boolean;
 }) {
   const [completingId, setCompletingId] = useState('');
-  if (bookings.length === 0) return null;
+  const [showCaughtUp, setShowCaughtUp] = useState(false);
+  const prevLenRef = useRef(bookings.length);
 
-  async function handleComplete(bookingId: string) {
+  useEffect(() => {
+    const prev = prevLenRef.current;
+    prevLenRef.current = bookings.length;
+    if (prev > 0 && bookings.length === 0) {
+      setShowCaughtUp(true);
+      const t = window.setTimeout(() => setShowCaughtUp(false), 2400);
+      return () => window.clearTimeout(t);
+    }
+    if (bookings.length > 0) setShowCaughtUp(false);
+  }, [bookings.length]);
+
+  if (bookings.length === 0 && !showCaughtUp) return null;
+
+  async function handleComplete(bookingId: string, sourceEl?: HTMLElement | null) {
     if (!onMarkCompleted || completingId) return;
+    if (sourceEl) triggerParticleBurst(sourceEl, { color: '#10b981' });
     setCompletingId(bookingId);
     try {
       await onMarkCompleted(bookingId);
@@ -99,57 +115,74 @@ export function CheckedInQueuePanel({
   }
 
   return (
-    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
-      <div className="flex items-center gap-2 text-xs font-bold text-emerald-950">
-        <CheckCircle2 size={14} className="shrink-0 text-emerald-700" />
-        <span>Checked-In ({bookings.length})</span>
-      </div>
+    <AnimatedEmptyTransition
+      count={bookings.length}
+      empty={
+        <div className="flex items-center justify-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs font-semibold text-emerald-900">
+          <CheckCircle2 size={15} className="text-emerald-600" />
+          <span>You&apos;re all caught up — checked-in queue clear</span>
+        </div>
+      }
+    >
+      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+        <div className="flex items-center gap-2 text-xs font-bold text-emerald-950">
+          <CheckCircle2 size={14} className="shrink-0 text-emerald-700" />
+          <span>Checked-In ({bookings.length})</span>
+        </div>
 
-      <div className="space-y-1.5">
-        {bookings.map((bk, idx) => {
-          const isHighlighted = Boolean(highlightBookingId && highlightBookingId === bk.id);
-          const isCompleting = completingId === bk.id;
-          return (
-            <div
-              key={bk.id}
-              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white px-3 py-2 text-xs ${
-                isHighlighted ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-emerald-100'
-              }`}
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-emerald-100 text-[11px] font-bold text-emerald-900 tabular-nums">
-                  {idx + 1}
-                </span>
-                <div className="min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onSelectBooking?.(bk.id)}
-                    className="truncate font-semibold text-ink hover:underline"
-                  >
-                    {bk.clientName || 'Client'}
-                  </button>
-                  <p className="truncate text-[11px] text-stone-500 tabular-nums">
-                    {bk.serviceSummary} · {bk.startTime}–{bk.endTime}
-                    {bk.staffMemberName ? ` · ${bk.staffMemberName}` : ''}
-                  </p>
+        <div className="space-y-1.5">
+          {bookings.map((bk, idx) => {
+            const isHighlighted = Boolean(highlightBookingId && highlightBookingId === bk.id);
+            const isCompleting = completingId === bk.id;
+            return (
+              <SwipeActionRow
+                key={bk.id}
+                actionLabel="Complete"
+                actionIcon={<CheckCircle2 size={14} />}
+                actionTone="emerald"
+                disabled={!onMarkCompleted || !canManageBookings || Boolean(completingId)}
+                onAction={() => void handleComplete(bk.id)}
+                className={`rounded-xl border bg-white ${
+                  isHighlighted ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-emerald-100'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-emerald-100 text-[11px] font-bold text-emerald-900 tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => onSelectBooking?.(bk.id)}
+                        className="truncate font-semibold text-ink hover:underline"
+                      >
+                        {bk.clientName || 'Client'}
+                      </button>
+                      <p className="truncate text-[11px] text-stone-500 tabular-nums">
+                        {bk.serviceSummary} · {bk.startTime}–{bk.endTime}
+                        {bk.staffMemberName ? ` · ${bk.staffMemberName}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  {onMarkCompleted && canManageBookings && (
+                    <button
+                      type="button"
+                      disabled={Boolean(completingId)}
+                      onClick={(e) => void handleComplete(bk.id, e.currentTarget)}
+                      className="shrink-0 rounded-xl bg-ink px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+                    >
+                      {isCompleting ? 'Saving…' : 'Complete'}
+                    </button>
+                  )}
                 </div>
-              </div>
-
-              {onMarkCompleted && canManageBookings && (
-                <button
-                  type="button"
-                  disabled={Boolean(completingId)}
-                  onClick={() => void handleComplete(bk.id)}
-                  className="shrink-0 rounded-xl bg-ink px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
-                >
-                  {isCompleting ? 'Saving…' : 'Complete'}
-                </button>
-              )}
-            </div>
-          );
-        })}
+              </SwipeActionRow>
+            );
+          })}
+        </div>
       </div>
-    </div>
+    </AnimatedEmptyTransition>
   );
 }
 

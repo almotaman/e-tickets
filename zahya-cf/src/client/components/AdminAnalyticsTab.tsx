@@ -1,5 +1,6 @@
 import { BarChart3, CheckCircle2, Crown, Lock, Sparkles, TrendingUp } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { LiveInputRequirements, SkeletonTransition } from './MotionPrimitives.tsx';
 import { sanitizeMetaPixelId, type AnalyticsRange } from '../../shared/analytics.ts';
 import { PRO_PLAN_PRICE_EGP } from '../../shared/proPlan.ts';
 import { formatCurrency } from '../../shared/pricing.ts';
@@ -152,6 +153,21 @@ export function AdminAnalyticsTab({
               placeholder="123456789012345"
               className="field-input text-xs"
             />
+            <LiveInputRequirements
+              compact
+              items={[
+                {
+                  id: 'pixel_digits',
+                  label: 'Digits only',
+                  met: pixelInput.length > 0 && /^\d+$/.test(pixelInput),
+                },
+                {
+                  id: 'pixel_len',
+                  label: '10–20 digits',
+                  met: pixelInput.length >= 10 && pixelInput.length <= 20,
+                },
+              ]}
+            />
             <button type="submit" disabled={savingPixel} className="primary-button w-full bg-ink text-xs">
               {savingPixel ? 'Saving…' : 'Save Pixel ID'}
             </button>
@@ -160,43 +176,58 @@ export function AdminAnalyticsTab({
       )}
 
       {/* FREE TIER: Basic Store Analytics */}
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-stone-200 bg-white p-4">
-          <p className="text-xs font-medium text-stone-500">Store Views</p>
-          <p className="mt-1.5 font-display text-3xl font-medium text-ink">
-            {data ? data.basic.totalViews.toLocaleString('en-US') : '—'}
-          </p>
-          <p className="mt-1 text-[11px] text-stone-500">
-            {data ? `${data.basic.uniqueVisitors.toLocaleString('en-US')} unique visitors` : 'Loading…'}
-          </p>
-        </div>
+      <SkeletonTransition
+        loading={loading && !data}
+        skeleton={
+          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="rounded-2xl border border-stone-200 bg-white p-4 space-y-2.5">
+                <div className="h-3 w-20 animate-pulse rounded bg-stone-200" />
+                <div className="h-8 w-24 animate-pulse rounded bg-stone-200" />
+                <div className="h-3 w-32 animate-pulse rounded bg-stone-100" />
+              </div>
+            ))}
+          </section>
+        }
+      >
+        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-stone-200 bg-white p-4">
+            <p className="text-xs font-medium text-stone-500">Store Views</p>
+            <p className="mt-1.5 font-display text-3xl font-medium text-ink">
+              {data ? data.basic.totalViews.toLocaleString('en-US') : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-stone-500">
+              {data ? `${data.basic.uniqueVisitors.toLocaleString('en-US')} unique visitors` : 'Loading…'}
+            </p>
+          </div>
 
-        <div className="rounded-2xl border border-stone-200 bg-white p-4">
-          <p className="text-xs font-medium text-stone-500">Total Bookings</p>
-          <p className="mt-1.5 font-display text-3xl font-medium text-ink">
-            {data ? data.basic.totalBookings.toLocaleString('en-US') : '—'}
-          </p>
-          <p className="mt-1 text-[11px] text-stone-500">
-            {data ? `${data.basic.confirmedBookings} confirmed · ${data.basic.cancelledBookings} cancelled` : 'Loading…'}
-          </p>
-        </div>
+          <div className="rounded-2xl border border-stone-200 bg-white p-4">
+            <p className="text-xs font-medium text-stone-500">Total Bookings</p>
+            <p className="mt-1.5 font-display text-3xl font-medium text-ink">
+              {data ? data.basic.totalBookings.toLocaleString('en-US') : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-stone-500">
+              {data ? `${data.basic.confirmedBookings} confirmed · ${data.basic.cancelledBookings} cancelled` : 'Loading…'}
+            </p>
+          </div>
 
-        <div className="rounded-2xl border border-stone-200 bg-white p-4">
-          <p className="text-xs font-medium text-stone-500">Booking Conversion</p>
-          <p className="mt-1.5 font-display text-3xl font-medium text-ink">
-            {data ? `${data.basic.conversionRatePct}%` : '—'}
-          </p>
-          <p className="mt-1 text-[11px] text-stone-500">Visitors who completed a booking</p>
-        </div>
+          <div className="rounded-2xl border border-stone-200 bg-white p-4">
+            <p className="text-xs font-medium text-stone-500">Booking Conversion</p>
+            <p className="mt-1.5 font-display text-3xl font-medium text-ink">
+              {data ? `${data.basic.conversionRatePct}%` : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-stone-500">Visitors who completed a booking</p>
+          </div>
 
-        <div className="rounded-2xl border border-stone-200 bg-white p-4">
-          <p className="text-xs font-medium text-stone-500">Store Revenue</p>
-          <p className="mt-1.5 font-display text-2xl font-medium text-ink">
-            {data ? formatRevenueSummary(data.basic.revenueByCurrency) : '—'}
-          </p>
-          <p className="mt-1 text-[11px] text-stone-500">Active &amp; completed bookings</p>
-        </div>
-      </section>
+          <div className="rounded-2xl border border-stone-200 bg-white p-4">
+            <p className="text-xs font-medium text-stone-500">Store Revenue</p>
+            <p className="mt-1.5 font-display text-2xl font-medium text-ink">
+              {data ? formatRevenueSummary(data.basic.revenueByCurrency) : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-stone-500">Active &amp; completed bookings</p>
+          </div>
+        </section>
+      </SkeletonTransition>
 
       {data && (
         <div className="grid gap-5 lg:grid-cols-12">

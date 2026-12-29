@@ -1,5 +1,6 @@
 import { CalendarDays, CheckCircle2, Clock3, MapPin, MessageCircle, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { HoldToConfirmButton } from '../components/MotionPrimitives.tsx';
 import { DownloadQrButton, GuestQrWarningFlag, QrCodeBox } from '../components/QrCodeBox.tsx';
 import { readSavedLang } from '../lib/i18n.ts';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
@@ -226,19 +227,18 @@ export function CheckInPassPage({
               </p>
             )}
             <div className="flex gap-2">
-              <button
-                type="button"
+              <HoldToConfirmButton
                 disabled={cancelling}
-                onClick={() => void submitClientCancel()}
-                className="primary-button flex-1 bg-rose-700 text-xs hover:bg-rose-800"
-              >
-                {cancelling ? 'Cancelling…' : 'Confirm Cancellation'}
-              </button>
+                label={isAr ? 'اضغط مطولاً للإلغاء' : 'Hold to cancel'}
+                holdingLabel={isAr ? 'إلغاء' : 'Hold'}
+                onConfirm={() => submitClientCancel()}
+                className="flex-1"
+              />
               <button
                 type="button"
                 disabled={cancelling}
                 onClick={() => setShowCancelForm(false)}
-                className="rounded-[10px] border border-stone-200 bg-white px-3 text-xs font-medium text-ink"
+                className="rounded-xl border border-stone-200 bg-white px-3 text-xs font-medium text-ink"
               >
                 Keep
               </button>

@@ -25,6 +25,17 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  AnimatedEmptyTransition,
+  ConnectedStepRail,
+  LiveInputRequirements,
+  SkeletonTransition,
+  StackedSelectionDeck,
+  SwipeActionRow,
+  triggerParticleBurst,
+  useElasticOverscroll,
+} from '../components/MotionPrimitives.tsx';
+import { evaluateBookingInputRequirements } from '../../shared/microinteractions.ts';
 import { MyBookingsPanel } from '../components/MyBookingsPanel.tsx';
 import { DownloadQrButton, GuestQrWarningFlag, QrCodeBox } from '../components/QrCodeBox.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
@@ -369,10 +380,11 @@ export function StorefrontPage({
 
   const accentStyle = { '--accent': provider.accentColor || '#8b5e68' } as React.CSSProperties;
 
-  function toggleService(svc: Service) {
+  function toggleService(svc: Service, sourceEl?: HTMLElement | null) {
     setSelectedIds((prev) => {
       if (prev.includes(svc.id)) return prev.filter((id) => id !== svc.id);
       if (prev.length >= 10) return prev;
+      if (sourceEl) triggerParticleBurst(sourceEl, { color: provider?.accentColor || '#10b981' });
       trackZahyaEvent({
         eventType: 'service_select',
         stepName: 'service_view',
@@ -848,7 +860,7 @@ export function StorefrontPage({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => toggleService(offer)}
+                                  onClick={(e) => toggleService(offer, e.currentTarget)}
                                   aria-label={isSelected ? t.selected : t.addToSelection}
                                   className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition ${
                                     isSelected
@@ -1019,7 +1031,7 @@ export function StorefrontPage({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => toggleService(svc)}
+                                  onClick={(e) => toggleService(svc, e.currentTarget)}
                                   aria-label={isSelected ? t.selected : t.addToSelection}
                                   className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition ${
                                     isSelected
@@ -1093,20 +1105,29 @@ export function StorefrontPage({
 
       {/* FLOATING MULTI-SERVICE CART BAR */}
       {activeTab === 'store' && selectedServices.length > 0 && !drawerOpen && (
-        <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto max-w-lg rounded-2xl bg-ink px-4 py-3 text-white shadow-2xl">
+        <div className="zahya-empty-rise fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto max-w-lg rounded-2xl bg-ink px-3.5 py-2.5 text-white shadow-2xl">
           <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-semibold">
-                {t.servicesCount(selectedServices.length)}
-                {selectionSummary ? ` · ${formatDurationLabel(selectionSummary.totalDurationMinutes)}` : ''}
-              </p>
-              {selectionSummary ? (
-                <p className="text-sm font-bold tabular-nums opacity-95">
-                  {formatCurrency(selectionSummary.totalPrice, selectionSummary.currency)}
+            <div className="flex min-w-0 items-center gap-3">
+              <StackedSelectionDeck
+                items={selectedServices.map((s) => ({
+                  id: s.id,
+                  title: s.title,
+                  imageUrl: s.imageUrl,
+                }))}
+              />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold">
+                  {t.servicesCount(selectedServices.length)}
+                  {selectionSummary ? ` · ${formatDurationLabel(selectionSummary.totalDurationMinutes)}` : ''}
                 </p>
-              ) : (
-                <p className="text-[11px] text-rose-300">Mixed currencies</p>
-              )}
+                {selectionSummary ? (
+                  <p className="text-sm font-bold tabular-nums opacity-95">
+                    {formatCurrency(selectionSummary.totalPrice, selectionSummary.currency)}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-rose-300">Mixed currencies</p>
+                )}
+              </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <button
@@ -1244,6 +1265,8 @@ function BookingModal({
   const storeProActive = isProviderProActive(provider);
   const detailsTrackedRef = useRef(false);
   const slotTrackedRef = useRef(false);
+  const step1ScrollRef = useElasticOverscroll<HTMLDivElement>();
+  const step2ScrollRef = useElasticOverscroll<HTMLDivElement>();
 
   useEffect(() => {
     if (!receiptFile) {
@@ -1336,10 +1359,11 @@ function BookingModal({
     };
   }, [date, effectiveStaffId, provider.slug, services, isClosedDay, selectedTime, staffMismatch]);
 
-  function copyPaymentHandle(key: string, val: string) {
+  function copyPaymentHandle(key: string, val: string, el?: HTMLElement | null) {
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(val).catch(() => {});
     }
+    if (el) triggerParticleBurst(el, { color: '#10b981' });
     setCopiedHandle(key);
     window.setTimeout(() => setCopiedHandle((cur) => (cur === key ? '' : cur)), 1800);
   }
@@ -1497,24 +1521,16 @@ function BookingModal({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2.5">
             {!confirmed && (
-              <div className="flex items-center gap-1 rounded-full bg-stone-100 p-1 text-[10px] font-bold">
-                <span
-                  className={`rounded-full px-2 py-0.5 transition ${
-                    step === 1 ? 'bg-ink text-white' : 'text-stone-500'
-                  }`}
-                >
-                  1
-                </span>
-                <span
-                  className={`rounded-full px-2 py-0.5 transition ${
-                    step === 2 ? 'bg-ink text-white' : 'text-stone-500'
-                  }`}
-                >
-                  2
-                </span>
-              </div>
+              <ConnectedStepRail
+                compact
+                activeIndex={step - 1}
+                steps={[
+                  { label: lang === 'ar' ? 'الوقت' : 'Time' },
+                  { label: lang === 'ar' ? 'بياناتك' : 'Details' },
+                ]}
+              />
             )}
             <button type="button" onClick={onClose} aria-label={t.close} className="icon-button h-9 w-9">
               <X size={17} />
@@ -1655,30 +1671,51 @@ function BookingModal({
         ) : step === 1 ? (
           /* STEP 1: TIME, DAY & SPECIALIST */
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
-              {/* Selected Services Chips */}
+            <div ref={step1ScrollRef} className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+              {/* Selected Services (Swipe to remove when 2+) */}
               <div className="surface-card p-3.5 space-y-2.5">
-                <div className="flex flex-wrap gap-1.5">
-                  {services.map((s) => (
-                    <span
-                      key={s.id}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-semibold text-ink"
-                    >
-                      <span>{s.title}</span>
-                      <span className="text-stone-400">{formatDurationLabel(s.durationMinutes)}</span>
-                      {services.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => onRemove(s.id)}
-                          aria-label={`Remove ${s.title}`}
-                          className="text-stone-400 hover:text-rose-700"
-                        >
-                          <X size={11} />
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
+                {services.length > 1 ? (
+                  <div className="divide-y divide-stone-100 overflow-hidden rounded-xl border border-stone-200 bg-white">
+                    {services.map((s) => (
+                      <SwipeActionRow
+                        key={s.id}
+                        actionLabel={lang === 'ar' ? 'حذف' : 'Remove'}
+                        actionIcon={<Trash2 size={13} />}
+                        actionTone="rose"
+                        actionWidthPx={74}
+                        onAction={() => onRemove(s.id)}
+                        className="bg-white"
+                      >
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate font-semibold text-ink">{s.title}</span>
+                            <span className="shrink-0 text-stone-400">{formatDurationLabel(s.durationMinutes)}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onRemove(s.id)}
+                            aria-label={`Remove ${s.title}`}
+                            className="shrink-0 rounded-lg p-1 text-stone-400 hover:bg-rose-50 hover:text-rose-700"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      </SwipeActionRow>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {services.map((s) => (
+                      <span
+                        key={s.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-semibold text-ink"
+                      >
+                        <span>{s.title}</span>
+                        <span className="text-stone-400">{formatDurationLabel(s.durationMinutes)}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2 text-xs">
                   {currencyLines.length > 1 ? (
                     <div className="flex items-center gap-1">
@@ -1821,46 +1858,56 @@ function BookingModal({
                   <p className="rounded-xl bg-amber-50 p-3 text-center text-xs font-medium text-amber-900">
                     {t.closedDay}
                   </p>
-                ) : slotsLoading ? (
-                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                    {[1, 2, 3, 4, 5, 6].map((i) => (
-                      <div key={i} className="h-11 animate-pulse rounded-xl bg-stone-200/70" />
-                    ))}
-                  </div>
-                ) : slots.filter((s) => s.available).length === 0 ? (
-                  <p className="rounded-xl bg-stone-100 p-3 text-center text-xs text-stone-600">{t.noSlots}</p>
                 ) : (
-                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                    {slots
-                      .filter((s) => s.available)
-                      .map((slot) => (
-                        <button
-                          key={slot.startTime}
-                          type="button"
-                          onClick={() => {
-                            setSelectedTime(slot.startTime);
-                            setError('');
-                            if (!slotTrackedRef.current) {
-                              slotTrackedRef.current = true;
-                              trackZahyaEvent({
-                                eventType: 'booking_datetime',
-                                stepName: 'booking_datetime',
-                                storeSlug: provider.slug,
-                                scope: 'store',
-                                targetLabel: `${date} ${slot.startTime}`,
-                              });
-                            }
-                          }}
-                          className={`min-h-11 rounded-xl border text-xs font-semibold tabular-nums transition ${
-                            selectedTime === slot.startTime
-                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
-                              : 'border-stone-200 bg-white text-ink hover:border-stone-400'
-                          }`}
-                        >
-                          {slot.startTime}
-                        </button>
-                      ))}
-                  </div>
+                  <SkeletonTransition
+                    loading={slotsLoading}
+                    skeleton={
+                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+                          <div key={i} className="h-11 animate-pulse rounded-xl bg-stone-200/70" />
+                        ))}
+                      </div>
+                    }
+                  >
+                    <AnimatedEmptyTransition
+                      count={slots.filter((s) => s.available).length}
+                      empty={
+                        <p className="rounded-xl bg-stone-100 p-3 text-center text-xs text-stone-600">{t.noSlots}</p>
+                      }
+                    >
+                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                        {slots
+                          .filter((s) => s.available)
+                          .map((slot) => (
+                            <button
+                              key={slot.startTime}
+                              type="button"
+                              onClick={() => {
+                                setSelectedTime(slot.startTime);
+                                setError('');
+                                if (!slotTrackedRef.current) {
+                                  slotTrackedRef.current = true;
+                                  trackZahyaEvent({
+                                    eventType: 'booking_datetime',
+                                    stepName: 'booking_datetime',
+                                    storeSlug: provider.slug,
+                                    scope: 'store',
+                                    targetLabel: `${date} ${slot.startTime}`,
+                                  });
+                                }
+                              }}
+                              className={`min-h-11 rounded-xl border text-xs font-semibold tabular-nums transition active:scale-[0.97] ${
+                                selectedTime === slot.startTime
+                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
+                                  : 'border-stone-200 bg-white text-ink hover:border-stone-400'
+                              }`}
+                            >
+                              {slot.startTime}
+                            </button>
+                          ))}
+                      </div>
+                    </AnimatedEmptyTransition>
+                  </SkeletonTransition>
                 )}
               </div>
 
@@ -1894,7 +1941,19 @@ function BookingModal({
         ) : (
           /* STEP 2: DETAILS, DEPOSIT & CONFIRM */
           <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col">
-            <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+            <div ref={step2ScrollRef} className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+              {/* Live Input Readiness Feedback */}
+              <LiveInputRequirements
+                items={evaluateBookingInputRequirements({
+                  clientName,
+                  clientWhatsapp,
+                  locationMode,
+                  clientAddress,
+                  receiptRequired,
+                  hasReceipt: Boolean(receiptFile),
+                  lang,
+                })}
+              />
               {/* Appointment Summary Bar */}
               <div className="surface-card flex items-center justify-between gap-2 p-3 text-xs">
                 <div className="min-w-0">
@@ -2023,7 +2082,7 @@ function BookingModal({
                           </div>
                           <button
                             type="button"
-                            onClick={() => copyPaymentHandle(item.key, item.value)}
+                            onClick={(e) => copyPaymentHandle(item.key, item.value, e.currentTarget)}
                             className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-semibold text-ink hover:bg-stone-100"
                           >
                             {copiedHandle === item.key ? (

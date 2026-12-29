@@ -39,6 +39,12 @@ import type {
   Service,
   StoreTeamMember,
 } from '../../shared/types.ts';
+import {
+  AnimatedEmptyTransition,
+  HoldToConfirmButton,
+  triggerParticleBurst,
+  useElasticOverscroll,
+} from './MotionPrimitives.tsx';
 import { AdminQrScanner, CheckedInQueuePanel, type QrRedeemResult } from './AdminQrScanner.tsx';
 import { ChannelBrandIcon, InstagramBrandIcon, WhatsAppBrandIcon } from './PlatformIcons.tsx';
 
@@ -359,6 +365,7 @@ export function AdminScheduleCalendar({
   >({});
   const [selectedBookingId, setSelectedBookingId] = useState<string | null>(null);
   const [busyBookingId, setBusyBookingId] = useState('');
+  const listScrollRef = useElasticOverscroll<HTMLDivElement>();
 
   const checkedInQueue = useMemo(
     () =>
@@ -1388,7 +1395,7 @@ export function AdminScheduleCalendar({
 
       {/* 4C. FILTERABLE LIST VIEW */}
       {view === 'list' && (
-        <div className="space-y-4">
+        <div ref={listScrollRef} className="space-y-4 overflow-y-auto">
           <div className="flex flex-wrap gap-2">
             {(
               [
@@ -1411,11 +1418,14 @@ export function AdminScheduleCalendar({
             ))}
           </div>
 
-          {listFiltered.length === 0 ? (
-            <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
-              No bookings in this view yet.
-            </div>
-          ) : (
+          <AnimatedEmptyTransition
+            count={listFiltered.length}
+            empty={
+              <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
+                No bookings in this view yet.
+              </div>
+            }
+          >
             <div className="grid gap-4 sm:grid-cols-2">
               {listFiltered.map((b) => {
                 const theme = getBookingTheme(b);
@@ -1507,7 +1517,7 @@ export function AdminScheduleCalendar({
                 );
               })}
             </div>
-          )}
+          </AnimatedEmptyTransition>
         </div>
       )}
 
@@ -1652,7 +1662,10 @@ export function AdminScheduleCalendar({
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleAction(selectedBooking.id, 'confirm')}
+                        onClick={(e) => {
+                          triggerParticleBurst(e.currentTarget, { color: '#10b981' });
+                          void handleAction(selectedBooking.id, 'confirm');
+                        }}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                       >
                         <Check size={14} />
@@ -1691,7 +1704,10 @@ export function AdminScheduleCalendar({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleAction(selectedBooking.id, 'complete')}
+                          onClick={(e) => {
+                            triggerParticleBurst(e.currentTarget, { color: '#6366f1' });
+                            void handleAction(selectedBooking.id, 'complete');
+                          }}
                           className="rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
                         >
                           Mark Completed
@@ -1701,14 +1717,12 @@ export function AdminScheduleCalendar({
                     {canManageBookings &&
                       selectedBooking.bookingStatus !== 'cancelled' &&
                       selectedBooking.bookingStatus !== 'completed' && (
-                        <button
-                          type="button"
+                        <HoldToConfirmButton
                           disabled={busy}
-                          onClick={() => void handleAction(selectedBooking.id, 'cancel')}
-                          className="rounded-lg border border-rose-200 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-50 disabled:opacity-50"
-                        >
-                          Cancel
-                        </button>
+                          label="Hold to cancel"
+                          holdingLabel="Cancelling"
+                          onConfirm={() => handleAction(selectedBooking.id, 'cancel')}
+                        />
                       )}
 
                     {canManageBookings && selectedBooking.bookingStatus === 'cancelled' && (
@@ -1716,19 +1730,21 @@ export function AdminScheduleCalendar({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleAction(selectedBooking.id, 'reactivate')}
+                          onClick={(e) => {
+                            triggerParticleBurst(e.currentTarget, { color: '#10b981' });
+                            void handleAction(selectedBooking.id, 'reactivate');
+                          }}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                         >
                           <RotateCcw size={13} /> Reactivate Booking
                         </button>
-                        <button
-                          type="button"
+                        <HoldToConfirmButton
                           disabled={busy}
-                          onClick={() => void handleAction(selectedBooking.id, 'delete')}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-50 disabled:opacity-50"
-                        >
-                          <Trash2 size={13} /> Delete Now
-                        </button>
+                          label="Hold to delete"
+                          holdingLabel="Deleting"
+                          icon={<Trash2 size={13} />}
+                          onConfirm={() => handleAction(selectedBooking.id, 'delete')}
+                        />
                       </>
                     )}
 

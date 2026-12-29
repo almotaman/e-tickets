@@ -1,5 +1,6 @@
 import { ArrowUpRight, Bot, Check, Copy } from 'lucide-react';
 import { useState } from 'react';
+import { ConnectedStepRail, triggerParticleBurst } from './MotionPrimitives.tsx';
 import { buildAiConnectTargets, type AiProviderId } from '../../shared/aiConnect.ts';
 
 function ClaudeLogo() {
@@ -73,6 +74,9 @@ export function AiConnectPanel({
   const [selectedAi, setSelectedAi] = useState<AiProviderId>('claude');
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState<string | null>(null);
+  const [openedApp, setOpenedApp] = useState(false);
+
+  const activeStepIdx = copiedPrompt ? 2 : openedApp ? 1 : copiedLink ? 1 : 0;
 
   const targets = buildAiConnectTargets(mcpUrl, storeName);
   const current = targets.find((t) => t.id === selectedAi) ?? targets[0];
@@ -129,6 +133,15 @@ export function AiConnectPanel({
       </div>
 
       <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50/60 p-4 sm:p-5">
+        <ConnectedStepRail
+          activeIndex={activeStepIdx}
+          steps={[
+            { label: 'Copy link' },
+            { label: `Open ${current.name}` },
+            { label: 'Try prompt' },
+          ]}
+          className="pb-1"
+        />
         {/* Step 1 */}
         <div className="flex flex-col gap-3 rounded-xl border border-stone-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3 min-w-0">
@@ -145,7 +158,10 @@ export function AiConnectPanel({
           </div>
           <button
             type="button"
-            onClick={handleCopyLink}
+            onClick={(e) => {
+              triggerParticleBurst(e.currentTarget, { color: '#10b981' });
+              handleCopyLink();
+            }}
             className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold transition ${
               copiedLink
                 ? 'bg-emerald-600 text-white'
@@ -172,7 +188,10 @@ export function AiConnectPanel({
             href={current.href}
             target="_blank"
             rel="noopener noreferrer"
-            onClick={handleCopyLink}
+            onClick={() => {
+              setOpenedApp(true);
+              handleCopyLink();
+            }}
             className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-ink px-4 py-2.5 text-xs font-semibold text-white hover:bg-stone-800"
           >
             {current.openButtonLabel} <ArrowUpRight size={14} />

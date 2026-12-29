@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowRight, CalendarDays, Heart, MapPin, QrCode, Search, Store } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatedEmptyTransition, SkeletonTransition } from '../components/MotionPrimitives.tsx';
 import { MyBookingsPanel } from '../components/MyBookingsPanel.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { SignUpPromptModal } from '../components/SignUpPromptModal.tsx';
@@ -295,81 +296,89 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
           ))}
         </div>
 
-        {loading ? (
-          <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-44 animate-pulse rounded-2xl border border-stone-200 bg-white" />
-            ))}
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="mt-6 rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-600">
-            <Store size={24} className="mx-auto mb-2 text-stone-400" />
-            No matching stores found.{' '}
-            <button
-              type="button"
-              onClick={() => navigate('/signup')}
-              className="font-semibold text-ink underline underline-offset-4"
-            >
-              Create the first one
-            </button>
-            .
-          </div>
-        ) : (
-          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {filtered.map((prov) => (
-              <a
-                key={prov.id}
-                href={`/${prov.slug}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  trackZahyaEvent({
-                    eventType: 'cta_click',
-                    stepName: 'home_view',
-                    scope: 'platform',
-                    storeSlug: prov.slug,
-                    targetId: prov.id,
-                    targetLabel: `Open Store: ${prov.name}`,
-                  });
-                  navigate(`/${prov.slug}`);
-                }}
-                className="group flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-stone-200/80 bg-white p-4 transition-colors hover:border-stone-400 sm:p-5"
-              >
-                <div>
-                  <div className="flex items-center gap-3">
-                    <span
-                      className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl font-display text-lg font-medium text-white"
-                      style={{ backgroundColor: prov.accentColor || '#8b5e68' }}
-                    >
-                      {prov.logoUrl ? (
-                        <img src={prov.logoUrl} alt={prov.name} className="h-full w-full object-cover" />
-                      ) : (
-                        prov.name.charAt(0).toUpperCase()
-                      )}
-                    </span>
-                    <div className="min-w-0">
-                      <h3 className="truncate font-display text-xl font-medium text-ink">{prov.name}</h3>
-                      <p className="truncate text-xs text-stone-500">
-                        {prov.servicesCount ?? 0} services · {formatCurrencyModeLabel(prov.currencyMode)}
-                      </p>
+        <SkeletonTransition
+          loading={loading}
+          skeleton={
+            <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-44 animate-pulse rounded-2xl border border-stone-200 bg-white" />
+              ))}
+            </div>
+          }
+        >
+          <AnimatedEmptyTransition
+            count={filtered.length}
+            empty={
+              <div className="mt-6 rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-600">
+                <Store size={24} className="mx-auto mb-2 text-stone-400" />
+                No matching stores found.{' '}
+                <button
+                  type="button"
+                  onClick={() => navigate('/signup')}
+                  className="font-semibold text-ink underline underline-offset-4"
+                >
+                  Create the first one
+                </button>
+                .
+              </div>
+            }
+          >
+            <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {filtered.map((prov) => (
+                <a
+                  key={prov.id}
+                  href={`/${prov.slug}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    trackZahyaEvent({
+                      eventType: 'cta_click',
+                      stepName: 'home_view',
+                      scope: 'platform',
+                      storeSlug: prov.slug,
+                      targetId: prov.id,
+                      targetLabel: `Open Store: ${prov.name}`,
+                    });
+                    navigate(`/${prov.slug}`);
+                  }}
+                  className="group flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-stone-200/80 bg-white p-4 transition-colors hover:border-stone-400 sm:p-5"
+                >
+                  <div>
+                    <div className="flex items-center gap-3">
+                      <span
+                        className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl font-display text-lg font-medium text-white"
+                        style={{ backgroundColor: prov.accentColor || '#8b5e68' }}
+                      >
+                        {prov.logoUrl ? (
+                          <img src={prov.logoUrl} alt={prov.name} className="h-full w-full object-cover" />
+                        ) : (
+                          prov.name.charAt(0).toUpperCase()
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="truncate font-display text-xl font-medium text-ink">{prov.name}</h3>
+                        <p className="truncate text-xs text-stone-500">
+                          {prov.servicesCount ?? 0} services · {formatCurrencyModeLabel(prov.currencyMode)}
+                        </p>
+                      </div>
                     </div>
+                    {prov.tagline && (
+                      <p className="mt-3 line-clamp-2 text-sm text-stone-600">{prov.tagline}</p>
+                    )}
                   </div>
-                  {prov.tagline && (
-                    <p className="mt-3 line-clamp-2 text-sm text-stone-600">{prov.tagline}</p>
-                  )}
-                </div>
-                <div className="mt-5 flex items-center justify-between gap-3 border-t border-stone-100 pt-3 text-xs text-stone-500">
-                  <span className="flex min-w-0 flex-1 items-center gap-1">
-                    <MapPin size={12} className="shrink-0" />
-                    <span className="truncate">{prov.studioAddress || 'Online / Studio'}</span>
-                  </span>
-                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-ink group-hover:underline">
-                    Book <ArrowRight size={13} />
-                  </span>
-                </div>
-              </a>
-            ))}
-          </div>
-        )}
+                  <div className="mt-5 flex items-center justify-between gap-3 border-t border-stone-100 pt-3 text-xs text-stone-500">
+                    <span className="flex min-w-0 flex-1 items-center gap-1">
+                      <MapPin size={12} className="shrink-0" />
+                      <span className="truncate">{prov.studioAddress || 'Online / Studio'}</span>
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-ink group-hover:underline">
+                      Book <ArrowRight size={13} />
+                    </span>
+                  </div>
+                </a>
+              ))}
+            </div>
+          </AnimatedEmptyTransition>
+        </SkeletonTransition>
       </section>
 
       <section className="order-3 mx-auto w-full max-w-6xl px-3.5 pb-10 sm:px-8 sm:pb-12">

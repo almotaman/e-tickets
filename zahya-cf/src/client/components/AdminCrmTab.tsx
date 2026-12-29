@@ -41,6 +41,14 @@ import { DmMessageEditorCard } from './DmMessageEditorCard.tsx';
 import { IgGrowthPanel } from './IgGrowthPanel.tsx';
 import { InstagramConnectCard } from './InstagramConnectCard.tsx';
 import {
+  AnimatedEmptyTransition,
+  FloatingSelectionToolbar,
+  SkeletonTransition,
+  SwipeActionRow,
+  triggerParticleBurst,
+  useElasticOverscroll,
+} from './MotionPrimitives.tsx';
+import {
   ChannelAvatarWithBadge,
   ChannelBrandIcon,
   InstagramBrandIcon,
@@ -244,7 +252,9 @@ export function AdminCrmTab({
   const [customTagInput, setCustomTagInput] = useState('');
   const [confirmingBookingId, setConfirmingBookingId] = useState('');
 
-  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollRef = useElasticOverscroll<HTMLDivElement>();
+  const convosScrollRef = useElasticOverscroll<HTMLDivElement>();
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const loadInbox = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -752,37 +762,60 @@ export function AdminCrmTab({
                 )}
               </div>
 
-              {inboxLoading && conversations.length === 0 ? (
-                <div className="p-4 space-y-2.5">
-                  <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
-                  <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
-                  <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
-                </div>
-              ) : conversations.length === 0 ? (
-                <div className="p-6 text-center text-xs text-stone-500 space-y-2">
-                  <Inbox size={24} className="mx-auto text-stone-300" />
-                  <p className="font-medium text-ink">No conversations match these filters</p>
-                  <p>
-                    Connect WhatsApp or Instagram in <b>Connected Accounts</b>, or switch queue tabs above.
-                  </p>
-                </div>
-              ) : (
-                <div className="divide-y divide-stone-100 overflow-y-auto flex-1">
-                  {conversations.map((item) => {
-                    const isSelected = selected?.id === item.id;
-                    const badge = getCategoryBadgeInfo(item);
-                    const subHandle =
-                      item.platform === 'whatsapp'
-                        ? item.senderUsername || item.senderId
-                        : item.senderUsername
-                          ? `@${item.senderUsername.replace(/^@+/, '')}`
-                          : item.senderId;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => void handleSelectThread(item)}
-                        className={`w-full text-left p-3 transition flex items-start gap-2.5 border-l-4 ${
+              <SkeletonTransition
+                loading={inboxLoading && conversations.length === 0}
+                skeleton={
+                  <div className="p-4 space-y-2.5">
+                    <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
+                    <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
+                    <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
+                  </div>
+                }
+                className="flex-1 min-h-0"
+              >
+                <AnimatedEmptyTransition
+                  count={conversations.length}
+                  className="flex-1 min-h-0 flex flex-col"
+                  empty={
+                    <div className="p-8 text-center text-xs text-stone-500 space-y-2">
+                      <CheckCircle2 size={26} className="mx-auto text-emerald-500" />
+                      <p className="font-semibold text-ink">You&apos;re all caught up</p>
+                      <p className="text-[11px] text-stone-400">No conversations in this queue</p>
+                    </div>
+                  }
+                >
+                  <div ref={convosScrollRef} className="divide-y divide-stone-100 overflow-y-auto flex-1">
+                    {conversations.map((item) => {
+                      const isSelected = selected?.id === item.id;
+                      const badge = getCategoryBadgeInfo(item);
+                      const subHandle =
+                        item.platform === 'whatsapp'
+                          ? item.senderUsername || item.senderId
+                          : item.senderUsername
+                            ? `@${item.senderUsername.replace(/^@+/, '')}`
+                            : item.senderId;
+                      return (
+                        <SwipeActionRow
+                          key={item.id}
+                          actionLabel={item.queue === 'needs_human' ? 'Done' : item.queue === 'booked_resolved' ? 'Reopen' : 'Take'}
+                          actionIcon={item.queue === 'needs_human' ? <Check size={14} /> : item.queue === 'booked_resolved' ? <RotateCcw size={13} /> : <Hand size={13} />}
+                          actionTone={item.queue === 'needs_human' ? 'emerald' : 'ink'}
+                          actionWidthPx={76}
+                          onAction={() => {
+                            if (item.queue === 'needs_human') {
+                              void runThreadAction(item.id, 'resolve', { resolved: true }, 'Conversation marked resolved.');
+                            } else if (item.queue === 'booked_resolved') {
+                              void runThreadAction(item.id, 'resolve', { resolved: false }, 'Conversation reopened.');
+                            } else {
+                              void runThreadAction(item.id, 'takeover', undefined, 'AI paused — you took over.');
+                            }
+                          }}
+                          className="bg-white"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void handleSelectThread(item)}
+                            className={`w-full text-left p-3 transition flex items-start gap-2.5 border-l-4 ${
                           isSelected
                             ? 'border-l-ink bg-stone-50'
                             : item.queue === 'needs_human'
@@ -827,10 +860,12 @@ export function AdminCrmTab({
                           )}
                         </div>
                       </button>
+                      </SwipeActionRow>
                     );
                   })}
                 </div>
-              )}
+                </AnimatedEmptyTransition>
+              </SkeletonTransition>
             </div>
 
             {/* CENTER PANE: LIVE CONVERSATION & SAFE COMPOSER */}
@@ -945,14 +980,15 @@ export function AdminCrmTab({
                               <button
                                 type="button"
                                 disabled={Boolean(actionBusy)}
-                                onClick={() =>
+                                onClick={(e) => {
+                                  triggerParticleBurst(e.currentTarget, { color: '#10b981' });
                                   void runThreadAction(
                                     selected.id,
                                     'resolve',
                                     { resolved: true },
                                     'Conversation marked resolved.',
-                                  )
-                                }
+                                  );
+                                }}
                                 className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:bg-stone-100 disabled:opacity-50"
                               >
                                 <Check size={12} /> Mark Done
@@ -1129,8 +1165,14 @@ export function AdminCrmTab({
                             </button>
                           </div>
                         ) : (
-                          <div className="flex gap-2">
+                          <div className="relative flex gap-2">
+                            <FloatingSelectionToolbar
+                              textareaRef={composerRef}
+                              value={draftText}
+                              onChangeValue={setDraftText}
+                            />
                             <textarea
+                              ref={composerRef}
                               rows={2}
                               value={draftText}
                               onChange={(e) => setDraftText(e.target.value)}
@@ -1348,7 +1390,8 @@ export function AdminCrmTab({
                           <button
                             type="button"
                             disabled={confirmingBookingId === selected.linkedBooking.id}
-                            onClick={async () => {
+                            onClick={async (e) => {
+                              triggerParticleBurst(e.currentTarget, { color: '#10b981' });
                               setConfirmingBookingId(selected.linkedBooking!.id);
                               try {
                                 await onMutateBooking(selected.linkedBooking!.id, 'confirm');

@@ -1,6 +1,8 @@
 import { ArrowRight, CheckCircle2, Store, Ticket } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { beginTrackedPage, trackZahyaEvent } from '../lib/tracking.ts';
+import { ConnectedStepRail, LiveInputRequirements } from '../components/MotionPrimitives.tsx';
+import { evaluateStudioSignupRequirements } from '../../shared/microinteractions.ts';
 import { ScopedSignInCard, ScopedSignUpCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { CurrencyPicker } from '../components/CurrencyControls.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
@@ -145,9 +147,10 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
           </div>
         ) : !isSignedIn ? (
           <div className="mt-6 space-y-4">
-            <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs font-medium text-stone-700">
-              Step 1 of 2 · Create or sign in to your verified owner account
-            </div>
+            <ConnectedStepRail
+              steps={[{ label: 'Account' }, { label: 'Launch Studio' }]}
+              activeIndex={0}
+            />
             <div className="flex w-full min-w-0 justify-center">
               <ScopedSignUpCard
                 fallbackRedirectUrl="/signup"
@@ -162,9 +165,15 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
           </div>
         ) : (
           <>
-            <div className="mt-5 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs font-medium text-stone-700">
-              Step 2 of 2 · Launch booking page for{' '}
-              <b>{user?.primaryEmailAddress?.emailAddress || me?.email || 'your account'}</b>
+            <div className="mt-5 space-y-3">
+              <ConnectedStepRail
+                steps={[{ label: 'Account' }, { label: 'Launch Studio' }]}
+                activeIndex={1}
+              />
+              <LiveInputRequirements
+                compact
+                items={evaluateStudioSignupRequirements({ name, whatsappNumber, currencyMode })}
+              />
             </div>
 
             <form onSubmit={onSubmit} className="mt-5 space-y-4">

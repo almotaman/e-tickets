@@ -1,5 +1,6 @@
 import { CalendarDays, Clock3, ExternalLink, MapPin, RefreshCw, Sparkles, Store, Ticket, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatedEmptyTransition, HoldToConfirmButton, SkeletonTransition } from './MotionPrimitives.tsx';
 import { DownloadQrButton, QrCodeBox } from './QrCodeBox.tsx';
 import { ScopedSignInCard } from './ScopedAuthUi.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
@@ -245,73 +246,80 @@ export function MyBookingsPanel({
           </p>
         )}
 
-        {loading ? (
-          <div className="space-y-4">
-            <div className="h-44 animate-pulse rounded-2xl border border-stone-200 bg-white" />
-            <div className="h-36 animate-pulse rounded-2xl border border-stone-200 bg-white" />
-          </div>
-        ) : scopedBookings.length === 0 ? (
-          <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center">
-            <Ticket size={28} className="mx-auto text-stone-400" />
-            <h2 className="mt-3 font-display text-2xl font-medium">
-              {scope === 'this_store' && currentProviderName
-                ? isAr
-                  ? `لا توجد حجوزات في ${currentProviderName}`
-                  : `No bookings at ${currentProviderName}`
-                : isAr
-                  ? 'لا توجد حجوزات بعد'
-                  : 'No bookings yet'}
-            </h2>
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
-              {scope === 'this_store' && bookings.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setScope('all')}
-                  className="rounded-[10px] border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-ink hover:bg-stone-50"
-                >
-                  {isAr ? `عرض كل حجوزاتي (${bookings.length})` : `Show all stores (${bookings.length})`}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => (onBackToContext ? onBackToContext() : navigate('/'))}
-                className="primary-button bg-ink"
-              >
-                {currentProviderName
-                  ? isAr
-                    ? `استعرض خدمات ${currentProviderName}`
-                    : `Browse ${currentProviderName}`
-                  : isAr
-                    ? 'تصفح المتاجر والاستوديوهات'
-                    : 'Browse studios & stores'}
-              </button>
+        <SkeletonTransition
+          loading={loading}
+          skeleton={
+            <div className="space-y-4">
+              <div className="h-44 animate-pulse rounded-2xl border border-stone-200 bg-white" />
+              <div className="h-36 animate-pulse rounded-2xl border border-stone-200 bg-white" />
             </div>
-          </div>
-        ) : (
-          <div className="space-y-8">
-            {upcoming.length > 0 && (
-              <section className="space-y-4">
-                <h2 className="flex items-center gap-2 font-display text-2xl font-medium">
-                  <Sparkles size={18} className="text-stone-500" />{' '}
-                  {isAr ? `الحجوزات القادمة والنشطة (${upcoming.length})` : `Upcoming & Active (${upcoming.length})`}
+          }
+        >
+          <AnimatedEmptyTransition
+            count={scopedBookings.length}
+            empty={
+              <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center">
+                <Ticket size={28} className="mx-auto text-stone-400" />
+                <h2 className="mt-3 font-display text-2xl font-medium">
+                  {scope === 'this_store' && currentProviderName
+                    ? isAr
+                      ? `لا توجد حجوزات في ${currentProviderName}`
+                      : `No bookings at ${currentProviderName}`
+                    : isAr
+                      ? 'لا توجد حجوزات بعد'
+                      : 'No bookings yet'}
                 </h2>
-                <div className="grid gap-4">
-                  {upcoming.map((b) => {
-                    const passPath = `/check-in/${encodeURIComponent(b.qrToken)}`;
-                    const passUrl = `${window.location.origin}${passPath}`;
-                    const isSameStore = Boolean(currentProviderSlug && b.providerSlug === currentProviderSlug);
-                    return (
-                      <article
-                        key={b.id}
-                        className="flex flex-col justify-between gap-4 rounded-2xl border border-stone-200 bg-white p-4 sm:flex-row sm:items-center sm:gap-5 sm:p-5"
-                      >
-                        <div className="min-w-0 flex-1 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-display text-xl font-medium text-ink">
-                              {b.providerName || 'Zahya Studio'}
-                            </span>
-                            <span
-                              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold uppercase ${statusBadge(b.bookingStatus)}`}
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                  {scope === 'this_store' && bookings.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setScope('all')}
+                      className="rounded-[10px] border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-ink hover:bg-stone-50"
+                    >
+                      {isAr ? `عرض كل حجوزاتي (${bookings.length})` : `Show all stores (${bookings.length})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => (onBackToContext ? onBackToContext() : navigate('/'))}
+                    className="primary-button bg-ink"
+                  >
+                    {currentProviderName
+                      ? isAr
+                        ? `استعرض خدمات ${currentProviderName}`
+                        : `Browse ${currentProviderName}`
+                      : isAr
+                        ? 'تصفح المتاجر والاستوديوهات'
+                        : 'Browse studios & stores'}
+                  </button>
+                </div>
+              </div>
+            }
+          >
+            <div className="space-y-8">
+              {upcoming.length > 0 && (
+                <section className="space-y-4">
+                  <h2 className="flex items-center gap-2 font-display text-2xl font-medium">
+                    <Sparkles size={18} className="text-stone-500" />{' '}
+                    {isAr ? `الحجوزات القادمة والنشطة (${upcoming.length})` : `Upcoming & Active (${upcoming.length})`}
+                  </h2>
+                  <div className="grid gap-4">
+                    {upcoming.map((b) => {
+                      const passPath = `/check-in/${encodeURIComponent(b.qrToken)}`;
+                      const passUrl = `${window.location.origin}${passPath}`;
+                      const isSameStore = Boolean(currentProviderSlug && b.providerSlug === currentProviderSlug);
+                      return (
+                        <article
+                          key={b.id}
+                          className="flex flex-col justify-between gap-4 rounded-2xl border border-stone-200 bg-white p-4 sm:flex-row sm:items-center sm:gap-5 sm:p-5"
+                        >
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-display text-xl font-medium text-ink">
+                                {b.providerName || 'Zahya Studio'}
+                              </span>
+                              <span
+                                className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold uppercase ${statusBadge(b.bookingStatus)}`}
                             >
                               {b.bookingStatus.replace('_', ' ')}
                             </span>
@@ -477,8 +485,9 @@ export function MyBookingsPanel({
                 </div>
               </section>
             )}
-          </div>
-        )}
+            </div>
+          </AnimatedEmptyTransition>
+        </SkeletonTransition>
       </>
       )}
 
@@ -557,25 +566,18 @@ export function MyBookingsPanel({
             </p>
 
             <div className="flex gap-2 border-t border-stone-100 pt-3">
-              <button
-                type="button"
+              <HoldToConfirmButton
                 disabled={cancelling}
-                onClick={() => void confirmCancelBooking()}
-                className="primary-button flex-1 bg-rose-700 hover:bg-rose-800"
-              >
-                {cancelling
-                  ? isAr
-                    ? 'جاري الإلغاء…'
-                    : 'Cancelling…'
-                  : isAr
-                    ? 'تأكيد إلغاء الحجز'
-                    : 'Confirm Cancel'}
-              </button>
+                label={isAr ? 'اضغط مطولاً للإلغاء' : 'Hold to cancel'}
+                holdingLabel={isAr ? 'إلغاء' : 'Cancelling'}
+                onConfirm={() => confirmCancelBooking()}
+                className="flex-1"
+              />
               <button
                 type="button"
                 disabled={cancelling}
                 onClick={() => setCancelTarget(null)}
-                className="rounded-[10px] border border-stone-200 px-4 text-sm font-medium hover:bg-stone-50"
+                className="rounded-xl border border-stone-200 px-4 text-sm font-medium hover:bg-stone-50"
               >
                 {isAr ? 'تراجع' : 'Keep'}
               </button>

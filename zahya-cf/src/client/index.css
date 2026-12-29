@@ -277,3 +277,111 @@ body {
 .cl-card {
   max-width: 100% !important;
 }
+
+/* ── 01 Theme Switching: Radial View Transition Reveal ── */
+html[data-theme-transition='1']::view-transition-old(root),
+html[data-theme-transition='1']::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html[data-theme-transition='1']::view-transition-old(root) {
+  z-index: 1;
+}
+html[data-theme-transition='1']::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* ── 03–11 Motion Primitives Keyframes ── */
+@keyframes zahyaContentReveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zahyaCollapseOut {
+  from {
+    opacity: 1;
+    max-height: 220px;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    max-height: 0px;
+    margin-top: 0;
+    margin-bottom: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes zahyaEmptyRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes zahyaToolbarPop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 6px)) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+}
+
+@keyframes zahyaBadgePop {
+  0% {
+    transform: scale(0.75);
+  }
+  55% {
+    transform: scale(1.22);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.zahya-content-reveal {
+  animation: zahyaContentReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.zahya-collapse-out {
+  overflow: hidden;
+  animation: zahyaCollapseOut 200ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.zahya-empty-rise {
+  animation: zahyaEmptyRise 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.zahya-toolbar-pop {
+  animation: zahyaToolbarPop 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.zahya-badge-pop {
+  animation: zahyaBadgePop 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zahya-content-reveal,
+  .zahya-collapse-out,
+  .zahya-empty-rise,
+  .zahya-toolbar-pop,
+  .zahya-badge-pop {
+    animation: none !important;
+    transition: none !important;
+  }
+}

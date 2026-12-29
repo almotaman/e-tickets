@@ -17,6 +17,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FloatingSelectionToolbar } from './MotionPrimitives.tsx';
 import { ChannelBrandIcon } from './PlatformIcons.tsx';
 import {
   detectHardcodedSampleOverrides,
@@ -943,6 +944,24 @@ export function DmMessageEditorCard({
               </div>
 
               <div>
+                <FloatingSelectionToolbar
+                  textareaRef={textareaRef}
+                  value={draftText}
+                  onChangeValue={(next) => {
+                    setDraftText(next);
+                    setLocalError('');
+                  }}
+                  extraActions={[
+                    {
+                      id: 'tok_name',
+                      label: '{name}',
+                      title: 'Replace with client name token',
+                      onSelect: (_txt, range) => {
+                        setDraftText((cur) => `${cur.slice(0, range.start)}{client_name}${cur.slice(range.end)}`);
+                      },
+                    },
+                  ]}
+                />
                 <textarea
                   ref={textareaRef}
                   rows={8}

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { HoldToConfirmButton, triggerParticleBurst } from './MotionPrimitives.tsx';
 import { formatDurationLabel } from '../../shared/pricing.ts';
 import { STORE_PERMISSIONS } from '../../shared/staffAllocation.ts';
 import type {
@@ -400,7 +401,10 @@ export function AdminTeamTab({
                     <div className="flex flex-wrap gap-1.5 rounded-xl border border-stone-200 bg-stone-50 p-2">
                       <button
                         type="button"
-                        onClick={() => copyInviteLink(member)}
+                        onClick={(e) => {
+                          triggerParticleBurst(e.currentTarget, { color: '#10b981' });
+                          copyInviteLink(member);
+                        }}
                         className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:bg-stone-100"
                       >
                         {copiedId === member.id ? (
@@ -458,14 +462,12 @@ export function AdminTeamTab({
                     {member.isActive ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
                     {member.isActive ? 'Pause' : 'Enable'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void removeMember(member)}
-                    className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs text-rose-700 hover:bg-rose-50"
-                    aria-label={`Remove ${member.displayName}`}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  <HoldToConfirmButton
+                    compact
+                    ariaLabel={`Hold to remove ${member.displayName}`}
+                    icon={<Trash2 size={13} />}
+                    onConfirm={() => removeMember(member)}
+                  />
                 </div>
               </article>
             ))}
@@ -528,13 +530,12 @@ export function AdminTeamTab({
                   >
                     <Pencil size={12} className="inline me-1" /> Edit Permissions
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void removeRole(role)}
-                    className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs text-rose-700 hover:bg-rose-50"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  <HoldToConfirmButton
+                    compact
+                    ariaLabel={`Hold to delete role ${role.name}`}
+                    icon={<Trash2 size={13} />}
+                    onConfirm={() => removeRole(role)}
+                  />
                 </div>
               )}
             </div>

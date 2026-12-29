@@ -1,5 +1,6 @@
 import { Crown, Lock, RefreshCw, Unplug } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { HoldToConfirmButton } from './MotionPrimitives.tsx';
 import { PRO_PLAN_PRICE_EGP } from '../../shared/proPlan.ts';
 import type { DmChannelPlatform, InstagramConnectionStatus } from '../../shared/types.ts';
 import { ChannelBrandIcon } from './PlatformIcons.tsx';
@@ -242,14 +243,13 @@ export function InstagramConnectCard({
           </button>
 
           {effectiveIsPro && (isConnected || status?.status === 'connecting') && (
-            <button
-              type="button"
+            <HoldToConfirmButton
               disabled={busy}
-              onClick={() => void handleDisconnect()}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-            >
-              <Unplug size={13} /> Disconnect
-            </button>
+              label="Disconnect"
+              holdingLabel="Disconnecting"
+              icon={<Unplug size={13} />}
+              onConfirm={() => handleDisconnect()}
+            />
           )}
         </div>
       </div>

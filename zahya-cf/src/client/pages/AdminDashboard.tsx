@@ -26,6 +26,13 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  AnimatedEmptyTransition,
+  FloatingSelectionToolbar,
+  HoldToConfirmButton,
+  StackedSelectionDeck,
+  triggerParticleBurst,
+} from '../components/MotionPrimitives.tsx';
 import { AdminCrmTab, type CrmSubTab } from '../components/AdminCrmTab.tsx';
 import {
   AdminScheduleCalendar,
@@ -862,7 +869,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 type="button"
                 onClick={() => navigate('/admin/upgrade')}
                 aria-label="Pro Plan"
-                className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-bold ${
+                className={`hidden min-[420px]:inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-bold ${
                   isPro
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                     : 'border-amber-300 bg-amber-50 text-amber-950'
@@ -937,6 +944,19 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                     <Icon size={13} /> {label}
                   </button>
                 ))}
+                {can('manage_settings') && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/admin/upgrade')}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold ${
+                      isPro
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-amber-300 bg-amber-50 text-amber-950'
+                    }`}
+                  >
+                    <Crown size={13} /> {isPro ? 'Zahya Pro' : 'Upgrade Pro'}
+                  </button>
+                )}
                 {isSuperadmin && (
                   <button
                     type="button"
@@ -948,8 +968,9 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 )}
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
                     void navigator.clipboard.writeText(publicUrl);
+                    triggerParticleBurst(e.currentTarget, { color: '#10b981' });
                     setCopiedLink(true);
                     setTimeout(() => setCopiedLink(false), 1800);
                   }}
@@ -1288,6 +1309,7 @@ function ServicesTab({
   const [staffIds, setStaffIds] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const descRef = useRef<HTMLTextAreaElement | null>(null);
 
   const activeServiceCurrencies = useMemo(() => parseCurrencyMode(currencyMode, ['EGP']), [currencyMode]);
 
@@ -1471,7 +1493,18 @@ function ServicesTab({
 
             <div className="sm:col-span-2">
               <label className="field-label">Description</label>
-              <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} className="field-input" />
+              <FloatingSelectionToolbar
+                textareaRef={descRef}
+                value={description}
+                onChangeValue={setDescription}
+              />
+              <textarea
+                ref={descRef}
+                rows={2}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="field-input"
+              />
             </div>
 
             {staffMembers.length > 0 && (
@@ -1614,14 +1647,12 @@ function ServicesTab({
                 >
                   {svc.isActive ? 'Pause' : 'Resume'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void remove(svc)}
-                  aria-label="Delete service"
-                  className="grid h-9 w-9 place-items-center rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50"
-                >
-                  <Trash2 size={14} />
-                </button>
+                <HoldToConfirmButton
+                  compact
+                  ariaLabel="Hold to delete service"
+                  icon={<Trash2 size={14} />}
+                  onConfirm={() => remove(svc)}
+                />
               </div>
             </article>
           ))}
@@ -1658,6 +1689,28 @@ function PortfolioTab({
   const [saving, setSaving] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [editIds, setEditIds] = useState<string[]>([]);
+  const [pickedPhotoIds, setPickedPhotoIds] = useState<string[]>([]);
+  const [batchLinkOpen, setBatchLinkOpen] = useState(false);
+  const [batchServiceIds, setBatchServiceIds] = useState<string[]>([]);
+
+  const pickedPhotos = portfolio.filter((p) => pickedPhotoIds.includes(p.id));
+
+  async function saveBatchLinks() {
+    if (pickedPhotoIds.length === 0) return;
+    await Promise.all(
+      pickedPhotoIds.map((pid) =>
+        adminFetch(`/api/admin/portfolio/${encodeURIComponent(pid)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serviceIds: batchServiceIds }),
+        }),
+      ),
+    );
+    setPickedPhotoIds([]);
+    setBatchLinkOpen(false);
+    setBatchServiceIds([]);
+    await onSaved(`Updated ${pickedPhotoIds.length} photos!`);
+  }
 
   const selectedServiceObjs = linkedIds
     .map((id) => services.find((s) => s.id === id))
@@ -1834,6 +1887,22 @@ function PortfolioTab({
                   <img src={item.imageUrl} alt={item.title} className="h-full w-full object-cover" />
                   <button
                     type="button"
+                    aria-label={pickedPhotoIds.includes(item.id) ? 'Unselect photo' : 'Select photo'}
+                    onClick={() =>
+                      setPickedPhotoIds((cur) =>
+                        cur.includes(item.id) ? cur.filter((x) => x !== item.id) : [...cur, item.id],
+                      )
+                    }
+                    className={`absolute top-2.5 start-2.5 grid h-7 w-7 place-items-center rounded-full border-2 transition ${
+                      pickedPhotoIds.includes(item.id)
+                        ? 'border-white bg-ink text-white shadow-md scale-105'
+                        : 'border-white/80 bg-black/35 text-transparent hover:bg-black/55'
+                    }`}
+                  >
+                    <Check size={13} strokeWidth={3} />
+                  </button>
+                  <button
+                    type="button"
                     aria-label="Toggle featured"
                     onClick={async () => {
                       await adminFetch(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, {
@@ -1872,17 +1941,17 @@ function PortfolioTab({
                     >
                       <Link2 size={11} className="inline me-1" /> Link
                     </button>
-                    <button
-                      type="button"
-                      aria-label="Delete photo"
-                      onClick={async () => {
+                    <HoldToConfirmButton
+                      compact
+                      ariaLabel="Hold to delete photo"
+                      icon={<Trash2 size={13} />}
+                      className="h-8 min-w-[32px] px-2"
+                      onConfirm={async () => {
                         await adminFetch(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+                        setPickedPhotoIds((cur) => cur.filter((x) => x !== item.id));
                         await onSaved('Deleted');
                       }}
-                      className="grid h-8 w-8 place-items-center rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    />
                   </div>
 
                   {editId === item.id && (
@@ -1919,6 +1988,81 @@ function PortfolioTab({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* 10 Multi-Selection Stacking Batch Bar */}
+      {pickedPhotos.length > 0 && (
+        <div className="zahya-empty-rise fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 mx-auto max-w-md rounded-2xl bg-ink px-3.5 py-2.5 text-white shadow-2xl lg:bottom-6">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <StackedSelectionDeck
+                items={pickedPhotos.map((p) => ({
+                  id: p.id,
+                  title: p.title,
+                  imageUrl: p.imageUrl,
+                }))}
+              />
+              <span className="text-xs font-semibold">
+                {pickedPhotos.length} selected
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBatchLinkOpen((v) => !v)}
+                className="inline-flex h-8 items-center gap-1 rounded-xl bg-white px-3 text-[11px] font-semibold text-ink hover:bg-stone-100"
+              >
+                <Link2 size={12} /> Link
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPickedPhotoIds([]);
+                  setBatchLinkOpen(false);
+                }}
+                aria-label="Clear selection"
+                className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 text-white hover:bg-white/25"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+          {batchLinkOpen && (
+            <div className="mt-2.5 space-y-2 border-t border-white/15 pt-2.5">
+              <div className="flex flex-wrap gap-1.5">
+                {services.map((s) => {
+                  const on = batchServiceIds.includes(s.id);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() =>
+                        setBatchServiceIds((cur) =>
+                          cur.includes(s.id) ? cur.filter((x) => x !== s.id) : [...cur, s.id],
+                        )
+                      }
+                      className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                        on ? 'border-white bg-white text-ink' : 'border-white/30 bg-white/10 text-white'
+                      }`}
+                    >
+                      {s.title}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  triggerParticleBurst(e.currentTarget, { color: '#10b981' });
+                  void saveBatchLinks();
+                }}
+                className="w-full rounded-xl bg-emerald-500 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-600"
+              >
+                Apply to {pickedPhotos.length} photos
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

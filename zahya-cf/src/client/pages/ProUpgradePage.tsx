@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { ConnectedStepRail, triggerParticleBurst } from '../components/MotionPrimitives.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
@@ -177,9 +178,10 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
     }
   }
 
-  function copyValue(key: string, val: string) {
+  function copyValue(key: string, val: string, target?: HTMLElement | null) {
     if (!val) return;
     void navigator.clipboard.writeText(val);
+    if (target) triggerParticleBurst(target, { color: '#10b981' });
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey(''), 1800);
   }
@@ -226,6 +228,10 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
       </header>
 
       <div className="mx-auto max-w-4xl space-y-5 px-4 pt-6 sm:px-8">
+        <ConnectedStepRail
+          steps={[{ label: 'Transfer' }, { label: 'Upload Receipt' }, { label: 'Pro Active' }]}
+          activeIndex={isProActive ? 2 : receiptUrl || latestRequest?.status === 'pending' ? 1 : 0}
+        />
         {(featureHint === 'instagram' || featureHint === 'whatsapp') && !isProActive && (
           <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
             {featureHint === 'whatsapp' ? (
@@ -411,7 +417,7 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          copyValue(method, accountValue);
+                          copyValue(method, accountValue, e.currentTarget);
                         }}
                         className="mt-1 inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-1 text-[10px] font-semibold text-stone-700 hover:bg-stone-50"
                       >
