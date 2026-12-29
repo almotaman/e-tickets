@@ -39,17 +39,19 @@ import {
   resolveZahyaHqTargetUrl,
   ZAHYA_HQ_STORE_SLUG,
 } from '../shared/zahyaHq.ts';
-import type {
-  DmChannelPlatform,
-  DmHandoffThread,
-  DmTemplateActiveServiceSample,
-  DmTemplateDescriptor,
-  DmTemplatePreviewContext,
-  DmTemplatesApiResponse,
-  DmThreadMessage,
-  IgRecentPostSummary,
-  InstagramConnectionStatus,
-  Service,
+import {
+  WHATSAPP_FREE_MONTHLY_LIMIT,
+  type DmChannelPlatform,
+  type DmHandoffThread,
+  type DmTemplateActiveServiceSample,
+  type DmTemplateDescriptor,
+  type DmTemplatePreviewContext,
+  type DmTemplatesApiResponse,
+  type DmThreadMessage,
+  type IgRecentPostSummary,
+  type InstagramConnectionStatus,
+  type Service,
+  type WhatsAppQuotaSummary,
 } from '../shared/types.ts';
 import { buildZahyaHqProviderRow } from './zahyaHq.ts';
 import type { AuthedProviderResult } from './clerkAuth.ts';
@@ -262,11 +264,14 @@ async function resolveZernioAttachmentUrl(
   return null;
 }
 
+const WA_QUOTA_CACHE_TTL_MS = 5 * 60_000;
+
 export interface ZernioSendResult {
   ok: boolean;
   httpStatus: number;
   upstreamStatus: number;
   externalMessageId: string;
+  sentCount?: number;
   error: string;
   code: string;
   windowExpired: boolean;
@@ -441,6 +446,7 @@ export async function sendZernioReplyDetailed(
       httpStatus: classified.httpStatus,
       upstreamStatus: res.status,
       externalMessageId: '',
+      sentCount: 0,
       error: classified.error,
       code: classified.code,
       windowExpired: classified.windowExpired,
@@ -462,6 +468,7 @@ export async function sendZernioReplyDetailed(
     httpStatus: 200,
     upstreamStatus: res.status,
     externalMessageId,
+    sentCount: 1,
     error: '',
     code: '',
     windowExpired: false,
@@ -866,6 +873,7 @@ export async function sendZernioStructuredMessage(
     }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
 
   if (channel === 'whatsapp') {
+    let totalSentCount = 0;
     const trySendWaBodies = async (
       bodies: Array<Record<string, unknown>>,
     ): Promise<{ lastOk: ZernioSendResult | null; failure: { status: number; data: Record<string, unknown> } | null }> => {
@@ -873,6 +881,7 @@ export async function sendZernioStructuredMessage(
       for (const waBody of bodies) {
         const resWa = await sendBody(waBody);
         if (resWa.ok) {
+          totalSentCount += 1;
           lastOk = {
             ok: true,
             httpStatus: 200,
@@ -880,6 +889,7 @@ export async function sendZernioStructuredMessage(
             externalMessageId: String(
               (resWa.data.message as Record<string, unknown> | undefined)?.id ?? resWa.data.id ?? '',
             ).trim(),
+            sentCount: totalSentCount,
             error: '',
             code: '',
             windowExpired: false,
@@ -894,7 +904,7 @@ export async function sendZernioStructuredMessage(
     const waBodies = buildWhatsAppZernioBodies(accountId, payload);
     const attempt1 = await trySendWaBodies(waBodies);
     if (!attempt1.failure && attempt1.lastOk) {
-      return attempt1.lastOk;
+      return { ...attempt1.lastOk, sentCount: totalSentCount };
     }
 
     let firstFailure = attempt1.failure;
@@ -905,12 +915,12 @@ export async function sendZernioStructuredMessage(
           buildWhatsAppZernioBodies(accountId, payload, { includeCardType: false }),
         );
         if (!attempt2.failure && attempt2.lastOk) {
-          return attempt2.lastOk;
+          return { ...attempt2.lastOk, sentCount: totalSentCount };
         }
         // Retry 2: convert multi-card carousel to native WhatsApp Interactive List so users still pick in-chat
         const listAttempt = await trySendWaBodies(buildWhatsAppServiceListBodies(accountId, payload));
         if (!listAttempt.failure && listAttempt.lastOk) {
-          return listAttempt.lastOk;
+          return { ...listAttempt.lastOk, sentCount: totalSentCount };
         }
         firstFailure = listAttempt.failure ?? attempt2.failure ?? firstFailure;
       } else if (payload.attachmentUrl || payload.template) {
@@ -919,7 +929,7 @@ export async function sendZernioStructuredMessage(
         if (noImgBodies.length > 0 && !(noImgBodies.length === 1 && noImgBodies[0].message === payload.fallbackText)) {
           const noImgAttempt = await trySendWaBodies(noImgBodies);
           if (!noImgAttempt.failure && noImgAttempt.lastOk) {
-            return noImgAttempt.lastOk;
+            return { ...noImgAttempt.lastOk, sentCount: totalSentCount };
           }
         }
       }
@@ -943,6 +953,7 @@ export async function sendZernioStructuredMessage(
         httpStatus: 200,
         upstreamStatus: 200,
         externalMessageId: '',
+        sentCount: totalSentCount,
         error: '',
         code: '',
         windowExpired: false,
@@ -951,8 +962,9 @@ export async function sendZernioStructuredMessage(
         lastRes = await sendZernioReplyDetailed(apiKey, conversationId, accountId, chunk, 'whatsapp', {
           linkPreview: false,
         });
+        if (lastRes.ok) totalSentCount += 1;
       }
-      return lastRes;
+      return { ...lastRes, sentCount: totalSentCount };
     }
     const failStatus = firstFailure?.status ?? 502;
     const failData = firstFailure?.data ?? {};
@@ -962,6 +974,7 @@ export async function sendZernioStructuredMessage(
       httpStatus: classifiedWa.httpStatus,
       upstreamStatus: failStatus,
       externalMessageId: '',
+      sentCount: totalSentCount,
       error: classifiedWa.error,
       code: classifiedWa.code,
       windowExpired: classifiedWa.windowExpired,
@@ -976,6 +989,7 @@ export async function sendZernioStructuredMessage(
       httpStatus: 200,
       upstreamStatus: res1.status,
       externalMessageId: String((res1.data.message as Record<string, unknown> | undefined)?.id ?? res1.data.id ?? '').trim(),
+      sentCount: 1,
       error: '',
       code: '',
       windowExpired: false,
@@ -991,6 +1005,7 @@ export async function sendZernioStructuredMessage(
         httpStatus: 200,
         upstreamStatus: noImgRes.status,
         externalMessageId: '',
+        sentCount: 1,
         error: '',
         code: '',
         windowExpired: false,
@@ -1045,6 +1060,7 @@ export async function sendZernioStructuredMessage(
         externalMessageId: String(
           (genericCardRes.data.message as Record<string, unknown> | undefined)?.id ?? genericCardRes.data.id ?? '',
         ).trim(),
+        sentCount: 1,
         error: '',
         code: '',
         windowExpired: false,
@@ -1071,19 +1087,22 @@ export async function sendZernioStructuredMessage(
       }),
     );
     const chunks = splitTextToMaxChars(textFallbackBody, 900);
+    let fallbackSent = 0;
     let lastRes: ZernioSendResult = {
       ok: true,
       httpStatus: 200,
       upstreamStatus: 200,
       externalMessageId: '',
+      sentCount: 0,
       error: '',
       code: '',
       windowExpired: false,
     };
     for (const chunk of chunks) {
       lastRes = await sendZernioReplyDetailed(apiKey, conversationId, accountId, chunk);
+      if (lastRes.ok) fallbackSent += 1;
     }
-    return lastRes;
+    return { ...lastRes, sentCount: fallbackSent };
   }
 
   const classified = classifyZernioSendFailure(res1.status, res1.data);
@@ -1092,6 +1111,7 @@ export async function sendZernioStructuredMessage(
     httpStatus: classified.httpStatus,
     upstreamStatus: res1.status,
     externalMessageId: '',
+    sentCount: 0,
     error: classified.error,
     code: classified.code,
     windowExpired: classified.windowExpired,
@@ -1457,9 +1477,252 @@ function extractZernioAccountHandle(
   return normalizeHandle(String(raw ?? ''), platform);
 }
 
+async function recordWhatsappExtraUnits(
+  db: D1Database,
+  entry: {
+    storeSlug: string;
+    accountId: string;
+    conversationId: string;
+    extraUnits: number;
+    createdAt?: string;
+  },
+): Promise<void> {
+  const units = Math.trunc(entry.extraUnits);
+  if (!units) return;
+  const id = `waeu_${crypto.randomUUID().replace(/-/g, '')}`;
+  await db
+    .prepare(
+      `INSERT INTO whatsapp_extra_message_units (
+        id, store_slug, zernio_account_id, conversation_id, extra_units, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      entry.storeSlug,
+      entry.accountId,
+      entry.conversationId,
+      units,
+      entry.createdAt || new Date().toISOString(),
+    )
+    .run()
+    .catch(() => {});
+}
+
+export async function loadWhatsAppMonthlyQuota(
+  db: D1Database,
+  opts: {
+    storeSlug: string;
+    accountId?: string;
+    connected?: boolean;
+    apiKey?: string;
+    syncRequested?: boolean;
+    nowIso?: string;
+  },
+): Promise<WhatsAppQuotaSummary> {
+  const nowParsed = opts.nowIso ? Date.parse(opts.nowIso) : NaN;
+  const nowMs = Number.isFinite(nowParsed) ? nowParsed : Date.now();
+  const d = new Date(nowMs);
+  const year = d.getUTCFullYear();
+  const monthZero = d.getUTCMonth();
+  const periodMonth = `${year}-${String(monthZero + 1).padStart(2, '0')}`;
+  const monthStartMs = Date.UTC(year, monthZero, 1, 0, 0, 0, 0);
+  const periodStart = new Date(monthStartMs).toISOString();
+  const resetsAt = new Date(Date.UTC(year, monthZero + 1, 1, 0, 0, 0, 0)).toISOString();
+  const accountId = (opts.accountId ?? '').trim();
+
+  const [baseRow, extraRow, convoRow, cachedRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM dm_messages m
+         JOIN dm_conversations c ON c.id = m.conversation_id
+         WHERE m.store_slug = ?
+           AND m.direction = 'outbound'
+           AND m.created_at >= ?
+           AND COALESCE(NULLIF(c.platform, ''), 'instagram') = 'whatsapp'
+           AND (? = '' OR m.zernio_account_id = ?)`,
+      )
+      .bind(opts.storeSlug, periodStart, accountId, accountId)
+      .first<{ cnt?: number }>()
+      .catch(() => null),
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(extra_units), 0) AS cnt
+         FROM whatsapp_extra_message_units
+         WHERE store_slug = ?
+           AND created_at >= ?
+           AND (? = '' OR zernio_account_id = ?)`,
+      )
+      .bind(opts.storeSlug, periodStart, accountId, accountId)
+      .first<{ cnt?: number }>()
+      .catch(() => null),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM dm_conversations
+         WHERE store_slug = ?
+           AND COALESCE(NULLIF(platform, ''), 'instagram') = 'whatsapp'
+           AND last_message_at >= ?
+           AND (? = '' OR zernio_account_id = ?)`,
+      )
+      .bind(opts.storeSlug, periodStart, accountId, accountId)
+      .first<{ cnt?: number }>()
+      .catch(() => null),
+    accountId
+      ? db
+          .prepare(
+            'SELECT * FROM whatsapp_monthly_quota_cache WHERE connection_key = ? AND month_key = ? LIMIT 1',
+          )
+          .bind(`${opts.storeSlug}:${accountId}`, periodMonth)
+          .first<{
+            meta_service_used?: number | null;
+            meta_total_cost?: number;
+            meta_currency?: string;
+            messaging_limit_tier?: string;
+            quality_rating?: string;
+            synced_at?: string;
+          }>()
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const zahyaLoggedUsed = Math.max(0, Number(baseRow?.cnt ?? 0) + Number(extraRow?.cnt ?? 0));
+  const activeConversationsMonth = Math.max(0, Number(convoRow?.cnt ?? 0));
+
+  let metaReportedUsed: number | null =
+    cachedRow && typeof cachedRow.meta_service_used === 'number' && Number.isFinite(cachedRow.meta_service_used)
+      ? Math.max(0, Math.round(cachedRow.meta_service_used))
+      : null;
+  let metaCost = Number(cachedRow?.meta_total_cost ?? 0) || 0;
+  let metaCurrency = String(cachedRow?.meta_currency ?? '');
+  let messagingLimitTier = String(cachedRow?.messaging_limit_tier ?? '');
+  let qualityRating = String(cachedRow?.quality_rating ?? '');
+  let syncedAt = String(cachedRow?.synced_at ?? '');
+
+  const syncedMs = syncedAt ? Date.parse(syncedAt) : 0;
+  const cacheStale = !syncedMs || !Number.isFinite(syncedMs) || nowMs - syncedMs > WA_QUOTA_CACHE_TTL_MS;
+  const apiKey = (opts.apiKey ?? '').trim();
+
+  if (accountId && apiKey && opts.connected && (opts.syncRequested || !cachedRow || cacheStale)) {
+    const analyticsEndIso = new Date(Math.max(nowMs, monthStartMs + 60_000)).toISOString();
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(2500)
+        : undefined;
+    const [pricingRes, infoRes] = await Promise.all([
+      zernioFetchJson(
+        apiKey,
+        `/whatsapp/pricing-analytics?accountId=${encodeURIComponent(accountId)}&start=${encodeURIComponent(periodStart)}&end=${encodeURIComponent(analyticsEndIso)}&granularity=DAILY&dimensions=PRICING_TYPE,PRICING_CATEGORY&metricTypes=COST,VOLUME&pricingCategories=SERVICE`,
+        { signal },
+      ).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> })),
+      zernioFetchJson(apiKey, `/whatsapp/number-info?accountId=${encodeURIComponent(accountId)}`, {
+        signal,
+      }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> })),
+    ]);
+
+    let updatedMeta = false;
+    if (pricingRes.ok && Array.isArray(pricingRes.data.dataPoints)) {
+      let volSum = 0;
+      let costSum = 0;
+      for (const rawDp of pricingRes.data.dataPoints) {
+        if (!rawDp || typeof rawDp !== 'object') continue;
+        const dp = rawDp as Record<string, unknown>;
+        const pType = String(dp.pricingType ?? '').trim().toUpperCase();
+        const pCat = String(dp.pricingCategory ?? '').trim().toUpperCase();
+        if (pType === 'FREE_ENTRY_POINT') continue;
+        if (pType === 'FREE_CUSTOMER_SERVICE' || pCat === 'SERVICE' || (!pType && !pCat)) {
+          const v = Number(dp.volume ?? 0);
+          const c = Number(dp.cost ?? 0);
+          if (Number.isFinite(v) && v > 0) volSum += v;
+          if (Number.isFinite(c) && c > 0) costSum += c;
+        }
+      }
+      metaReportedUsed = Math.max(0, Math.round(volSum));
+      metaCost = Math.round(costSum * 10000) / 10000;
+      metaCurrency = String(pricingRes.data.currency ?? '').trim().toUpperCase();
+      updatedMeta = true;
+    }
+
+    if (infoRes.ok && infoRes.data.phone && typeof infoRes.data.phone === 'object') {
+      const phoneObj = infoRes.data.phone as Record<string, unknown>;
+      const qr = String(phoneObj.quality_rating ?? '').trim().toUpperCase();
+      const tier = String(phoneObj.messaging_limit_tier ?? '').trim().toUpperCase();
+      if (qr) qualityRating = qr;
+      if (tier) messagingLimitTier = tier;
+      updatedMeta = true;
+    }
+
+    if (updatedMeta) {
+      syncedAt = new Date(nowMs).toISOString();
+      await db
+        .prepare(
+          `INSERT INTO whatsapp_monthly_quota_cache (
+            connection_key, store_slug, zernio_account_id, month_key,
+            meta_service_used, meta_total_cost, meta_currency,
+            messaging_limit_tier, quality_rating, synced_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(connection_key) DO UPDATE SET
+            store_slug = excluded.store_slug,
+            zernio_account_id = excluded.zernio_account_id,
+            month_key = excluded.month_key,
+            meta_service_used = excluded.meta_service_used,
+            meta_total_cost = excluded.meta_total_cost,
+            meta_currency = excluded.meta_currency,
+            messaging_limit_tier = excluded.messaging_limit_tier,
+            quality_rating = excluded.quality_rating,
+            synced_at = excluded.synced_at`,
+        )
+        .bind(
+          `${opts.storeSlug}:${accountId}`,
+          opts.storeSlug,
+          accountId,
+          periodMonth,
+          metaReportedUsed,
+          metaCost,
+          metaCurrency,
+          messagingLimitTier,
+          qualityRating,
+          syncedAt,
+        )
+        .run()
+        .catch(() => {});
+    }
+  }
+
+  const usedCount = metaReportedUsed !== null ? Math.max(metaReportedUsed, zahyaLoggedUsed) : zahyaLoggedUsed;
+  const remainingCount = Math.max(0, WHATSAPP_FREE_MONTHLY_LIMIT - usedCount);
+  const overageCount = Math.max(0, usedCount - WHATSAPP_FREE_MONTHLY_LIMIT);
+  const source: WhatsAppQuotaSummary['source'] =
+    metaReportedUsed !== null && zahyaLoggedUsed > 0
+      ? 'meta_and_zahya'
+      : metaReportedUsed !== null
+        ? 'meta_analytics'
+        : 'zahya_log';
+
+  return {
+    monthlyLimit: WHATSAPP_FREE_MONTHLY_LIMIT,
+    usedCount,
+    remainingCount,
+    overageCount,
+    zahyaLoggedUsed,
+    metaReportedUsed,
+    activeConversationsMonth,
+    periodMonth,
+    periodStart,
+    resetsAt,
+    syncedAt,
+    source,
+    qualityRating,
+    messagingLimitTier,
+    metaCost,
+    metaCurrency,
+  };
+}
+
 function mapConnectionStatus(
   row: ZernioConnectionRow | null,
   platform: DmChannelPlatform = 'instagram',
+  whatsappQuota?: WhatsAppQuotaSummary,
 ): InstagramConnectionStatus {
   const effectivePlatform = row?.platform ? normalizeZernioPlatform(row.platform) : platform;
   if (!row || row.status === 'disconnected') {
@@ -1470,6 +1733,7 @@ function mapConnectionStatus(
       igHandle: '',
       connectedAt: '',
       updatedAt: row?.updated_at ?? '',
+      ...(whatsappQuota ? { whatsappQuota } : {}),
     };
   }
   const connected = row.status === 'connected' && Boolean(row.zernio_account_id);
@@ -1480,6 +1744,7 @@ function mapConnectionStatus(
     igHandle: row.ig_handle ? normalizeHandle(row.ig_handle, effectivePlatform) : '',
     connectedAt: row.connected_at || '',
     updatedAt: row.updated_at || '',
+    ...(whatsappQuota ? { whatsappQuota } : {}),
   };
 }
 
@@ -2111,6 +2376,15 @@ export async function sendStaffDmReplyForStore(
     externalMessageId: sendRes.externalMessageId,
     createdAt: nowIso,
   });
+  if (convoPlatform === 'whatsapp' && (sendRes.sentCount ?? 1) > 1) {
+    await recordWhatsappExtraUnits(env.DB, {
+      storeSlug: provider.slug,
+      accountId,
+      conversationId: convo.id,
+      extraUnits: (sendRes.sentCount ?? 1) - 1,
+      createdAt: nowIso,
+    });
+  }
 
   await env.DB.prepare(
     `UPDATE dm_conversations
@@ -2385,6 +2659,7 @@ export async function handleMerchantZernioRoutes(
     redirectPath?: string;
     profileDescription?: string;
     skipProCheck?: boolean;
+    nowIso?: string;
   },
 ): Promise<Response | null> {
   if (!path.startsWith('/api/integrations/zernio')) return null;
@@ -2450,7 +2725,18 @@ export async function handleMerchantZernioRoutes(
         username: hintUsername || undefined,
       });
     }
-    return json(mapConnectionStatus(row ?? null, platform));
+    let whatsappQuota: WhatsAppQuotaSummary | undefined;
+    if (platform === 'whatsapp') {
+      whatsappQuota = await loadWhatsAppMonthlyQuota(env.DB, {
+        storeSlug,
+        accountId: row?.status === 'connected' ? (row.zernio_account_id ?? '') : '',
+        connected: Boolean(row && row.status === 'connected' && row.zernio_account_id),
+        apiKey: env.ZERNIO_API_KEY,
+        syncRequested,
+        nowIso: options?.nowIso,
+      });
+    }
+    return json(mapConnectionStatus(row ?? null, platform, whatsappQuota));
   }
 
   if (path === '/api/integrations/zernio/connect' && method === 'POST') {
@@ -3696,6 +3982,15 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       externalMessageId: sendResult.externalMessageId,
       createdAt: nowIso,
     }).catch(() => {});
+    if (channelPlatform === 'whatsapp' && (sendResult.sentCount ?? 1) > 1) {
+      await recordWhatsappExtraUnits(db, {
+        storeSlug: provider.slug,
+        accountId: igContext.a,
+        conversationId: convoId,
+        extraUnits: (sendResult.sentCount ?? 1) - 1,
+        createdAt: nowIso,
+      });
+    }
   }
 
   return { ok: true };
@@ -3855,6 +4150,15 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
     externalMessageId: sendResult.externalMessageId,
     createdAt: nowIso,
   }).catch(() => {});
+  if (channelPlatform === 'whatsapp' && (sendResult.sentCount ?? 1) > 1) {
+    await recordWhatsappExtraUnits(db, {
+      storeSlug: provider.slug,
+      accountId,
+      conversationId: convo.id,
+      extraUnits: (sendResult.sentCount ?? 1) - 1,
+      createdAt: nowIso,
+    });
+  }
 
   return { sent: true, checkInUrl, threadId };
 }
@@ -5006,26 +5310,34 @@ export async function handleZernioWebhook(
         outcome.action !== 'coalesced'
       ) {
         const sendStartMs = Date.now();
+        let totalDispatchedMessages = 0;
+        const attemptedLiveSend = Boolean(deps.sendStructuredReply || deps.sendReply || env.ZERNIO_API_KEY);
         if (outcome.structuredReplies && outcome.structuredReplies.length > 0) {
           for (const sr of outcome.structuredReplies) {
             if (deps.sendStructuredReply) {
-              await deps.sendStructuredReply({
+              const srOk = await deps.sendStructuredReply({
                 conversationId: threadId,
                 accountId,
                 payload: sr,
                 channel: platform,
               });
+              if (srOk) {
+                totalDispatchedMessages +=
+                  platform === 'whatsapp' ? Math.max(1, buildWhatsAppZernioBodies(accountId, sr).length) : 1;
+              }
             } else if (deps.sendReply) {
-              await deps.sendReply({
+              const rOk = await deps.sendReply({
                 conversationId: threadId,
                 accountId,
                 message: sr.text,
                 channel: platform,
               });
+              if (rOk) totalDispatchedMessages += 1;
             } else if (env.ZERNIO_API_KEY) {
-              await sendZernioStructuredMessage(env.ZERNIO_API_KEY, threadId, accountId, sr, {
+              const srRes = await sendZernioStructuredMessage(env.ZERNIO_API_KEY, threadId, accountId, sr, {
                 channel: platform,
               });
+              totalDispatchedMessages += Math.max(0, srRes.sentCount ?? (srRes.ok ? 1 : 0));
             }
           }
         } else {
@@ -5038,15 +5350,38 @@ export async function handleZernioWebhook(
           const safeChunks = rawChunks.flatMap((chunk) => splitTextToMaxChars(chunk, 900));
           for (const chunk of safeChunks) {
             if (deps.sendReply) {
-              await deps.sendReply({
+              const rOk = await deps.sendReply({
                 conversationId: threadId,
                 accountId,
                 message: chunk,
                 channel: platform,
               });
+              if (rOk) totalDispatchedMessages += 1;
             } else if (env.ZERNIO_API_KEY) {
-              await sendZernioReply(env.ZERNIO_API_KEY, threadId, accountId, chunk, platform);
+              const chunkRes = await sendZernioReplyDetailed(
+                env.ZERNIO_API_KEY,
+                threadId,
+                accountId,
+                chunk,
+                platform,
+              );
+              if (chunkRes.ok) {
+                totalDispatchedMessages += Math.max(1, chunkRes.sentCount ?? 1);
+              }
             }
+          }
+        }
+        if (platform === 'whatsapp' && attemptedLiveSend) {
+          const baseLoggedUnits = outcome.replyText?.trim() ? 1 : 0;
+          const unitDelta = totalDispatchedMessages - baseLoggedUnits;
+          if (unitDelta !== 0) {
+            await recordWhatsappExtraUnits(env.DB, {
+              storeSlug: conn.store_slug,
+              accountId,
+              conversationId: threadId || senderId,
+              extraUnits: unitDelta,
+              createdAt: nowIso,
+            });
           }
         }
         zernioSendMs = Math.max(0, Date.now() - sendStartMs);

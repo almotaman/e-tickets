@@ -38,6 +38,7 @@ import {
   handleAdminIgGrowthRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
+  loadWhatsAppMonthlyQuota,
   sendInstagramBookingSubmittedAckIfLinked,
   sendInstagramQrPassOnConfirmIfLinked,
   syncZernioInstagramIceBreakers,
@@ -114,6 +115,9 @@ const services = [
 ];
 
 const conversations = [];
+const dmMessages = [];
+const whatsappQuotaCache = [];
+const whatsappExtraUnits = [];
 const bookings = [];
 const media = [];
 const messageTemplates = [];
@@ -280,6 +284,61 @@ const db = {
             }
             if (norm.includes('FROM dm_conversations WHERE id = ?')) {
               return conversations.find((c) => c.id === params[0]) ?? null;
+            }
+            if (
+              norm.includes('FROM dm_messages m JOIN dm_conversations c ON c.id = m.conversation_id') &&
+              norm.includes('COUNT(*) AS cnt')
+            ) {
+              const storeSlug = String(params[0]);
+              const periodStart = String(params[1]);
+              const accountFilter = String(params[2] ?? '');
+              const convoById = new Map(conversations.map((c) => [c.id, c]));
+              let cnt = 0;
+              for (const m of dmMessages) {
+                if (m.store_slug !== storeSlug || m.direction !== 'outbound') continue;
+                if (String(m.created_at ?? '') < periodStart) continue;
+                if (accountFilter && String(m.zernio_account_id ?? '') !== accountFilter) continue;
+                const c = convoById.get(String(m.conversation_id ?? ''));
+                if (String(c?.platform || 'instagram') === 'whatsapp') cnt += 1;
+              }
+              return { cnt };
+            }
+            if (norm.includes('FROM whatsapp_extra_message_units')) {
+              const storeSlug = String(params[0]);
+              const periodStart = String(params[1]);
+              const accountFilter = String(params[2] ?? '');
+              let cnt = 0;
+              for (const u of whatsappExtraUnits) {
+                if (u.store_slug !== storeSlug) continue;
+                if (String(u.created_at ?? '') < periodStart) continue;
+                if (accountFilter && String(u.zernio_account_id ?? '') !== accountFilter) continue;
+                cnt += Number(u.extra_units ?? 0) || 0;
+              }
+              return { cnt };
+            }
+            if (
+              norm.includes("FROM dm_conversations WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = 'whatsapp'") &&
+              norm.includes('last_message_at >= ?')
+            ) {
+              const storeSlug = String(params[0]);
+              const periodStart = String(params[1]);
+              const accountFilter = String(params[2] ?? '');
+              return {
+                cnt: conversations.filter(
+                  (c) =>
+                    c.store_slug === storeSlug &&
+                    String(c.platform || 'instagram') === 'whatsapp' &&
+                    String(c.last_message_at ?? '') >= periodStart &&
+                    (!accountFilter || String(c.zernio_account_id ?? '') === accountFilter),
+                ).length,
+              };
+            }
+            if (norm.includes('FROM whatsapp_monthly_quota_cache WHERE connection_key = ? AND month_key = ?')) {
+              return (
+                whatsappQuotaCache.find(
+                  (r) => r.connection_key === params[0] && r.month_key === params[1],
+                ) ?? null
+              );
             }
             if (norm.includes('FROM media WHERE id = ?')) {
               return media.find((m) => m.id === params[0]) ?? null;
@@ -511,8 +570,14 @@ const db = {
               const targetList =
                 tableName === 'dm_conversations'
                   ? conversations
-                  : tableName === 'bookings'
-                    ? bookings
+                  : tableName === 'dm_messages'
+                    ? dmMessages
+                    : tableName === 'whatsapp_monthly_quota_cache'
+                      ? whatsappQuotaCache
+                      : tableName === 'whatsapp_extra_message_units'
+                        ? whatsappExtraUnits
+                        : tableName === 'bookings'
+                          ? bookings
                     : tableName === 'media'
                       ? media
                       : tableName === 'ig_automation_rules'
@@ -2361,4 +2426,17 @@ assert.equal(waBookBodies[0].interactive?.type, 'cta_url');
 assert.match(String(waBookBodies[0].interactive?.action?.parameters?.url || ''), /dm_ch=whatsapp/);
 assert.match(String(waBookBodies[0].interactive?.action?.parameters?.url || ''), /ig_t=/);
 console.log('[PASS] 36. WhatsApp Business Coexistence Option C (3 buttons -> cta_url booking link, custom templates & channel isolation) verified');
+
+const quotaCheck = await loadWhatsAppMonthlyQuota(db, {
+  storeSlug: STORE_SLUG,
+  accountId: WA_ACC_ID,
+  connected: true,
+  nowIso: '2026-12-29T09:05:00.000Z',
+});
+assert.equal(quotaCheck.monthlyLimit, 1000);
+assert.equal(quotaCheck.usedCount, 2);
+assert.equal(quotaCheck.remainingCount, 998);
+assert.equal(quotaCheck.overageCount, 0);
+assert.equal(quotaCheck.periodMonth, '2026-12');
+console.log('[PASS] 37. WhatsApp 1,000 monthly free limit real counter (used & remaining tracking) verified');
 

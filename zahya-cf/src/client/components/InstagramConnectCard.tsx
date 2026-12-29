@@ -123,6 +123,28 @@ export function InstagramConnectCard({
   }
 
   const isConnected = Boolean(status?.connected);
+  const quota = isWhatsapp ? status?.whatsappQuota : undefined;
+  const quotaLimit = Math.max(1, quota?.monthlyLimit ?? 1000);
+  const quotaUsed = Math.max(0, quota?.usedCount ?? 0);
+  const quotaRemaining = Math.max(0, quota?.remainingCount ?? quotaLimit);
+  const quotaOverage = Math.max(0, quota?.overageCount ?? 0);
+  const quotaPct = Math.min(100, Math.round((quotaUsed / quotaLimit) * 1000) / 10);
+  const quotaTierState: 'healthy' | 'warning' | 'critical' =
+    quotaRemaining === 0 ? 'critical' : quotaRemaining <= 200 ? 'warning' : 'healthy';
+  const resetDateLabel = (() => {
+    if (!quota?.resetsAt) return '';
+    const d = new Date(quota.resetsAt);
+    return Number.isNaN(d.getTime())
+      ? ''
+      : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  })();
+  const syncedLabel = (() => {
+    if (!quota?.syncedAt) return '';
+    const d = new Date(quota.syncedAt);
+    return Number.isNaN(d.getTime())
+      ? ''
+      : d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  })();
 
   return (
     <section className="rounded-2xl border border-stone-200 bg-white p-6 space-y-4">
@@ -183,7 +205,7 @@ export function InstagramConnectCard({
                       Link your existing WhatsApp Business app via Coexistence QR for <b>{storeName}</b>. Customers keep calling and texting your usual number while Zahya automates 3-button menus, cancel/reschedule, and QR passes.
                       {!effectiveIsPro && (
                         <span className="ml-1 font-semibold text-amber-900">
-                          Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) and submit your receipt to unlock.
+                          Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) and submit your receipt to unlock (includes Meta&apos;s 1,000 free monthly service messages counter).
                         </span>
                       )}
                     </>
@@ -249,6 +271,143 @@ export function InstagramConnectCard({
           )}
         </div>
       </div>
+
+      {isWhatsapp && effectiveIsPro && (
+        <div
+          className={`rounded-xl border p-4 space-y-2.5 ${
+            quotaTierState === 'critical'
+              ? 'border-rose-200 bg-rose-50/60'
+              : quotaTierState === 'warning'
+                ? 'border-amber-200 bg-amber-50/60'
+                : 'border-stone-200 bg-stone-50/70'
+          }`}
+        >
+          {!quota ? (
+            <p className="text-xs text-stone-500">
+              {loading ? 'Loading monthly 1,000 service message counter…' : 'Monthly counter ready once refreshed.'}
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-ink">
+                    Monthly Free WhatsApp Replies ({quota.periodMonth})
+                  </span>
+                  {resetDateLabel && (
+                    <span className="rounded-full border border-stone-200 bg-white px-2 py-0.5 text-[10px] font-medium text-stone-600">
+                      Resets {resetDateLabel}
+                    </span>
+                  )}
+                  {quota.qualityRating && (
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        quota.qualityRating === 'GREEN'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : quota.qualityRating === 'YELLOW'
+                            ? 'border-amber-200 bg-amber-50 text-amber-900'
+                            : quota.qualityRating === 'RED'
+                              ? 'border-rose-200 bg-rose-50 text-rose-800'
+                              : 'border-stone-200 bg-white text-stone-600'
+                      }`}
+                    >
+                      Quality: {quota.qualityRating}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-stone-600">
+                    <b>{quotaUsed.toLocaleString('en-US')}</b> / {quotaLimit.toLocaleString('en-US')} used ({quotaPct}%)
+                  </span>
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                      quotaTierState === 'critical'
+                        ? 'border-rose-300 bg-rose-100 text-rose-900'
+                        : quotaTierState === 'warning'
+                          ? 'border-amber-300 bg-amber-100 text-amber-950'
+                          : 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                    }`}
+                  >
+                    {quotaOverage > 0
+                      ? `0 left · +${quotaOverage.toLocaleString('en-US')} over 1,000`
+                      : `${quotaRemaining.toLocaleString('en-US')} left`}
+                  </span>
+                </div>
+              </div>
+
+              <div
+                className="h-2.5 w-full overflow-hidden rounded-full bg-stone-200"
+                role="progressbar"
+                aria-valuenow={Math.min(quotaLimit, quotaUsed)}
+                aria-valuemin={0}
+                aria-valuemax={quotaLimit}
+                aria-label="Monthly WhatsApp 1,000 free replies usage"
+              >
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    quotaTierState === 'critical'
+                      ? 'bg-rose-600'
+                      : quotaTierState === 'warning'
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-600'
+                  }`}
+                  style={{ width: `${quotaPct}%` }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-600">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span>
+                    Zahya sent: <b className="text-ink">{quota.zahyaLoggedUsed.toLocaleString('en-US')}</b>
+                  </span>
+                  <span>·</span>
+                  <span>
+                    Active chats: <b className="text-ink">{quota.activeConversationsMonth.toLocaleString('en-US')}</b>
+                  </span>
+                  {quota.metaReportedUsed !== null ? (
+                    <>
+                      <span>·</span>
+                      <span>
+                        Meta analytics: <b className="text-ink">{quota.metaReportedUsed.toLocaleString('en-US')}</b>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>·</span>
+                      <span>Tracked live from Zahya dispatches</span>
+                    </>
+                  )}
+                  {quota.metaCost > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>
+                        Est. Meta fee: <b className="text-ink">{quota.metaCost} {quota.metaCurrency || 'USD'}</b>
+                      </span>
+                    </>
+                  )}
+                </span>
+                {syncedLabel && <span className="text-stone-500">Meta synced {syncedLabel}</span>}
+              </div>
+
+              {quotaTierState !== 'healthy' ? (
+                <p
+                  className={`text-[11px] leading-4 font-medium ${
+                    quotaTierState === 'critical' ? 'text-rose-900' : 'text-amber-900'
+                  }`}
+                >
+                  {quotaTierState === 'critical'
+                    ? 'You have used all 1,000 free monthly service replies. Make sure a valid card is added in Meta Business Suite so Meta continues delivering automated replies.'
+                    : 'Approaching Meta’s 1,000 free monthly replies limit. Add/verify a payment method in Meta Business Suite before hitting 1,000 to prevent delivery pauses.'}
+                </p>
+              ) : (
+                <p className="text-[11px] leading-4 text-stone-500">
+                  Meta grants 1,000 free service replies per calendar month per WhatsApp Business number inside 24-hour customer windows (incoming client messages &amp; mobile app replies stay free).
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </section>
   );
 }

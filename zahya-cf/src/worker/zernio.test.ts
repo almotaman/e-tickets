@@ -196,6 +196,8 @@ function createInMemoryZernioDb(seed: {
   const igAutomationRules: Array<Record<string, unknown>> = [];
   const igIceBreakers: Array<Record<string, unknown>> = [];
   const analyticsEvents: Array<Record<string, unknown>> = [];
+  const whatsappQuotaCache: Array<Record<string, unknown>> = [];
+  const whatsappExtraUnits: Array<Record<string, unknown>> = [];
 
   function findTable(name: string): Array<Record<string, unknown>> | null {
     if (name === 'providers') return providers as unknown as Array<Record<string, unknown>>;
@@ -211,6 +213,8 @@ function createInMemoryZernioDb(seed: {
     if (name === 'ig_automation_rules') return igAutomationRules;
     if (name === 'ig_ice_breakers') return igIceBreakers;
     if (name === 'analytics_events') return analyticsEvents;
+    if (name === 'whatsapp_monthly_quota_cache') return whatsappQuotaCache;
+    if (name === 'whatsapp_extra_message_units') return whatsappExtraUnits;
     return null;
   }
 
@@ -368,6 +372,61 @@ function createInMemoryZernioDb(seed: {
                       m.conversation_id === convoId &&
                       m.sender_role === 'staff' &&
                       String(m.created_at ?? '') >= since,
+                  ) ?? null
+                ) as unknown as T;
+              }
+              if (
+                norm.includes('FROM dm_messages m JOIN dm_conversations c ON c.id = m.conversation_id') &&
+                norm.includes('COUNT(*) AS cnt')
+              ) {
+                const storeSlug = String(params[0]);
+                const periodStart = String(params[1]);
+                const accountFilter = String(params[2] ?? '');
+                const convoById = new Map(conversations.map((c) => [c.id, c]));
+                let cnt = 0;
+                for (const m of dmMessages) {
+                  if (m.store_slug !== storeSlug || m.direction !== 'outbound') continue;
+                  if (String(m.created_at ?? '') < periodStart) continue;
+                  if (accountFilter && String(m.zernio_account_id ?? '') !== accountFilter) continue;
+                  const c = convoById.get(String(m.conversation_id ?? ''));
+                  const plat = String((c as Record<string, unknown> | undefined)?.platform || 'instagram');
+                  if (plat === 'whatsapp') cnt += 1;
+                }
+                return { cnt } as unknown as T;
+              }
+              if (norm.includes('FROM whatsapp_extra_message_units')) {
+                const storeSlug = String(params[0]);
+                const periodStart = String(params[1]);
+                const accountFilter = String(params[2] ?? '');
+                let cnt = 0;
+                for (const u of whatsappExtraUnits) {
+                  if (u.store_slug !== storeSlug) continue;
+                  if (String(u.created_at ?? '') < periodStart) continue;
+                  if (accountFilter && String(u.zernio_account_id ?? '') !== accountFilter) continue;
+                  cnt += Number(u.extra_units ?? 0) || 0;
+                }
+                return { cnt } as unknown as T;
+              }
+              if (
+                norm.includes("FROM dm_conversations WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = 'whatsapp'") &&
+                norm.includes('last_message_at >= ?')
+              ) {
+                const storeSlug = String(params[0]);
+                const periodStart = String(params[1]);
+                const accountFilter = String(params[2] ?? '');
+                const cnt = conversations.filter(
+                  (c) =>
+                    c.store_slug === storeSlug &&
+                    String(c.platform || 'instagram') === 'whatsapp' &&
+                    String(c.last_message_at ?? '') >= periodStart &&
+                    (!accountFilter || String(c.zernio_account_id ?? '') === accountFilter),
+                ).length;
+                return { cnt } as unknown as T;
+              }
+              if (norm.includes('FROM whatsapp_monthly_quota_cache WHERE connection_key = ? AND month_key = ?')) {
+                return (
+                  whatsappQuotaCache.find(
+                    (r) => r.connection_key === params[0] && r.month_key === params[1],
                   ) ?? null
                 ) as unknown as T;
               }
@@ -9835,6 +9894,326 @@ test('WhatsApp Option C storefront link, Arabic template/language sync, Zernio B
     assert.match(reschedQrCta.action?.parameters?.url || '', /\/check-in\/qr_optc_wa_1$/);
     assert.equal((bookings[0] as unknown as BookingRow).booking_date, '2027-01-25');
     assert.equal((bookings[0] as unknown as BookingRow).start_time, '15:30');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('WhatsApp 1,000 monthly free service messages counter tracks real outbound units, multi-list sends, failed send offsets, Meta pricing-analytics sync, and monthly reset', async () => {
+  const proStore: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_wa_quota',
+    slug: 'quota-salon',
+    name: 'Quota Beauty Studio',
+    plan_tier: 'pro',
+    pro_expires_at: '2027-06-01T00:00:00.000Z',
+    open_hour: 9,
+    close_hour: 17,
+    working_days: JSON.stringify(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Saturday', 'Sunday']),
+  };
+  const { db, bookings, dmMessages } = createInMemoryZernioDb({
+    providers: [proStore, { ...SAMPLE_SALON, id: 'prv_other', slug: 'other-store', plan_tier: 'pro', pro_expires_at: '2027-06-01T00:00:00.000Z' }],
+    services: [
+      { ...HAIR_SERVICE, id: 'svc_q_1', provider_id: 'prv_wa_quota', duration_minutes: 30, title: 'Classic Facial', price_egp: 600 },
+    ],
+    connections: [
+      {
+        id: 'zc_q_wa',
+        store_slug: proStore.slug,
+        platform: 'whatsapp',
+        zernio_profile_id: 'prof_q_1',
+        zernio_account_id: 'acc_q_wa',
+        ig_handle: '+201055566677',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'zc_q_ig',
+        store_slug: proStore.slug,
+        platform: 'instagram',
+        zernio_profile_id: 'prof_q_1',
+        zernio_account_id: 'acc_q_ig',
+        ig_handle: '@quota_ig',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  bookings.push({
+    id: 'bk_q_1',
+    provider_id: proStore.id,
+    ig_sender_id: '201099911122',
+    service_id: 'svc_q_1',
+    service_summary: 'Classic Facial',
+    client_name: 'Laila',
+    client_whatsapp: '+201099911122',
+    booking_date: '2026-12-30',
+    start_time: '11:00',
+    end_time: '11:30',
+    location_mode: 'studio',
+    client_address: '',
+    total_price: 600,
+    deposit_required: 150,
+    currency: 'EGP',
+    receipt_url: '',
+    deposit_status: 'verified',
+    booking_status: 'confirmed',
+    qr_token: 'qr_q_1',
+    qr_status: 'valid',
+    notes: '',
+    created_at: '2026-12-29T08:00:00.000Z',
+  } as unknown as Record<string, unknown>);
+
+  let failNextWaSend = false;
+  let metaAnalyticsCalls = 0;
+  let mockMetaServiceVol = 2; // lagging behind live D1 logs initially
+  let mockMetaQuality = 'GREEN';
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes('zernio.com/api/v1/inbox/conversations/') && u.endsWith('/messages')) {
+      if (failNextWaSend) {
+        return new Response(JSON.stringify({ error: 'Upstream timeout' }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, id: `zm_${Date.now()}` }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.includes('zernio.com/api/v1/whatsapp/pricing-analytics')) {
+      metaAnalyticsCalls += 1;
+      assert.match(u, /granularity=DAILY/);
+      assert.match(u, /pricingCategories=SERVICE/);
+      return new Response(
+        JSON.stringify({
+          accountId: 'acc_q_wa',
+          phoneNumber: '201055566677',
+          granularity: 'DAILY',
+          currency: 'USD',
+          dataPoints: [
+            { pricingType: 'FREE_CUSTOMER_SERVICE', pricingCategory: 'SERVICE', volume: mockMetaServiceVol, cost: 0 },
+            { pricingType: 'REGULAR', pricingCategory: 'MARKETING', volume: 90, cost: 1.5 },
+            { pricingType: 'FREE_ENTRY_POINT', pricingCategory: 'SERVICE', volume: 15, cost: 0 },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (u.includes('zernio.com/api/v1/whatsapp/number-info')) {
+      return new Response(
+        JSON.stringify({
+          phone: {
+            quality_rating: mockMetaQuality,
+            messaging_limit_tier: 'TIER_2K',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (u.includes('zernio.com')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return origFetch(url as RequestInfo | URL, init);
+  };
+
+  const env = { DB: db, ZERNIO_API_KEY: 'zernio_quota_key', ZERNIO_WEBHOOK_SECRET: 'whsec_quota' };
+  const ownerAuth = {
+    clerkUserId: 'user_quota',
+    email: proStore.email,
+    provider: proStore,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    roleName: 'Owner',
+    permissions: ['manage_settings', 'manage_bookings', 'view_schedule'] as const,
+    teamMember: null,
+  };
+
+  const sendSignedEvent = async (
+    channel: 'whatsapp' | 'instagram',
+    evtId: string,
+    msgId: string,
+    text: string,
+    metadata?: Record<string, unknown>,
+  ) => {
+    const body = JSON.stringify({
+      id: evtId,
+      event: 'message.received',
+      account: { id: channel === 'whatsapp' ? 'acc_q_wa' : 'acc_q_ig', platform: channel },
+      message: {
+        id: msgId,
+        conversationId: channel === 'whatsapp' ? 'thr_wa_q' : 'thr_ig_q',
+        platform: channel,
+        direction: 'incoming',
+        sender: {
+          id: channel === 'whatsapp' ? '201099911122' : 'ig_sender_q',
+          name: 'Laila',
+        },
+        text,
+      },
+      ...(metadata ? { metadata } : {}),
+    });
+    const sig = await computeZernioSignature(body, env.ZERNIO_WEBHOOK_SECRET);
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-zernio-signature': sig },
+        body,
+      }),
+      env,
+      'https://www.zahya.tech',
+      async () => {},
+      { nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 600, nowIso: '2026-12-29T10:00:00.000Z' } },
+    );
+  };
+
+  try {
+    // 1. Send 1 Instagram DM first -> must NEVER be counted against WhatsApp 1,000 limit!
+    const igRes = await sendSignedEvent('instagram', 'eq_ig_1', 'mq_ig_1', 'Hi IG');
+    assert.equal(igRes.status, 200);
+
+    // 2. Send 3 WhatsApp turns:
+    //    - Greeting (1 msg)
+    //    - Cancel/Reschedule menu (1 msg)
+    //    - Pick Reschedule -> picks day with 16 open 30-min slots (9:00..16:30) = 2 Interactive List messages!
+    const w1 = await sendSignedEvent('whatsapp', 'eq_wa_1', 'mq_wa_1', 'أهلاً');
+    assert.equal(w1.status, 200);
+    const w2 = await sendSignedEvent('whatsapp', 'eq_wa_2', 'mq_wa_2', 'Cancel', {
+      interactiveType: 'button_reply',
+      interactiveId: 'ZAHYA_MENU:CANCEL',
+    });
+    assert.equal(w2.status, 200);
+    const w3 = await sendSignedEvent('whatsapp', 'eq_wa_3', 'mq_wa_3', 'Reschedule', {
+      interactiveType: 'button_reply',
+      interactiveId: 'ZAHYA_CANCEL:RESCHEDULE',
+    });
+    assert.equal(w3.status, 200);
+    const w4 = await sendSignedEvent('whatsapp', 'eq_wa_4', 'mq_wa_4', '2026-12-31', {
+      interactiveType: 'list_reply',
+      interactiveId: 'ZAHYA_DATE:2026-12-31',
+    });
+    assert.equal(w4.status, 200); // 16 slots -> 2 WhatsApp lists sent (+1 extra unit!)
+
+    // Total Zahya WhatsApp outbound dispatches so far = 1 + 1 + 1 + 2 = 5!
+    // 3. Failed send does NOT eat quota (offsets pre-logged row by -1)
+    failNextWaSend = true;
+    const w5Fail = await sendSignedEvent('whatsapp', 'eq_wa_5_fail', 'mq_wa_5_fail', '10:00');
+    assert.equal(w5Fail.status, 200);
+    failNextWaSend = false;
+
+    // 4. Add a direct manual outbound staff message on WhatsApp -> +1 => total = 6
+    dmMessages.push({
+      id: 'dmm_staff_q_1',
+      conversation_id: dmMessages.find((m) => m.store_slug === proStore.slug && m.zernio_account_id === 'acc_q_wa')?.conversation_id,
+      store_slug: proStore.slug,
+      zernio_account_id: 'acc_q_wa',
+      thread_id: 'thr_wa_q',
+      sender_id: '201099911122',
+      direction: 'outbound',
+      sender_role: 'staff',
+      sender_name: 'Owner',
+      body_text: 'Manual follow up',
+      external_message_id: 'zm_staff_1',
+      created_at: '2026-12-29T10:15:00.000Z',
+    });
+
+    const stat1 = await handleMerchantZernioRoutes(
+      new Request('https://www.zahya.tech/api/integrations/zernio/status?platform=whatsapp'),
+      env,
+      ownerAuth as never,
+      '/api/integrations/zernio/status',
+      'GET',
+      'https://www.zahya.tech',
+      async () => {},
+      { nowIso: '2026-12-29T10:20:00.000Z' },
+    );
+    assert.equal(stat1?.status, 200);
+    const json1 = (await stat1?.json()) as {
+      whatsappQuota?: {
+        monthlyLimit: number;
+        usedCount: number;
+        remainingCount: number;
+        overageCount: number;
+        zahyaLoggedUsed: number;
+        metaReportedUsed: number | null;
+        activeConversationsMonth: number;
+        qualityRating: string;
+        periodMonth: string;
+      };
+    };
+    assert.ok(json1.whatsappQuota);
+    assert.equal(json1.whatsappQuota.monthlyLimit, 1000);
+    assert.equal(json1.whatsappQuota.zahyaLoggedUsed, 6);
+    assert.equal(json1.whatsappQuota.metaReportedUsed, 2);
+    // Uses Math.max(meta=2, zahya=6) = 6 -> 994 left!
+    assert.equal(json1.whatsappQuota.usedCount, 6);
+    assert.equal(json1.whatsappQuota.remainingCount, 994);
+    assert.equal(json1.whatsappQuota.overageCount, 0);
+    assert.equal(json1.whatsappQuota.qualityRating, 'GREEN');
+    assert.equal(json1.whatsappQuota.periodMonth, '2026-12');
+    assert.equal(metaAnalyticsCalls, 1);
+
+    // 5. Immediate cached status read without sync=1 does NOT hit Zernio pricing-analytics again
+    const callsBeforeCached = metaAnalyticsCalls;
+    const statCached = await handleMerchantZernioRoutes(
+      new Request('https://www.zahya.tech/api/integrations/zernio/status?platform=whatsapp'),
+      env,
+      ownerAuth as never,
+      '/api/integrations/zernio/status',
+      'GET',
+      'https://www.zahya.tech',
+      async () => {},
+      { nowIso: '2026-12-29T10:21:00.000Z' },
+    );
+    assert.equal(statCached?.status, 200);
+    assert.equal(metaAnalyticsCalls, callsBeforeCached);
+
+    // 6. Explicit Refresh (sync=1) picks up higher Meta FREE_CUSTOMER_SERVICE volume (e.g. 1012 over limit)
+    mockMetaServiceVol = 1012;
+    mockMetaQuality = 'YELLOW';
+    const statSync = await handleMerchantZernioRoutes(
+      new Request('https://www.zahya.tech/api/integrations/zernio/status?platform=whatsapp&sync=1'),
+      env,
+      ownerAuth as never,
+      '/api/integrations/zernio/status',
+      'GET',
+      'https://www.zahya.tech',
+      async () => {},
+      { nowIso: '2026-12-29T10:22:00.000Z' },
+    );
+    const jsonSync = (await statSync?.json()) as {
+      whatsappQuota?: { usedCount: number; remainingCount: number; overageCount: number; qualityRating: string };
+    };
+    assert.equal(jsonSync.whatsappQuota?.usedCount, 1012);
+    assert.equal(jsonSync.whatsappQuota?.remainingCount, 0);
+    assert.equal(jsonSync.whatsappQuota?.overageCount, 12);
+    assert.equal(jsonSync.whatsappQuota?.qualityRating, 'YELLOW');
+
+    // 7. New calendar month resets D1 counter & starts fresh on 2027-01
+    mockMetaServiceVol = 0;
+    const statNextMonth = await handleMerchantZernioRoutes(
+      new Request('https://www.zahya.tech/api/integrations/zernio/status?platform=whatsapp&sync=1'),
+      env,
+      ownerAuth as never,
+      '/api/integrations/zernio/status',
+      'GET',
+      'https://www.zahya.tech',
+      async () => {},
+      { nowIso: '2027-01-01T00:10:00.000Z' },
+    );
+    const jsonNextMonth = (await statNextMonth?.json()) as {
+      whatsappQuota?: { usedCount: number; remainingCount: number; overageCount: number; periodMonth: string };
+    };
+    assert.equal(jsonNextMonth.whatsappQuota?.periodMonth, '2027-01');
+    assert.equal(jsonNextMonth.whatsappQuota?.usedCount, 0);
+    assert.equal(jsonNextMonth.whatsappQuota?.remainingCount, 1000);
+    assert.equal(jsonNextMonth.whatsappQuota?.overageCount, 0);
   } finally {
     globalThis.fetch = origFetch;
   }

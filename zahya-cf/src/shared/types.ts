@@ -305,6 +305,27 @@ export interface SuperadminOverviewResponse {
 
 export type DmChannelPlatform = 'instagram' | 'whatsapp';
 
+export const WHATSAPP_FREE_MONTHLY_LIMIT = 1000;
+
+export interface WhatsAppQuotaSummary {
+  monthlyLimit: number;
+  usedCount: number;
+  remainingCount: number;
+  overageCount: number;
+  zahyaLoggedUsed: number;
+  metaReportedUsed: number | null;
+  activeConversationsMonth: number;
+  periodMonth: string;
+  periodStart: string;
+  resetsAt: string;
+  syncedAt: string;
+  source: 'meta_and_zahya' | 'meta_analytics' | 'zahya_log';
+  qualityRating: string;
+  messagingLimitTier: string;
+  metaCost: number;
+  metaCurrency: string;
+}
+
 export interface InstagramConnectionStatus {
   platform?: DmChannelPlatform;
   connected: boolean;
@@ -312,6 +333,7 @@ export interface InstagramConnectionStatus {
   igHandle: string;
   connectedAt: string;
   updatedAt: string;
+  whatsappQuota?: WhatsAppQuotaSummary;
 }
 
 export interface DmThreadMessage {
