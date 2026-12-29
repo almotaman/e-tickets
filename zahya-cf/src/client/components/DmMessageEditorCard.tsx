@@ -30,6 +30,7 @@ import {
   sanitizePreviewSegmentText,
   serializeDmPreviewBlocks,
   validateAndSanitizeDmTemplate,
+  WHATSAPP_FLOW_MESSAGE_KEYS,
   type DmPreviewLine,
   type DmPreviewSegment,
 } from '../../shared/dmTemplates.ts';
@@ -752,8 +753,13 @@ export function DmMessageEditorCard({
           {/* Primary Instagram DM Sequence Tabs + Collapsible Legacy Text Steps */}
           {(() => {
             const buttonKeySet = new Set<DmTemplateKey>(DM_BUTTON_TEMPLATE_KEYS);
-            const optionBSet = new Set<DmTemplateKey>(OPTION_B_MESSAGE_KEYS);
-            const legacySet = new Set<DmTemplateKey>(LEGACY_DM_MESSAGE_KEYS);
+            const primaryKeys = channel === 'whatsapp' ? WHATSAPP_FLOW_MESSAGE_KEYS : OPTION_B_MESSAGE_KEYS;
+            const primarySet = new Set<DmTemplateKey>(primaryKeys);
+            const legacySet = new Set<DmTemplateKey>(
+              channel === 'whatsapp'
+                ? (['greeting', 'booked_confirmation', 'handoff_reply'] as readonly DmTemplateKey[])
+                : LEGACY_DM_MESSAGE_KEYS,
+            );
             const hqMessageSet = new Set<DmTemplateKey>([
               'welcome_menu',
               'inquiry_prompt',
@@ -762,10 +768,14 @@ export function DmMessageEditorCard({
             ]);
             const optionBTemplates = hqMode
               ? data.templates.filter((t) => hqMessageSet.has(t.key) && !buttonKeySet.has(t.key))
-              : data.templates.filter((t) => optionBSet.has(t.key) && !buttonKeySet.has(t.key));
+              : primaryKeys
+                  .map((k) => data.templates.find((t) => t.key === k))
+                  .filter((t): t is NonNullable<typeof t> => Boolean(t && !buttonKeySet.has(t.key)));
             const legacyTemplates = hqMode
               ? []
-              : data.templates.filter((t) => legacySet.has(t.key) && !buttonKeySet.has(t.key));
+              : data.templates.filter(
+                  (t) => !primarySet.has(t.key) && legacySet.has(t.key) && !buttonKeySet.has(t.key),
+                );
             const isLegacyCustomized = legacyTemplates.some((t) => Boolean(t.overrides[editLang]));
             const renderStepTab = (tpl: (typeof data.templates)[number]) => {
               const isSelected = tpl.key === selectedKey;
@@ -804,25 +814,30 @@ export function DmMessageEditorCard({
                       type="button"
                       onClick={() => setShowLegacySteps((v) => !v)}
                       className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                        showLegacySteps || legacySet.has(selectedKey)
+                        showLegacySteps || (!primarySet.has(selectedKey) && legacySet.has(selectedKey))
                           ? 'border-stone-400 bg-stone-100 text-ink'
                           : 'border-dashed border-stone-300 bg-white text-stone-600 hover:bg-stone-50'
                       }`}
                     >
                       <ChevronDown
                         size={13}
-                        className={`transition-transform ${showLegacySteps || legacySet.has(selectedKey) ? 'rotate-180' : ''}`}
+                        className={`transition-transform ${
+                          showLegacySteps || (!primarySet.has(selectedKey) && legacySet.has(selectedKey))
+                            ? 'rotate-180'
+                            : ''
+                        }`}
                       />
                       <span>
                         {editLang === 'ar'
-                          ? `نصوص الإلغاء والقائمة النصية (${legacyTemplates.length})`
-                          : `Cancel Flow & Text Steps (${legacyTemplates.length})`}
+                          ? `رسائل أخرى (${legacyTemplates.length})`
+                          : `More Steps (${legacyTemplates.length})`}
                       </span>
                       {isLegacyCustomized && <span className="h-2 w-2 rounded-full bg-emerald-600" />}
                     </button>
                   )}
                 </div>
-                {(showLegacySteps || legacySet.has(selectedKey)) && legacyTemplates.length > 0 && (
+                {(showLegacySteps || (!primarySet.has(selectedKey) && legacySet.has(selectedKey))) &&
+                  legacyTemplates.length > 0 && (
                   <div className="flex flex-wrap gap-2 rounded-xl border border-stone-200 bg-stone-50/70 p-2.5">
                     {legacyTemplates.map(renderStepTab)}
                   </div>

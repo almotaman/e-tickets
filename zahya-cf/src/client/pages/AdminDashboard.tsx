@@ -1708,15 +1708,15 @@ function WhatsAppTab({
         <h3 className="font-display text-lg font-medium">How WhatsApp Business Automation Works</h3>
         <div className="grid gap-3 text-xs text-stone-600 sm:grid-cols-3">
           <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-            <p className="font-semibold text-ink">1. 3 Interactive Buttons</p>
+            <p className="font-semibold text-ink">1. Full In-Chat Service Catalog</p>
             <p>
-              Clients get 3 WhatsApp Quick Reply buttons: <b>Book Now</b> (sends instant booking link), <b>Inquiries</b> (live staff chat), and <b>Cancel / Reschedule</b> (auto-matches by WhatsApp phone).
+              Tapping <b>Book Now</b> opens your Zahya service cards with photos &amp; prices right inside WhatsApp, then walks clients through 30 open days, all time slots, name &amp; phone.
             </p>
           </div>
           <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-            <p className="font-semibold text-ink">2. Auto QR Check-In Pass</p>
+            <p className="font-semibold text-ink">2. Pending -&gt; Auto QR Photo</p>
             <p>
-              When you approve a deposit receipt in Schedule, Zahya automatically sends a clickable WhatsApp button with their QR Check-In Pass.
+              Bookings land in Schedule as pending review (receipt upload supported right in chat). Once you confirm, Zahya sends their scannable <b>QR Check-In Photo</b> directly in WhatsApp!
             </p>
           </div>
           <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">

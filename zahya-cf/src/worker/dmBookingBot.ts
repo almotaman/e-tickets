@@ -162,6 +162,7 @@ export interface DmInteractiveButton {
 export interface DmQuickReplyChip {
   title: string;
   payload: string;
+  description?: string;
 }
 
 export interface DmGenericElement {
@@ -176,6 +177,8 @@ export interface DmStructuredReply {
   fallbackText?: string;
   buttons?: DmInteractiveButton[];
   quickReplies?: DmQuickReplyChip[];
+  attachmentUrl?: string;
+  attachmentType?: 'image';
   template?: {
     type: 'generic';
     elements: DmGenericElement[];
@@ -1794,9 +1797,14 @@ function formatOpenDatesList(dates: string[], lang: DmReplyLang): string {
   return formatDmOpenDatesBlock(dates, lang);
 }
 
-function nextOpenWorkingDates(provider: Provider, nowCairoDate: string, count = 4): string[] {
+function nextOpenWorkingDates(
+  provider: Provider,
+  nowCairoDate: string,
+  count = 30,
+  maxScanDays = 90,
+): string[] {
   const dates: string[] = [];
-  for (let i = 0; i < 14 && dates.length < count; i++) {
+  for (let i = 0; i < maxScanDays && dates.length < count; i++) {
     const candidate = addDaysYmd(nowCairoDate, i);
     if (isWorkingDayOpen(provider.workingDays, candidate)) {
       dates.push(candidate);
@@ -1933,8 +1941,11 @@ export const CART_CHECKOUT_PAYLOAD = 'ZAHYA_CART:CHECKOUT';
 export const CART_BROWSE_PAYLOAD = 'ZAHYA_CART:BROWSE';
 export const CART_CLEAR_PAYLOAD = 'ZAHYA_CART:CLEAR';
 export const DATE_PAYLOAD_PREFIX = 'ZAHYA_DATE:';
+export const DATE_PAGE_PAYLOAD_PREFIX = 'ZAHYA_DATE_PAGE:';
 export const TIME_PAYLOAD_PREFIX = 'ZAHYA_TIME:';
+export const TIME_PAGE_PAYLOAD_PREFIX = 'ZAHYA_TIME_PAGE:';
 export const NAME_PAYLOAD_PREFIX = 'ZAHYA_NAME:';
+export const PHONE_PAYLOAD_PREFIX = 'ZAHYA_PHONE:';
 export const CONFIRM_PAYLOAD_YES = 'ZAHYA_CONFIRM:YES';
 export const CONFIRM_PAYLOAD_NO = 'ZAHYA_CONFIRM:NO';
 export const CANCEL_HANDOFF_PAYLOAD = 'ZAHYA_CANCEL:HANDOFF';
@@ -2036,9 +2047,9 @@ export function buildGreetingMenuStructuredReply(opts: {
       customBody: opts.customWelcomeMenu,
       values: { client_name: opts.senderName, store_name: opts.provider.name },
     });
-  } else if (opts.customGreeting?.trim()) {
+  } else if (opts.channel !== 'whatsapp' && opts.customGreeting?.trim()) {
     intro = extractGreetingIntroLine(opts.customGreeting, opts.provider, opts.senderName, opts.lang);
-  } else if (bookingUrl) {
+  } else if (bookingUrl || opts.channel === 'whatsapp') {
     intro = renderDmTemplateSafely({
       key: 'welcome_menu',
       lang: opts.lang,
@@ -2079,6 +2090,19 @@ function resolveAbsoluteHttpsImageUrl(rawUrl: string | undefined, origin: string
   return undefined;
 }
 
+function packCarouselBatches<T>(items: T[], maxBatchSize = MAX_CAROUSEL_ELEMENTS): T[][] {
+  if (items.length <= maxBatchSize) return items.length > 0 ? [items] : [];
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += maxBatchSize) {
+    batches.push(items.slice(i, i + maxBatchSize));
+  }
+  if (batches.length >= 2 && batches[batches.length - 1].length === 1 && batches[batches.length - 2].length >= 2) {
+    const moved = batches[batches.length - 2].pop()!;
+    batches[batches.length - 1].unshift(moved);
+  }
+  return batches;
+}
+
 export function buildServiceCarouselMessages(opts: {
   provider: Provider;
   entries: Array<{ index1Based: number; service: Service }>;
@@ -2090,6 +2114,7 @@ export function buildServiceCarouselMessages(opts: {
   menuMode?: 'chunked' | 'paged';
   page?: number;
   igBookingToken?: string;
+  channel?: DmChannelPlatform;
 }): {
   structuredReplies: DmStructuredReply[];
   replyMessages: string[];
@@ -2109,9 +2134,13 @@ export function buildServiceCarouselMessages(opts: {
     };
   }
 
-  const mode = opts.menuMode ?? opts.provider.dmMenuMode ?? 'chunked';
+  const isWhatsApp = opts.channel === 'whatsapp';
+  const mode = isWhatsApp ? 'chunked' : opts.menuMode ?? opts.provider.dmMenuMode ?? 'chunked';
   const useArabicButtons =
     opts.lang === 'ar' || storePrefersArabic(opts.provider, opts.entries.map((e) => e.service));
+  const fallbackStoreImgUrl =
+    resolveAbsoluteHttpsImageUrl(opts.provider.logoUrl, opts.origin) ||
+    `${opts.origin.replace(/\/+$/, '')}/api/bookings/service-card-image.png`;
   const buildElements = (slice: Array<{ index1Based: number; service: Service }>): DmGenericElement[] =>
     slice.map((entry) => {
       const quote = computeMultiServiceQuote(opts.provider, [entry.service]);
@@ -2132,11 +2161,13 @@ export function buildServiceCarouselMessages(opts: {
         subtitleParts.push(entry.service.category);
       }
 
-      const cardUrl = buildStorefrontIgBookingUrl(opts.origin, opts.provider.slug, {
-        serviceId: entry.service.id,
-        openDrawer: true,
-        igToken: opts.igBookingToken || undefined,
-      });
+      const cardUrl = isWhatsApp
+        ? ''
+        : buildStorefrontIgBookingUrl(opts.origin, opts.provider.slug, {
+            serviceId: entry.service.id,
+            openDrawer: true,
+            igToken: opts.igBookingToken || undefined,
+          });
 
       const titleBadge =
         entry.service.itemType === 'offer'
@@ -2145,10 +2176,11 @@ export function buildServiceCarouselMessages(opts: {
             : `🎁 ${entry.service.title}`
           : entry.service.title;
 
+      const resolvedImg = resolveAbsoluteHttpsImageUrl(entry.service.imageUrl, opts.origin);
       return {
         title: sliceSafeUnicode(titleBadge, 80),
         subtitle: sliceSafeUnicode(subtitleParts.join(' · '), 80),
-        imageUrl: resolveAbsoluteHttpsImageUrl(entry.service.imageUrl, opts.origin),
+        imageUrl: isWhatsApp ? resolvedImg || fallbackStoreImgUrl : resolvedImg,
         buttons: cardUrl
           ? [
               {
@@ -2160,12 +2192,70 @@ export function buildServiceCarouselMessages(opts: {
           : [
               {
                 type: 'postback',
-                title: sanitizeButtonTitle(useArabicButtons ? 'احجز الآن · Book' : 'Book now'),
+                title: sanitizeButtonTitle(
+                  isWhatsApp
+                    ? useArabicButtons
+                      ? 'اختر الخدمة ✨'
+                      : 'Select ✨'
+                    : useArabicButtons
+                      ? 'احجز الآن · Book'
+                      : 'Book now',
+                ),
                 payload: `${SVC_PAYLOAD_PREFIX}${entry.service.id}`,
               },
             ],
       };
     });
+
+  if (isWhatsApp) {
+    const batches = packCarouselBatches(opts.entries, MAX_CAROUSEL_ELEMENTS);
+    const structuredReplies: DmStructuredReply[] = [];
+    const replyMessages: string[] = [];
+    const waIntro = opts.lang === 'ar'
+      ? `✨ خدمات وعروض ${opts.provider.name}:\nاسحب بين الكروت واضغط «اختر الخدمة ✨» للحجز، أو اكتب رقم أو اسم الخدمة:`
+      : `✨ ${opts.provider.name} Services & Offers:\nSwipe cards and tap "Select ✨" to pick your day & time, or type a service name/number:`;
+
+    batches.forEach((grp, idx) => {
+      const grpText = grp
+        .map((e) => {
+          const q = computeMultiServiceQuote(opts.provider, [e.service]);
+          return formatDmServiceMenuItem({
+            index1Based: e.index1Based,
+            title: e.service.title,
+            totalPrice: q.totalPrice,
+            currency: q.currency as CurrencyCode,
+            durationMinutes: q.totalDurationMinutes,
+            lang: opts.lang,
+          });
+        })
+        .join('\n');
+      const bubblePrompt =
+        idx === 0
+          ? sliceSafeUnicode(waIntro, 600)
+          : opts.lang === 'ar'
+            ? `تابع الخدمات المتاحة في ${opts.provider.name} 👇`
+            : `More services at ${opts.provider.name} 👇`;
+      const fallbackText = sliceSafeUnicode(
+        `${idx === 0 ? `${waIntro}\n\n` : ''}${grpText}`,
+        MAX_DM_CHUNK_CHARS,
+      );
+      structuredReplies.push({
+        text: bubblePrompt,
+        fallbackText,
+        template: { type: 'generic', elements: buildElements(grp) },
+      });
+      replyMessages.push(fallbackText);
+    });
+
+    return {
+      structuredReplies,
+      replyMessages,
+      joinedFallbackText: replyMessages.join('\n\n'),
+      currentPage: 0,
+      totalPages: Math.max(1, structuredReplies.length),
+      hasMorePages: false,
+    };
+  }
 
   if (mode === 'paged') {
     const pagedText = buildServiceMenuMessages({
@@ -2297,11 +2387,56 @@ export function buildServiceCarouselMessages(opts: {
   };
 }
 
-function buildDateQuickReplies(dates: string[], lang: DmReplyLang): DmQuickReplyChip[] {
-  return dates.slice(0, 8).map((ymd) => ({
+function computePaginatedWindow<T>(items: T[], requestedPage = 0): {
+  items: T[];
+  page: number;
+  totalPages: number;
+  hasPrev: boolean;
+  hasNext: boolean;
+} {
+  if (items.length <= 10) {
+    return { items, page: 0, totalPages: 1, hasPrev: false, hasNext: false };
+  }
+  const pageSlices: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  while (cursor < items.length) {
+    const isFirst = pageSlices.length === 0;
+    const maxItems = isFirst ? 9 : 8; // reserve slots for Prev/Next within WhatsApp 10-row limit
+    const remainingAfter = items.length - (cursor + maxItems);
+    const take = remainingAfter <= 1 ? Math.min(items.length - cursor, isFirst ? 10 : 9) : maxItems;
+    pageSlices.push({ start: cursor, end: Math.min(items.length, cursor + take) });
+    cursor += take;
+  }
+  const safePage = Math.max(0, Math.min(Math.trunc(requestedPage) || 0, pageSlices.length - 1));
+  const slice = pageSlices[safePage];
+  return {
+    items: items.slice(slice.start, slice.end),
+    page: safePage,
+    totalPages: pageSlices.length,
+    hasPrev: safePage > 0,
+    hasNext: safePage < pageSlices.length - 1,
+  };
+}
+
+function buildDateQuickReplies(dates: string[], lang: DmReplyLang, page = 0): DmQuickReplyChip[] {
+  const win = computePaginatedWindow(dates, page);
+  const chips: DmQuickReplyChip[] = win.items.map((ymd) => ({
     title: sanitizeButtonTitle(formatDmWeekdayDateLabel(ymd, lang, true)),
     payload: `${DATE_PAYLOAD_PREFIX}${ymd}`,
   }));
+  if (win.hasPrev) {
+    chips.unshift({
+      title: sanitizeButtonTitle(lang === 'ar' ? '⏮️ أيام سابقة' : '⏮️ Prev days'),
+      payload: `${DATE_PAGE_PAYLOAD_PREFIX}${win.page - 1}`,
+    });
+  }
+  if (win.hasNext) {
+    chips.push({
+      title: sanitizeButtonTitle(lang === 'ar' ? '⏭️ أيام تالية' : '⏭️ Next days'),
+      payload: `${DATE_PAGE_PAYLOAD_PREFIX}${win.page + 1}`,
+    });
+  }
+  return chips;
 }
 
 function formatShortSlotChipLabel(hhmm: string, lang: DmReplyLang): string {
@@ -2314,12 +2449,29 @@ function formatShortSlotChipLabel(hhmm: string, lang: DmReplyLang): string {
   return sanitizeButtonTitle(`${h12}:${String(mm).padStart(2, '0')} ${period}`);
 }
 
-function buildSlotQuickReplies(slots: Array<{ startTime: string }>, lang: DmReplyLang): DmQuickReplyChip[] {
-  const picked = slots.length > 10 ? [...slots.slice(0, 8), ...slots.slice(-2)] : slots;
-  return picked.slice(0, 12).map((s) => ({
+function buildSlotQuickReplies(
+  slots: Array<{ startTime: string }>,
+  lang: DmReplyLang,
+  page = 0,
+): DmQuickReplyChip[] {
+  const win = computePaginatedWindow(slots, page);
+  const chips: DmQuickReplyChip[] = win.items.map((s) => ({
     title: formatShortSlotChipLabel(s.startTime, lang),
     payload: `${TIME_PAYLOAD_PREFIX}${s.startTime}`,
   }));
+  if (win.hasPrev) {
+    chips.unshift({
+      title: sanitizeButtonTitle(lang === 'ar' ? '⏮️ مواعيد سابقة' : '⏮️ Prev times'),
+      payload: `${TIME_PAGE_PAYLOAD_PREFIX}${win.page - 1}`,
+    });
+  }
+  if (win.hasNext) {
+    chips.push({
+      title: sanitizeButtonTitle(lang === 'ar' ? '⏭️ مواعيد تالية' : '⏭️ More times'),
+      payload: `${TIME_PAGE_PAYLOAD_PREFIX}${win.page + 1}`,
+    });
+  }
+  return chips;
 }
 
 export function normalizeInstagramPhoneInput(raw: string): { valid: boolean; display: string; digits: string } {
@@ -2338,6 +2490,21 @@ export function normalizeInstagramPhoneInput(raw: string): { valid: boolean; dis
     display: hasPlus ? `+${digits}` : digits,
     digits,
   };
+}
+
+function buildWhatsAppPhoneQuickReply(
+  channel: DmChannelPlatform,
+  senderPhoneHint: string,
+): DmQuickReplyChip[] | undefined {
+  if (channel !== 'whatsapp' || !senderPhoneHint) return undefined;
+  const parsed = normalizeInstagramPhoneInput(senderPhoneHint);
+  if (!parsed.valid) return undefined;
+  return [
+    {
+      title: sanitizeButtonTitle(`📱 ${parsed.display}`),
+      payload: `${PHONE_PAYLOAD_PREFIX}${parsed.display}`,
+    },
+  ];
 }
 
 function sanitizeClientNameInput(raw: string): { valid: boolean; name: string } {
@@ -3098,7 +3265,12 @@ async function processIncomingDmBookingCore(
         ];
       })();
 
-  const lang = detectReplyLanguage(cleanText || cleanPayload, convo, provider, activeServices);
+  const lang = detectReplyLanguage(
+    cleanPayload.startsWith('ZAHYA_') ? '' : cleanText,
+    convo,
+    provider,
+    activeServices,
+  );
   const pureGreeting = !cleanPayload && !hasImageAttachment && isPureGreeting(cleanText);
   const storeTemplates = await loadDmTemplatesForStoreLang(db, provider.slug, lang);
   const d1LoadMs = Math.max(0, Date.now() - d1LoadStartMs);
@@ -3402,6 +3574,7 @@ async function processIncomingDmBookingCore(
       menuMode,
       page: 0,
       igBookingToken,
+      channel: effectiveChannel,
     });
 
     await saveTurnReply(db, convo!.id, {
@@ -3441,9 +3614,17 @@ async function processIncomingDmBookingCore(
     clientNameKeep: string,
     clientPhoneKeep: string,
     leadNotice?: string,
+    datePageRequested = 0,
   ): Promise<DmBotOutcome> => {
-    const nextDates = nextOpenWorkingDates(provider, nowCairoDate, 4);
-    const dateLabels = formatOpenDatesList(nextDates, lang);
+    const nextDates = nextOpenWorkingDates(provider, nowCairoDate, 30, 90);
+    const dateWin = computePaginatedWindow(nextDates, datePageRequested);
+    const dateLabels = formatOpenDatesList(dateWin.items, lang);
+    const pageSuffix =
+      dateWin.totalPages > 1
+        ? lang === 'ar'
+          ? `\n(صفحة ${dateWin.page + 1}/${dateWin.totalPages} — ${nextDates.length} يوم متاح)`
+          : `\n(Page ${dateWin.page + 1}/${dateWin.totalPages} · ${nextDates.length} open days)`
+        : '';
     const summary = summarizeServicesOption(provider, targetServices, lang);
     const selectedQuote = computeMultiServiceQuote(provider, targetServices);
     const coreText = renderDmTemplateSafely({
@@ -3454,12 +3635,12 @@ async function processIncomingDmBookingCore(
         client_name: clientNameKeep || senderName,
         store_name: provider.name,
         service_name: summary,
-        dates_list: dateLabels,
+        dates_list: `${dateLabels}${pageSuffix}`,
         total: formatDmTotalPrice(selectedQuote.totalPrice, selectedQuote.currency as CurrencyCode, lang),
       },
     });
     const replyText = leadNotice ? `${leadNotice}\n\n${coreText}` : coreText;
-    const quickReplies = buildDateQuickReplies(nextDates, lang);
+    const quickReplies = buildDateQuickReplies(nextDates, lang, dateWin.page);
 
     await saveTurnReply(db, convo!.id, {
       state: 'awaiting_date',
@@ -3474,6 +3655,7 @@ async function processIncomingDmBookingCore(
       inboundMessageId: inboundMsgId,
       replyText,
       preferredLang: lang,
+      menuPage: dateWin.page,
       draftClientName: clientNameKeep,
       draftClientPhone: clientPhoneKeep,
       draftFlowMode: flowMode,
@@ -4469,43 +4651,6 @@ async function processIncomingDmBookingCore(
           : menuTextShortcut;
 
   if (menuChoice === 'BOOK') {
-    if (effectiveChannel === 'whatsapp' && storefrontBookingUrl) {
-      const linkMsg =
-        lang === 'ar'
-          ? `أهلاً بك في ${provider.name} ✨\nاضغط على الزر بالأسفل لاختيار الخدمة والموعد المناسب وإتمام حجزك فوراً:`
-          : `Welcome to ${provider.name} ✨\nTap the button below to choose your service(s), pick your slot, and complete your booking:`;
-      await saveTurnReply(db, convo!.id, {
-        state: 'awaiting_service',
-        draftServiceId: '',
-        draftDate: '',
-        draftTime: '',
-        handoffPaused: 0,
-        lastMessageAt: nowIso,
-        senderName,
-        senderUsername,
-        lastMessageText: effectiveInboundDisplay.slice(0, 400),
-        inboundMessageId: inboundMsgId,
-        replyText: `${linkMsg}\n\n🔗 ${storefrontBookingUrl}`,
-        preferredLang: lang,
-        menuPage: 0,
-        draftClientName: '',
-        draftClientPhone: '',
-        draftFlowMode: 'book',
-        draftCancelBookingIds: '',
-      });
-      return wrapOutcome({
-        action: 'replied',
-        replyText: `${linkMsg}\n\n🔗 ${storefrontBookingUrl}`,
-        replyMessages: [`${linkMsg}\n\n🔗 ${storefrontBookingUrl}`],
-        structuredReplies: [
-          {
-            text: sliceSafeUnicode(linkMsg, 640),
-            fallbackText: sliceSafeUnicode(`${linkMsg}\n\n🔗 ${storefrontBookingUrl}`, 900),
-            buttons: [buildBookNowButton()],
-          },
-        ],
-      });
-    }
     return sendServiceCatalogCarousels();
   }
   if (menuChoice === 'INQUIRY') {
@@ -4889,9 +5034,22 @@ async function processIncomingDmBookingCore(
           ? `${input.origin}/check-in/${bkRow.qr_token}`
           : `${input.origin}/${provider.slug}`;
         const attachedReply =
-          lang === 'ar'
-            ? `✅ تم استلام صورة إيصال الدفع وإرفاقها بحجزك بنجاح!\nالإدارة هتراجع الإيصال وتأكده قريباً.\n\nبطاقة الحضور (QR):\n${passUrl}`
-            : `✅ Payment receipt received and attached to your booking!\nOur team will review it shortly.\n\nCheck-in QR Pass:\n${passUrl}`;
+          effectiveChannel === 'whatsapp' && bkRow.booking_status !== 'confirmed'
+            ? renderDmTemplateSafely({
+                key: 'booking_submitted_dm',
+                lang,
+                customBody: storeTemplates.booking_submitted_dm,
+                values: {
+                  client_name: bkRow.client_name || senderName,
+                  store_name: provider.name,
+                  service_name: bkRow.service_summary,
+                  date: formatDmWeekdayDateLabel(bkRow.booking_date, lang),
+                  time: formatDmBookingTimeLabel(bkRow.start_time, bkRow.end_time, lang),
+                },
+              })
+            : lang === 'ar'
+              ? `✅ تم استلام صورة إيصال الدفع وإرفاقها بحجزك بنجاح!\nالإدارة هتراجع الإيصال وتأكده قريباً.\n\nبطاقة الحضور (QR):\n${passUrl}`
+              : `✅ Payment receipt received and attached to your booking!\nOur team will review it shortly.\n\nCheck-in QR Pass:\n${passUrl}`;
         await saveTurnReply(db, convo.id, {
           state: 'booked',
           draftServiceId: '',
@@ -4935,9 +5093,14 @@ async function processIncomingDmBookingCore(
           .catch(() => null);
       }
 
-      const passUrl = bkRow?.qr_token
-        ? `${input.origin}/check-in/${bkRow.qr_token}`
-        : `${input.origin}/${provider.slug}`;
+      const passUrl =
+        effectiveChannel === 'whatsapp' && bkRow?.booking_status !== 'confirmed'
+          ? lang === 'ar'
+            ? '⏳ في انتظار تأكيد الإدارة لإرسال كود الـ QR'
+            : '⏳ Pending team confirmation — your QR pass will be sent right here'
+          : bkRow?.qr_token
+            ? `${input.origin}/check-in/${bkRow.qr_token}`
+            : `${input.origin}/${provider.slug}`;
       const closingReply = renderDmTemplateSafely({
         key: 'closing_thanks',
         lang,
@@ -4946,7 +5109,7 @@ async function processIncomingDmBookingCore(
           client_name: senderName,
           store_name: provider.name,
           service_name: bkRow?.service_summary || '',
-          date: bkRow?.booking_date || '',
+          date: bkRow?.booking_date ? formatDmWeekdayDateLabel(bkRow.booking_date, lang) : '',
           time: bkRow ? formatDmBookingTimeLabel(bkRow.start_time, bkRow.end_time, lang) : '',
           check_in_url: passUrl,
         },
@@ -5026,7 +5189,10 @@ async function processIncomingDmBookingCore(
     !cleanPayload.startsWith(CART_ADD_PAYLOAD_PREFIX) &&
     !cleanPayload.startsWith('ZAHYA_CART:') &&
     !cleanPayload.startsWith(DATE_PAYLOAD_PREFIX) &&
-    !cleanPayload.startsWith(TIME_PAYLOAD_PREFIX)
+    !cleanPayload.startsWith(DATE_PAGE_PAYLOAD_PREFIX) &&
+    !cleanPayload.startsWith(TIME_PAYLOAD_PREFIX) &&
+    !cleanPayload.startsWith(TIME_PAGE_PAYLOAD_PREFIX) &&
+    !cleanPayload.startsWith(PHONE_PAYLOAD_PREFIX)
   ) {
     if (isRejectionOrCancel(cleanText) && !cleanPayload.startsWith(NAME_PAYLOAD_PREFIX)) {
       const clearedText =
@@ -5084,6 +5250,7 @@ async function processIncomingDmBookingCore(
       lang === 'ar'
         ? `أهلاً بك يا ${turnClientName}!\nالخطوة الأخيرة: ابعت رقم الموبايل أو الواتساب للتواصل وتأكيد الحجز:`
         : `Thanks ${turnClientName}!\nLast detail: please reply with your mobile or WhatsApp number for booking confirmation:`;
+    const phoneQuickReplies = buildWhatsAppPhoneQuickReply(effectiveChannel, senderPhoneHint);
     await saveTurnReply(db, convo.id, {
       state: 'awaiting_phone',
       draftServiceId: convo.draft_service_id,
@@ -5102,7 +5269,12 @@ async function processIncomingDmBookingCore(
       draftFlowMode: currentFlowMode,
       draftCancelBookingIds: convo.draft_cancel_booking_ids || '',
     });
-    return wrapOutcome({ action: 'replied', replyText: askPhoneText, replyMessages: [askPhoneText] });
+    return wrapOutcome({
+      action: 'replied',
+      replyText: askPhoneText,
+      replyMessages: [askPhoneText],
+      ...(phoneQuickReplies ? { structuredReplies: [{ text: askPhoneText, quickReplies: phoneQuickReplies }] } : {}),
+    });
   }
 
   if (
@@ -5111,9 +5283,11 @@ async function processIncomingDmBookingCore(
     !cleanPayload.startsWith(CART_ADD_PAYLOAD_PREFIX) &&
     !cleanPayload.startsWith('ZAHYA_CART:') &&
     !cleanPayload.startsWith(DATE_PAYLOAD_PREFIX) &&
-    !cleanPayload.startsWith(TIME_PAYLOAD_PREFIX)
+    !cleanPayload.startsWith(DATE_PAGE_PAYLOAD_PREFIX) &&
+    !cleanPayload.startsWith(TIME_PAYLOAD_PREFIX) &&
+    !cleanPayload.startsWith(TIME_PAGE_PAYLOAD_PREFIX)
   ) {
-    if (isRejectionOrCancel(cleanText)) {
+    if (isRejectionOrCancel(cleanText) && !cleanPayload.startsWith(PHONE_PAYLOAD_PREFIX)) {
       const clearedText =
         lang === 'ar'
           ? `ولا يهمك — تم إلغاء مسودة الحجز في ${provider.name}.`
@@ -5134,7 +5308,10 @@ async function processIncomingDmBookingCore(
       });
       return wrapOutcome({ action: 'replied', replyText: clearedText, replyMessages: [clearedText] });
     }
-    const parsedPhone = normalizeInstagramPhoneInput(cleanText);
+    const candidatePhoneRaw = cleanPayload.startsWith(PHONE_PAYLOAD_PREFIX)
+      ? cleanPayload.slice(PHONE_PAYLOAD_PREFIX.length)
+      : cleanText;
+    const parsedPhone = normalizeInstagramPhoneInput(candidatePhoneRaw);
     if (!parsedPhone.valid) {
       const askPhoneAgain =
         lang === 'ar'
@@ -5176,9 +5353,15 @@ async function processIncomingDmBookingCore(
   const payloadDateYmd = cleanPayload.startsWith(DATE_PAYLOAD_PREFIX)
     ? cleanPayload.slice(DATE_PAYLOAD_PREFIX.length).trim()
     : '';
+  const payloadDatePage = cleanPayload.startsWith(DATE_PAGE_PAYLOAD_PREFIX)
+    ? Math.max(0, Number(cleanPayload.slice(DATE_PAGE_PAYLOAD_PREFIX.length).trim()) || 0)
+    : null;
   const payloadTimeHHMM = cleanPayload.startsWith(TIME_PAYLOAD_PREFIX)
     ? cleanPayload.slice(TIME_PAYLOAD_PREFIX.length).trim()
     : '';
+  const payloadTimePage = cleanPayload.startsWith(TIME_PAGE_PAYLOAD_PREFIX)
+    ? Math.max(0, Number(cleanPayload.slice(TIME_PAGE_PAYLOAD_PREFIX.length).trim()) || 0)
+    : null;
   const payloadConfirmYes = cleanPayload === CONFIRM_PAYLOAD_YES;
   const payloadConfirmNo = cleanPayload === CONFIRM_PAYLOAD_NO;
 
@@ -5219,7 +5402,9 @@ async function processIncomingDmBookingCore(
       payloadCartCheckout ||
       payloadCartBrowse ||
       payloadDateYmd ||
+      payloadDatePage !== null ||
       payloadTimeHHMM ||
+      payloadTimePage !== null ||
       payloadConfirmYes ||
       turnClientPhone ||
       isReceiptUploadInAwaitState,
@@ -5374,7 +5559,15 @@ async function processIncomingDmBookingCore(
       }
       selectedServices = nextList;
     }
-  } else if (!isNextPageCmd && !payloadDateYmd && !payloadTimeHHMM && !payloadConfirmYes && !turnClientPhone) {
+  } else if (
+    !isNextPageCmd &&
+    !payloadDateYmd &&
+    payloadDatePage === null &&
+    !payloadTimeHHMM &&
+    payloadTimePage === null &&
+    !payloadConfirmYes &&
+    !turnClientPhone
+  ) {
     const textBundle = !pureGreeting ? matchMultiServiceBundle(cleanText, activeServices) : [];
     const numericPick =
       (selectedServices.length === 0 || convo.state === 'awaiting_cart') &&
@@ -5628,6 +5821,7 @@ async function processIncomingDmBookingCore(
       menuMode,
       page: requestedPage,
       igBookingToken,
+      channel: effectiveChannel,
     });
 
     await saveTurnReply(db, convo.id, {
@@ -5661,20 +5855,23 @@ async function processIncomingDmBookingCore(
   const combinedTitleSummary = selectedServices.map((s) => s.title).join(' + ');
   const primaryService = selectedServices[0];
 
-  // Step 2: Prompt open dates if date is missing
-  if (!selectedDate) {
+  // Step 2: Prompt open dates if date is missing (or client tapped Prev/Next dates page)
+  if (!selectedDate || payloadDatePage !== null) {
     return promptDateSelectionForServices(
       selectedServices,
       currentFlowMode,
       convo.draft_cancel_booking_ids || '',
       turnClientName,
       turnClientPhone,
+      undefined,
+      payloadDatePage ?? 0,
     );
   }
 
   if (selectedDate < nowCairoDate) {
-    const nextDates = nextOpenWorkingDates(provider, nowCairoDate, 4);
-    const nextDatesBlock = formatOpenDatesList(nextDates, lang);
+    const nextDates = nextOpenWorkingDates(provider, nowCairoDate, 30, 90);
+    const dateWin = computePaginatedWindow(nextDates, 0);
+    const nextDatesBlock = formatOpenDatesList(dateWin.items, lang);
     const replyText =
       lang === 'ar'
         ? `من فضلك اختر تاريخ اليوم أو يوم قادم. الأيام المتاحة في\n${provider.name}\n${nextDatesBlock}`
@@ -5692,6 +5889,7 @@ async function processIncomingDmBookingCore(
       inboundMessageId: inboundMsgId,
       replyText,
       preferredLang: lang,
+      menuPage: 0,
       draftClientName: turnClientName,
       draftClientPhone: turnClientPhone,
       draftFlowMode: currentFlowMode,
@@ -5701,7 +5899,7 @@ async function processIncomingDmBookingCore(
       action: 'replied',
       extraction,
       replyText,
-      structuredReplies: [{ text: replyText, quickReplies: buildDateQuickReplies(nextDates, lang) }],
+      structuredReplies: [{ text: replyText, quickReplies: buildDateQuickReplies(nextDates, lang, 0) }],
     });
   }
 
@@ -5776,32 +5974,37 @@ async function processIncomingDmBookingCore(
     });
   }
 
-  const chosenSlot = selectedTime ? openSlots.find((s) => s.startTime === selectedTime) : undefined;
-  if (!selectedTime || !chosenSlot) {
-    const displayedSlots =
-      openSlots.length > 8
-        ? [...openSlots.slice(0, 6), ...openSlots.slice(-2)]
-        : openSlots;
-    const timesList = formatDmSlotsBlock(displayedSlots.map((s) => s.startTime));
+  const chosenSlot = selectedTime && payloadTimePage === null ? openSlots.find((s) => s.startTime === selectedTime) : undefined;
+  if (!selectedTime || !chosenSlot || payloadTimePage !== null) {
+    const timeWin = computePaginatedWindow(openSlots, payloadTimePage ?? 0);
+    const baseTimesList = formatDmSlotsBlock(timeWin.items.map((s) => s.startTime));
+    const slotPageSuffix =
+      timeWin.totalPages > 1
+        ? lang === 'ar'
+          ? `\n(صفحة ${timeWin.page + 1}/${timeWin.totalPages} — ${openSlots.length} موعد متاح)`
+          : `\n(Page ${timeWin.page + 1}/${timeWin.totalPages} · ${openSlots.length} open slots)`
+        : '';
+    const timesList = `${baseTimesList}${slotPageSuffix}`;
     const summary = summarizeServicesOption(provider, selectedServices, lang);
     const totalStr = formatDmTotalPrice(quote.totalPrice, quote.currency as CurrencyCode, lang);
-    const replyText = selectedTime
-      ? lang === 'ar'
-        ? `الساعة ${selectedTime} مش متاحة يوم\n${selectedDate}\nالمواعيد الفاضية لـ\n${combinedTitleSummary}\n${timesList}\nتحب أي موعد؟`
-        : `${selectedTime} isn't free on ${selectedDate}. Open times for ${combinedTitleSummary}:\n${timesList}\nWhich time works best for you?`
-      : renderDmTemplateSafely({
-          key: 'ask_time',
-          lang,
-          customBody: storeTemplates.ask_time,
-          values: {
-            client_name: turnClientName || senderName,
-            store_name: provider.name,
-            service_name: summary,
-            date: selectedDate,
-            slots_list: timesList,
-            total: totalStr,
-          },
-        });
+    const replyText =
+      selectedTime && payloadTimePage === null
+        ? lang === 'ar'
+          ? `الساعة ${selectedTime} مش متاحة يوم\n${selectedDate}\nالمواعيد الفاضية لـ\n${combinedTitleSummary}\n${timesList}\nتحب أي موعد؟`
+          : `${selectedTime} isn't free on ${selectedDate}. Open times for ${combinedTitleSummary}:\n${timesList}\nWhich time works best for you?`
+        : renderDmTemplateSafely({
+            key: 'ask_time',
+            lang,
+            customBody: storeTemplates.ask_time,
+            values: {
+              client_name: turnClientName || senderName,
+              store_name: provider.name,
+              service_name: summary,
+              date: selectedDate,
+              slots_list: timesList,
+              total: totalStr,
+            },
+          });
 
     await saveTurnReply(db, convo.id, {
       state: 'awaiting_time',
@@ -5816,6 +6019,7 @@ async function processIncomingDmBookingCore(
       inboundMessageId: inboundMsgId,
       replyText,
       preferredLang: lang,
+      menuPage: timeWin.page,
       draftClientName: turnClientName,
       draftClientPhone: turnClientPhone,
       draftFlowMode: currentFlowMode,
@@ -5825,7 +6029,7 @@ async function processIncomingDmBookingCore(
       action: 'replied',
       extraction,
       replyText,
-      structuredReplies: [{ text: replyText, quickReplies: buildSlotQuickReplies(openSlots, lang) }],
+      structuredReplies: [{ text: replyText, quickReplies: buildSlotQuickReplies(openSlots, lang, timeWin.page) }],
     });
   }
 
@@ -5878,6 +6082,7 @@ async function processIncomingDmBookingCore(
         lang === 'ar'
           ? `ممتاز يا ${turnClientName}! من فضلك ابعت رقم الموبايل أو الواتساب للتواصل وتأكيد الحجز:`
           : `Thanks ${turnClientName}! Please enter your mobile or WhatsApp number for your booking:`;
+      const phoneQuickReplies = buildWhatsAppPhoneQuickReply(effectiveChannel, senderPhoneHint);
       await saveTurnReply(db, convo.id, {
         state: 'awaiting_phone',
         draftServiceId: serializedServiceIds,
@@ -5901,6 +6106,7 @@ async function processIncomingDmBookingCore(
         extraction,
         replyText: askPhoneText,
         replyMessages: [askPhoneText],
+        ...(phoneQuickReplies ? { structuredReplies: [{ text: askPhoneText, quickReplies: phoneQuickReplies }] } : {}),
       });
     }
   }
@@ -6209,16 +6415,20 @@ async function processIncomingDmBookingCore(
         )
         .run();
 
-      const passUrl = `${input.origin}/check-in/${existingBk.qr_token}`;
+      const passUrl = `${input.origin.replace(/\/+$/, '')}/check-in/${existingBk.qr_token}`;
+      const qrImageUrl = `${input.origin.replace(/\/+$/, '')}/api/bookings/qr-image/${encodeURIComponent(existingBk.qr_token)}.png`;
       const specialistLine = assignedStaffName
         ? lang === 'ar'
           ? `\nالأخصائية\n${assignedStaffName}`
           : `\nSpecialist: ${assignedStaffName}`
         : '';
+      const isWaAlreadyConfirmed =
+        effectiveChannel === 'whatsapp' &&
+        (existingBk.booking_status === 'confirmed' || existingBk.booking_status === 'checked_in');
       const replyText =
         lang === 'ar'
-          ? `تم تعديل موعد حجزك بنجاح ✅\n${combinedTitleSummary}\n${formatDmWeekdayDateLabel(selectedDate, 'ar', true)}\n${timeRange}${specialistLine}\nبطاقة الدخول (QR)\n${passUrl}`
-          : `Your booking has been rescheduled ✅\n${combinedTitleSummary}\n${formatDmWeekdayDateLabel(selectedDate, 'en', true)} · ${timeRange}${specialistLine}\nCheck-in pass: ${passUrl}`;
+          ? `تم تعديل موعد حجزك بنجاح ✅\n${combinedTitleSummary}\n${formatDmWeekdayDateLabel(selectedDate, 'ar', true)}\n${timeRange}${specialistLine}${isWaAlreadyConfirmed ? '' : `\nبطاقة الدخول (QR)\n${passUrl}`}`
+          : `Your booking has been rescheduled ✅\n${combinedTitleSummary}\n${formatDmWeekdayDateLabel(selectedDate, 'en', true)} · ${timeRange}${specialistLine}${isWaAlreadyConfirmed ? '' : `\nCheck-in pass: ${passUrl}`}`;
 
       await saveTurnReply(db, convo.id, {
         state: 'booked',
@@ -6247,6 +6457,18 @@ async function processIncomingDmBookingCore(
         qrToken: existingBk.qr_token,
         extraction,
         replyText,
+        ...(isWaAlreadyConfirmed
+          ? {
+              structuredReplies: [
+                {
+                  text: replyText,
+                  fallbackText: `${replyText}\n🎟️ ${passUrl}`,
+                  attachmentUrl: qrImageUrl,
+                  attachmentType: 'image',
+                },
+              ],
+            }
+          : {}),
       });
     }
   }
@@ -6397,63 +6619,86 @@ async function processIncomingDmBookingCore(
       : `Specialist: ${assignedStaffName}`
     : '';
   const hasUploadedReceipt = Boolean(finalReceiptUrl);
-  const bookedCore = renderDmTemplateSafely({
-    key: 'booked_confirmation',
-    lang,
-    customBody: storeTemplates.booked_confirmation,
-    values: {
-      client_name: finalClientName,
-      store_name: provider.name,
-      service_name: combinedTitleSummary,
-      date: selectedDate,
-      time: timeRange,
-      total: totalFormatted,
-      deposit_amount: depositFormatted,
-      payment_handles: paymentHandlesLine,
-      check_in_url: passUrl,
-    },
-    enforceDepositFact: !hasUploadedReceipt && depositRequiredFlag && !storeTemplates.deposit_instructions,
-    hasPaymentHandles: Boolean(paymentHandlesLine),
-  });
 
-  const receiptAttachedLine = hasUploadedReceipt
-    ? lang === 'ar'
-      ? `✅ تم استلام صورة إيصال الدفع (${depositFormatted || totalFormatted}) وإضافة حجزك إلى جدول المواعيد (قيد مراجعة الإدارة).`
-      : `✅ Payment receipt received (${depositFormatted || totalFormatted}) and your appointment has been added to the schedule (pending review).`
-    : '';
+  let replyText = '';
+  if (effectiveChannel === 'whatsapp') {
+    const submittedCore = renderDmTemplateSafely({
+      key: 'booking_submitted_dm',
+      lang,
+      customBody: storeTemplates.booking_submitted_dm,
+      values: {
+        client_name: finalClientName,
+        store_name: provider.name,
+        service_name: combinedTitleSummary,
+        date: formatDmWeekdayDateLabel(selectedDate, lang),
+        time: timeRange,
+      },
+    });
+    const receiptNote = hasUploadedReceipt
+      ? lang === 'ar'
+        ? `✅ تم استلام صورة إيصال الدفع (${depositFormatted || totalFormatted}) وإضافة حجزك إلى جدول المواعيد (قيد مراجعة الإدارة).`
+        : `✅ Payment receipt received (${depositFormatted || totalFormatted}) and your appointment has been added to the schedule (pending review).`
+      : '';
+    replyText = [submittedCore, specialistLine, receiptNote].filter(Boolean).join('\n');
+  } else {
+    const bookedCore = renderDmTemplateSafely({
+      key: 'booked_confirmation',
+      lang,
+      customBody: storeTemplates.booked_confirmation,
+      values: {
+        client_name: finalClientName,
+        store_name: provider.name,
+        service_name: combinedTitleSummary,
+        date: selectedDate,
+        time: timeRange,
+        total: totalFormatted,
+        deposit_amount: depositFormatted,
+        payment_handles: paymentHandlesLine,
+        check_in_url: passUrl,
+      },
+      enforceDepositFact: !hasUploadedReceipt && depositRequiredFlag && !storeTemplates.deposit_instructions,
+      hasPaymentHandles: Boolean(paymentHandlesLine),
+    });
 
-  const depositBlock =
-    !hasUploadedReceipt && depositRequiredFlag
-      ? renderDmTemplateSafely({
-          key: 'deposit_instructions',
-          lang,
-          customBody: storeTemplates.deposit_instructions,
-          values: {
-            client_name: finalClientName,
-            store_name: provider.name,
-            service_name: combinedTitleSummary,
-            date: selectedDate,
-            time: timeRange,
-            total: totalFormatted,
-            deposit_amount: depositFormatted,
-            payment_handles: paymentHandlesLine,
-            check_in_url: passUrl,
-          },
-          enforceDepositFact: true,
-          hasPaymentHandles: Boolean(paymentHandlesLine),
-        })
+    const receiptAttachedLine = hasUploadedReceipt
+      ? lang === 'ar'
+        ? `✅ تم استلام صورة إيصال الدفع (${depositFormatted || totalFormatted}) وإضافة حجزك إلى جدول المواعيد (قيد مراجعة الإدارة).`
+        : `✅ Payment receipt received (${depositFormatted || totalFormatted}) and your appointment has been added to the schedule (pending review).`
       : '';
 
-  const replyParts = [bookedCore, specialistLine, receiptAttachedLine];
-  if (depositBlock) {
-    const hasCustomBookedDeposit = Boolean(
-      storeTemplates.booked_confirmation?.includes('{deposit_amount}') && !storeTemplates.deposit_instructions,
-    );
-    if (!hasCustomBookedDeposit) {
-      replyParts.push(depositBlock);
+    const depositBlock =
+      !hasUploadedReceipt && depositRequiredFlag
+        ? renderDmTemplateSafely({
+            key: 'deposit_instructions',
+            lang,
+            customBody: storeTemplates.deposit_instructions,
+            values: {
+              client_name: finalClientName,
+              store_name: provider.name,
+              service_name: combinedTitleSummary,
+              date: selectedDate,
+              time: timeRange,
+              total: totalFormatted,
+              deposit_amount: depositFormatted,
+              payment_handles: paymentHandlesLine,
+              check_in_url: passUrl,
+            },
+            enforceDepositFact: true,
+            hasPaymentHandles: Boolean(paymentHandlesLine),
+          })
+        : '';
+
+    const replyParts = [bookedCore, specialistLine, receiptAttachedLine];
+    if (depositBlock) {
+      const hasCustomBookedDeposit = Boolean(
+        storeTemplates.booked_confirmation?.includes('{deposit_amount}') && !storeTemplates.deposit_instructions,
+      );
+      if (!hasCustomBookedDeposit) {
+        replyParts.push(depositBlock);
+      }
     }
+    replyText = replyParts.filter(Boolean).join('\n');
   }
-  const replyText = replyParts.filter(Boolean).join('\n');
 
   await saveTurnReply(db, convo.id, {
     state: 'booked',

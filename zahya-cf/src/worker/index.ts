@@ -31,6 +31,7 @@ import {
 } from './zernio.ts';
 import { verifyIgBookingContextToken } from './igLinkToken.ts';
 import { processDueGreetingFollowups } from './dmBookingBot.ts';
+import { encodeQrCheckInPngBytes, encodeServicePlaceholderPngBytes } from './qrPng.ts';
 import {
   mapBookingRow,
   mapPortfolioRow,
@@ -244,7 +245,52 @@ export default {
         return json(result);
       }
 
-      // 2. Cached Media Serve (/api/media/:id)
+      // 2. Cached Media Serve (/api/media/:id) & Public Booking QR PNG Images (/api/bookings/qr-image/:token.png)
+      const qrImgMatch = /^\/api\/(?:bookings\/qr-image|qr)\/([A-Za-z0-9_-]{8,80})\.png$/.exec(path);
+      if (qrImgMatch && (method === 'GET' || method === 'HEAD')) {
+        const edgeCache =
+          typeof caches !== 'undefined' && 'default' in caches
+            ? (caches as CacheStorage & { default: Cache }).default
+            : undefined;
+        const cacheKey = new Request(url.toString(), { method: 'GET' });
+        const cached = edgeCache ? await edgeCache.match(cacheKey) : undefined;
+        if (cached) return cached;
+
+        const row = await env.DB.prepare('SELECT qr_token, booking_status FROM bookings WHERE qr_token = ? LIMIT 1')
+          .bind(qrImgMatch[1])
+          .first<{ qr_token: string; booking_status: string }>();
+        if (!row || row.booking_status === 'cancelled') {
+          return json({ error: 'QR pass not found.' }, 404);
+        }
+        const checkInUrl = `${url.origin}/check-in/${encodeURIComponent(row.qr_token)}`;
+        const pngBytes = encodeQrCheckInPngBytes(checkInUrl, 10, 4);
+        const response = new Response(pngBytes as unknown as BodyInit, {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/png',
+            'Cache-Control': 'public, max-age=3600',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+        if (edgeCache && method === 'GET') {
+          ctx.waitUntil(edgeCache.put(cacheKey, response.clone()));
+        }
+        return response;
+      }
+
+      if (path === '/api/bookings/service-card-image.png' && (method === 'GET' || method === 'HEAD')) {
+        const colorHex = `#${(url.searchParams.get('c') || '8b5e68').replace(/[^0-9a-fA-F]/g, '').slice(0, 6) || '8b5e68'}`;
+        const pngBytes = encodeServicePlaceholderPngBytes(colorHex);
+        return new Response(pngBytes as unknown as BodyInit, {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/png',
+            'Cache-Control': 'public, max-age=86400',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      }
+
       const mediaMatch = /^\/api\/media\/([A-Za-z0-9_-]{8,64})$/.exec(path);
       if (mediaMatch && method === 'GET') {
         const edgeCache =

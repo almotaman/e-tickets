@@ -2357,7 +2357,43 @@ const waBookTapRes = await sendSigned(
 );
 assert.equal(waBookTapRes.status, 200);
 const waBookBodies = buildWhatsAppZernioBodies(WA_ACC_ID, waOut[1].payload);
-assert.equal(waBookBodies[0].interactive.type, 'cta_url');
-assert.match(waBookBodies[0].interactive.action.parameters.url, /dm_ch=whatsapp/);
-console.log('[PASS] 36. WhatsApp Business Coexistence 3-button menu -> cta_url booking link & channel isolation verified');
+assert.equal(waBookBodies[0].interactive?.type, 'carousel');
+assert.ok(Array.isArray(waBookBodies[0].interactive?.action?.cards) && waBookBodies[0].interactive.action.cards.length >= 2);
+const allCardBodies = waBookBodies.flatMap((b) => b.interactive?.action?.cards ?? []);
+assert.equal(allCardBodies.some((c) => /\/api\/bookings\/service-card-image\.png$/.test(String(c?.header?.image?.link || ''))), true);
+assert.equal(allCardBodies.some((c) => c?.action?.buttons?.[0]?.quick_reply?.id === 'ZAHYA_SVC:svc_silk_press'), true);
+
+// Also check multi-service carousel builder & 30-day list pagination in WhatsApp
+const waCarouselBodies = buildWhatsAppZernioBodies(WA_ACC_ID, {
+  text: 'اختر الخدمة:',
+  template: {
+    type: 'generic',
+    elements: [
+      {
+        title: 'Service 1',
+        subtitle: '500 EGP',
+        imageUrl: 'https://www.zahya.tech/api/bookings/service-card-image.png',
+        buttons: [{ type: 'postback', title: 'احجز الآن', payload: 'ZAHYA_SVC:s1' }],
+      },
+      {
+        title: 'Service 2',
+        subtitle: '600 EGP',
+        imageUrl: 'https://www.zahya.tech/api/bookings/service-card-image.png',
+        buttons: [{ type: 'postback', title: 'احجز الآن', payload: 'ZAHYA_SVC:s2' }],
+      },
+    ],
+  },
+});
+assert.equal(waCarouselBodies[0].interactive.type, 'carousel');
+assert.equal(waCarouselBodies[0].interactive.action.cards.length, 2);
+
+const qrPhotoPayloadBodies = buildWhatsAppZernioBodies(WA_ACC_ID, {
+  text: 'كود الحضور الخاص بك ✅',
+  fallbackText: 'كود الحضور',
+  attachmentUrl: 'https://www.zahya.tech/api/bookings/qr-image/qr_verify_1.png',
+  attachmentType: 'image',
+});
+assert.equal(qrPhotoPayloadBodies[0].attachmentType, 'image');
+assert.equal(qrPhotoPayloadBodies[0].attachmentUrl, 'https://www.zahya.tech/api/bookings/qr-image/qr_verify_1.png');
+console.log('[PASS] 36. WhatsApp Business Coexistence 3-button menu -> in-chat Service Catalog Carousel, QR PNG photo & channel isolation verified');
 

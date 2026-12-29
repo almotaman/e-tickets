@@ -17,6 +17,19 @@ export const OPTION_B_MESSAGE_KEYS: readonly DmTemplateKey[] = [
   'closing_thanks',
 ] as const;
 
+export const WHATSAPP_FLOW_MESSAGE_KEYS: readonly DmTemplateKey[] = [
+  'welcome_menu',
+  'ask_date',
+  'ask_time',
+  'confirm_booking',
+  'deposit_instructions',
+  'booking_submitted_dm',
+  'qr_confirm_dm',
+  'inquiry_prompt',
+  'complaint_prompt',
+  'closing_thanks',
+] as const;
+
 export const LEGACY_DM_MESSAGE_KEYS: readonly DmTemplateKey[] = [
   'greeting',
   'ask_date',

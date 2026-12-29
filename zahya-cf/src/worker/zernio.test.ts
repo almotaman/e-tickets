@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { inflateSync } from 'node:zlib';
+import jsQR from 'jsqr';
 import {
   buildDynamicServiceTokenValues,
   buildGreetingDefaultTemplate,
@@ -20,7 +22,10 @@ import {
 } from '../shared/dmTemplates.ts';
 import type { Service } from '../shared/types.ts';
 import {
+  DATE_PAGE_PAYLOAD_PREFIX,
   DEFAULT_DM_INTENT_MODEL,
+  PHONE_PAYLOAD_PREFIX,
+  TIME_PAGE_PAYLOAD_PREFIX,
   buildDmDepositSummary,
   buildServiceMenuMessages,
   extractDmIntentWithAi,
@@ -33,7 +38,8 @@ import {
   type DmAiParseMeta,
   type DmConversationRow,
 } from './dmBookingBot.ts';
-import { handleAdminCreateManualBookingRoute } from './index.ts';
+import workerApp, { handleAdminCreateManualBookingRoute } from './index.ts';
+import { encodeQrCheckInPngBytes, encodeServicePlaceholderPngBytes } from './qrPng.ts';
 import {
   handleAdminProUpgradeRoutes,
   handleSuperadminProRoutes,
@@ -346,6 +352,9 @@ function createInMemoryZernioDb(seed: {
               }
               if (norm.includes('FROM bookings WHERE id = ? AND provider_id = ?')) {
                 return (bookings.find((b) => b.id === params[0] && b.provider_id === params[1]) ?? null) as unknown as T;
+              }
+              if (norm.includes('FROM bookings WHERE qr_token = ?')) {
+                return (bookings.find((b) => b.qr_token === params[0]) ?? null) as unknown as T;
               }
               if (norm.includes('FROM bookings WHERE id = ?')) {
                 return (bookings.find((b) => b.id === params[0]) ?? null) as unknown as T;
@@ -9105,7 +9114,7 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     assert.equal(greetButtons[1]?.payload, 'ZAHYA_MENU:INQUIRY');
     assert.equal(greetButtons[2]?.payload, 'ZAHYA_MENU:CANCEL');
 
-    // Tap Book Now quick reply via Zernio's metadata.interactiveId -> emits WhatsApp cta_url booking link with dm_ch=whatsapp
+    // Tap Book Now quick reply via Zernio's metadata.interactiveId -> opens in-chat Services Catalog card on WhatsApp!
     const beforeBookCount = zernioRequests.length;
     const bodyBookStr = JSON.stringify({
       id: 'evt_wa_msg_2',
@@ -9137,21 +9146,12 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
       { nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 720, nowIso: '2026-12-29T10:01:00.000Z' } },
     );
     assert.equal(bookTapRes.status, 200);
-    const bookLinkReq = zernioRequests.slice(beforeBookCount).find((r) => r.url.includes('/thr_wa_client_1/messages'));
-    assert.ok(bookLinkReq);
-    const bookCta = bookLinkReq.body.interactive as {
-      type: string;
-      action?: { name: string; parameters?: { display_text: string; url: string } };
-    };
-    assert.equal(bookCta.type, 'cta_url');
-    assert.equal(bookCta.action?.name, 'cta_url');
-    assert.match(bookCta.action?.parameters?.url || '', /ig_t=/);
-    assert.match(bookCta.action?.parameters?.url || '', /dm_ch=whatsapp/);
-
-    // Verify signed token decodes ch='whatsapp' & classifies analytics as wa_dm
-    const tokenParam = new URL(bookCta.action!.parameters!.url).searchParams.get('ig_t')!;
-    const decodedTok = await verifyIgBookingContextToken(tokenParam, 'whsec_wa_test');
-    assert.equal(decodedTok?.ch, 'whatsapp');
+    const catalogReq = zernioRequests.slice(beforeBookCount).find((r) => r.url.includes('/thr_wa_client_1/messages'));
+    assert.ok(catalogReq);
+    assert.equal(catalogReq.body.attachmentType, 'image');
+    assert.match(String(catalogReq.body.attachmentUrl || ''), /\/api\/bookings\/service-card-image\.png$/);
+    const svcBtns = (catalogReq.body.buttons as Array<{ payload?: string; title?: string }>) ?? [];
+    assert.equal(svcBtns.some((b) => b.payload === 'ZAHYA_SVC:svc_hair_1'), true);
     assert.equal(classifyTrafficSource({ hasIgToken: true, explicitChannel: 'wa_dm' }), 'wa_dm');
 
     // 5. Tapping Cancel/Reschedule matches client's booking automatically by WhatsApp phone!
@@ -9195,7 +9195,7 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     assert.equal(staffReplyRes?.status, 200);
     assert.equal(dmMessages.some((m) => m.sender_role === 'staff' && m.thread_id === 'thr_wa_client_1'), true);
 
-    // 7. Admin confirms booking -> Auto QR Check-In Pass sends native WhatsApp cta_url button
+    // 7. Admin confirms booking -> Auto QR Check-In Pass sends scannable QR PNG photo directly in WhatsApp
     const prevCountQr = zernioRequests.length;
     const qrConfirmRes = await sendInstagramQrPassOnConfirmIfLinked(db, {
       apiKey: env.ZERNIO_API_KEY,
@@ -9219,9 +9219,10 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     assert.equal(qrConfirmRes.sent, true);
     const qrReq = zernioRequests.slice(prevCountQr).find((r) => r.url.includes('/thr_wa_client_1/messages'));
     assert.ok(qrReq);
-    const qrInteractive = qrReq.body.interactive as { type: string; action?: { parameters?: { url: string } } };
-    assert.equal(qrInteractive.type, 'cta_url');
-    assert.match(qrInteractive.action?.parameters?.url || '', /\/check-in\/qr_wa_auto_pass_2$/);
+    assert.equal(qrReq.body.attachmentType, 'image');
+    assert.equal(qrReq.body.attachmentUrl, 'https://www.zahya.tech/api/bookings/qr-image/qr_wa_auto_pass_2.png');
+    assert.match(String(qrReq.body.message || ''), /MELANIN|Salma/);
+    assert.equal(qrReq.body.interactive, undefined);
 
     // 8. Check buildWhatsAppZernioBodies quickReplies > 3 converts to WhatsApp list message & <=20 UTF-16 safety
     const emojiCapBodies = buildWhatsAppZernioBodies('acc_saha_wa', {
@@ -9263,6 +9264,528 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     );
     assert.equal(waDiscRes?.status, 200);
     assert.equal(connections.find((c) => c.id === 'zc_saha_ig')?.status, 'connected');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+function decodeGrayscalePngToRgba(pngBytes: Uint8Array): { width: number; height: number; rgba: Uint8ClampedArray } {
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let i = 0; i < sig.length; i++) {
+    assert.equal(pngBytes[i], sig[i]);
+  }
+  const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+  let width = 0;
+  let height = 0;
+  const idatParts: Uint8Array[] = [];
+  let offset = 8;
+  while (offset + 8 <= pngBytes.length) {
+    const len = view.getUint32(offset, false);
+    const type = String.fromCharCode(
+      pngBytes[offset + 4],
+      pngBytes[offset + 5],
+      pngBytes[offset + 6],
+      pngBytes[offset + 7],
+    );
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (type === 'IHDR') {
+      width = view.getUint32(dataStart, false);
+      height = view.getUint32(dataStart + 4, false);
+    } else if (type === 'IDAT') {
+      idatParts.push(pngBytes.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  const totalIdat = idatParts.reduce((sum, p) => sum + p.length, 0);
+  const idat = new Uint8Array(totalIdat);
+  let pOff = 0;
+  for (const part of idatParts) {
+    idat.set(part, pOff);
+    pOff += part.length;
+  }
+  const scanlines = inflateSync(idat);
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + width);
+    assert.equal(scanlines[rowOff], 0);
+    for (let x = 0; x < width; x++) {
+      const g = scanlines[rowOff + 1 + x];
+      const outOff = (y * width + x) * 4;
+      rgba[outOff] = g;
+      rgba[outOff + 1] = g;
+      rgba[outOff + 2] = g;
+      rgba[outOff + 3] = 255;
+    }
+  }
+  return { width, height, rgba };
+}
+
+test('QR PNG encoder produces valid scannable QR codes & Worker serves /api/bookings/qr-image/:token.png', async () => {
+  const checkInUrl = 'https://www.zahya.tech/check-in/qr_png_roundtrip_42';
+  const pngBytes = encodeQrCheckInPngBytes(checkInUrl);
+  const decodedImg = decodeGrayscalePngToRgba(pngBytes);
+  const qrFn = (jsQR as unknown as { default?: typeof jsQR }).default ?? jsQR;
+  const decodedQr = qrFn(decodedImg.rgba, decodedImg.width, decodedImg.height);
+  assert.ok(decodedQr);
+  assert.equal(decodedQr.data, checkInUrl);
+
+  const placeholderPng = encodeServicePlaceholderPngBytes('#8b5e68');
+  assert.equal(placeholderPng[0], 137);
+  assert.equal(placeholderPng[1], 80);
+
+  const { db, bookings } = createInMemoryZernioDb({
+    providers: [SAMPLE_SALON],
+    services: [HAIR_SERVICE],
+  });
+  bookings.push({
+    id: 'bk_png_route_1',
+    provider_id: SAMPLE_SALON.id,
+    clerk_user_id: '',
+    client_email: '',
+    service_id: HAIR_SERVICE.id,
+    service_ids: HAIR_SERVICE.id,
+    service_summary: HAIR_SERVICE.title,
+    client_name: 'Nour',
+    client_whatsapp: '+201055566677',
+    booking_date: '2026-12-30',
+    start_time: '12:00',
+    end_time: '13:00',
+    location_mode: 'studio',
+    client_address: '',
+    total_price: 800,
+    deposit_required: 200,
+    currency: 'EGP',
+    receipt_url: '',
+    deposit_status: 'verified',
+    booking_status: 'confirmed',
+    qr_token: 'qr_png_roundtrip_42',
+    qr_status: 'valid',
+    notes: '',
+    created_at: '2026-12-28T10:00:00.000Z',
+  } as unknown as Record<string, unknown>);
+
+  const env = { DB: db } as unknown as Parameters<typeof workerApp.fetch>[1];
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+
+  const okPngRes = await workerApp.fetch(
+    new Request('https://www.zahya.tech/api/bookings/qr-image/qr_png_roundtrip_42.png'),
+    env,
+    ctx,
+  );
+  assert.equal(okPngRes.status, 200);
+  assert.equal(okPngRes.headers.get('content-type'), 'image/png');
+  const routeBytes = new Uint8Array(await okPngRes.arrayBuffer());
+  const routeDecodedImg = decodeGrayscalePngToRgba(routeBytes);
+  const routeQr = qrFn(routeDecodedImg.rgba, routeDecodedImg.width, routeDecodedImg.height);
+  assert.equal(routeQr?.data, checkInUrl);
+
+  const svcPlaceholderRes = await workerApp.fetch(
+    new Request('https://www.zahya.tech/api/bookings/service-card-image.png'),
+    env,
+    ctx,
+  );
+  assert.equal(svcPlaceholderRes.status, 200);
+  assert.equal(svcPlaceholderRes.headers.get('content-type'), 'image/png');
+
+  const missingRes = await workerApp.fetch(
+    new Request('https://www.zahya.tech/api/bookings/qr-image/nonexistent_token_999.png'),
+    env,
+    ctx,
+  );
+  assert.equal(missingRes.status, 404);
+});
+
+test('WhatsApp in-chat booking catalog, 30-day & all-slots pagination, customization fidelity, 1-tap phone, pending receipt & QR PNG confirm', async () => {
+  const proStore: ProviderRow = {
+    ...SAMPLE_SALON,
+    plan_tier: 'pro',
+    pro_expires_at: '2027-06-01T00:00:00.000Z',
+    require_deposit_receipt: 1,
+    open_hour: 9,
+    close_hour: 17,
+  };
+  const svc1: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_wa_spa',
+    title: 'Moroccan Hair Spa',
+    price_egp: 650,
+    duration_minutes: 30,
+    deposit_amount: 150,
+    image_url: 'https://cdn.zahya.tech/services/spa.jpg',
+    sort_order: 0,
+  };
+  const svc2: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_wa_cut',
+    title: 'Signature Cut',
+    price_egp: 450,
+    duration_minutes: 30,
+    deposit_amount: 100,
+    image_url: 'https://cdn.zahya.tech/services/cut.jpg',
+    sort_order: 1,
+  };
+  const svc3: ServiceRow = {
+    ...HAIR_SERVICE,
+    id: 'svc_wa_glow',
+    title: 'Silk Blowout',
+    price_egp: 500,
+    duration_minutes: 30,
+    deposit_amount: 100,
+    image_url: '',
+    sort_order: 2,
+  };
+
+  const { db, conversations, bookings, messageTemplates } = createInMemoryZernioDb({
+    providers: [proStore],
+    services: [svc1, svc2, svc3],
+    connections: [
+      {
+        id: 'zc_wa_full_1',
+        store_slug: proStore.slug,
+        platform: 'whatsapp',
+        zernio_profile_id: 'prof_wa_full',
+        zernio_account_id: 'acc_wa_full',
+        ig_handle: '+201012345678',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  // Seed custom WhatsApp templates PLUS a legacy `greeting` row — custom `welcome_menu` MUST win over `greeting`!
+  messageTemplates.push(
+    {
+      id: 'tpl_legacy_greet',
+      store_slug: proStore.slug,
+      template_key: 'greeting',
+      lang: 'ar',
+      body_text: 'LEGACY GREETING SHOULD NOT OVERWRITE WELCOME_MENU',
+      updated_at: '2026-12-25T00:00:00.000Z',
+    },
+    {
+      id: 'tpl_wa_welcome',
+      store_slug: proStore.slug,
+      template_key: 'welcome_menu',
+      lang: 'ar',
+      body_text: 'منورة {store_name} يا {client_name} 🌷 اختاري طلبك الآن:',
+      updated_at: '2026-12-26T00:00:00.000Z',
+    },
+    {
+      id: 'tpl_wa_date',
+      store_slug: proStore.slug,
+      template_key: 'ask_date',
+      lang: 'ar',
+      body_text: 'اخترتي {service_name} ✨ حددي اليوم من القائمة يا قمر:\n{open_dates}',
+      updated_at: '2026-12-26T00:00:00.000Z',
+    },
+    {
+      id: 'tpl_wa_submitted',
+      store_slug: proStore.slug,
+      template_key: 'booking_submitted_dm',
+      lang: 'ar',
+      body_text: 'تسلمي يا {client_name} 💖 طلبك لـ {service_name} يوم {date} الساعة {time} قيد المراجعة وهنبعتلك صورة الـ QR هنا فور التأكيد!',
+      updated_at: '2026-12-26T00:00:00.000Z',
+    },
+    {
+      id: 'tpl_wa_qr',
+      store_slug: proStore.slug,
+      template_key: 'qr_confirm_dm',
+      lang: 'ar',
+      body_text: 'مبروك يا {client_name} ✅ تم تأكيد {service_name} في {store_name} ({date} - {time})! ده كود الحضور:',
+      updated_at: '2026-12-26T00:00:00.000Z',
+    },
+  );
+
+  const zernioRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const origFetch = globalThis.fetch;
+  let simulateCarousel400 = false;
+  globalThis.fetch = async (url, init) => {
+    const urlStr = String(url);
+    if (urlStr.includes('zernio.com') && urlStr.endsWith('/messages')) {
+      const bodyObj = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      zernioRequests.push({ url: urlStr, body: bodyObj });
+      if (simulateCarousel400 && (bodyObj.interactive as { type?: string } | undefined)?.type === 'carousel') {
+        return new Response(JSON.stringify({ error: 'Carousel temporarily unsupported for test fallback' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ ok: true, id: `zm_full_${zernioRequests.length}`, message: { id: `zm_full_${zernioRequests.length}` } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (urlStr.includes('cdn.zahya.tech/receipts/')) {
+      return new Response(encodeServicePlaceholderPngBytes('#8b5e68') as unknown as BodyInit, {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      });
+    }
+    return origFetch(url as RequestInfo | URL, init);
+  };
+
+  const env = {
+    DB: db,
+    ZERNIO_API_KEY: 'zernio_wa_full_key',
+    ZERNIO_WEBHOOK_SECRET: 'whsec_wa_full',
+  };
+
+  const sendWa = async (
+    evtId: string,
+    minsOffset: number,
+    msgObj: Record<string, unknown>,
+    metadata?: Record<string, unknown>,
+  ) => {
+    const bodyStr = JSON.stringify({
+      id: evtId,
+      event: 'message.received',
+      account: { id: 'acc_wa_full', platform: 'whatsapp' },
+      message: {
+        id: `m_${evtId}`,
+        conversationId: 'thr_wa_full_1',
+        platform: 'whatsapp',
+        direction: 'incoming',
+        sender: { id: '201077788899', phoneNumber: '+201077788899', name: 'Layla' },
+        ...msgObj,
+      },
+      ...(metadata ? { metadata } : {}),
+    });
+    const sig = await computeZernioSignature(bodyStr, 'whsec_wa_full');
+    return handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-zernio-signature': sig },
+        body: bodyStr,
+      }),
+      env,
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        nowOverride: {
+          cairoDate: '2026-12-29',
+          cairoMinutes: 480,
+          nowIso: new Date(Date.UTC(2026, 11, 29, 8, minsOffset, 0)).toISOString(),
+        },
+      },
+    );
+  };
+
+  try {
+    // Turn 1: Greeting -> customized `welcome_menu` wins over legacy `greeting`
+    const t1 = await sendWa('e_f_1', 0, { text: 'السلام عليكم' });
+    assert.equal(t1.status, 200);
+    const greetReq = zernioRequests[zernioRequests.length - 1];
+    assert.match(String(greetReq.body.message || ''), /منورة MELANIN يا Layla 🌷/);
+    assert.equal(String(greetReq.body.message || '').includes('LEGACY GREETING'), false);
+
+    // Turn 2: Tap Book even with an English button title (`Book now ✨`) -> keeps 'ar' language + emits 3-card photo Carousel!
+    const t2 = await sendWa(
+      'e_f_2',
+      1,
+      { text: 'Book now ✨' },
+      { interactiveType: 'button_reply', interactiveId: 'ZAHYA_MENU:BOOK' },
+    );
+    assert.equal(t2.status, 200);
+    const carouselReq = zernioRequests[zernioRequests.length - 1];
+    const carouselInteractive = carouselReq.body.interactive as {
+      type: string;
+      action?: { cards?: Array<{ header?: { image?: { link?: string } }; action?: { buttons?: Array<{ quick_reply?: { id: string } }> } }> };
+    };
+    assert.equal(carouselInteractive.type, 'carousel');
+    assert.equal(carouselInteractive.action?.cards?.length, 3);
+    assert.equal(carouselInteractive.action?.cards?.[0]?.header?.image?.link, 'https://cdn.zahya.tech/services/spa.jpg');
+    assert.match(carouselInteractive.action?.cards?.[2]?.header?.image?.link || '', /\/api\/bookings\/service-card-image\.png$/);
+    assert.equal(carouselInteractive.action?.cards?.[0]?.action?.buttons?.[0]?.quick_reply?.id, 'ZAHYA_SVC:svc_wa_spa');
+    assert.equal(conversations[0]?.preferred_lang, 'ar');
+
+    // Verify sendZernioStructuredMessage falls back cleanly from carousel 400 -> interactive.list!
+    simulateCarousel400 = true;
+    const beforeFallbackCount = zernioRequests.length;
+    const fbRes = await sendZernioStructuredMessage(
+      env.ZERNIO_API_KEY,
+      'thr_wa_full_1',
+      'acc_wa_full',
+      {
+        text: 'اختر الخدمة:',
+        template: {
+          type: 'generic',
+          elements: [svc1, svc2, svc3].map((s) => ({
+            title: s.title,
+            subtitle: `${s.price_egp} EGP`,
+            imageUrl: s.image_url || 'https://www.zahya.tech/api/bookings/service-card-image.png',
+            buttons: [{ type: 'postback', title: 'احجز الآن', payload: `ZAHYA_SVC:${s.id}` }],
+          })),
+        },
+      },
+      { channel: 'whatsapp' },
+    );
+    simulateCarousel400 = false;
+    assert.equal(fbRes.ok, true);
+    const listFallbackReq = zernioRequests
+      .slice(beforeFallbackCount)
+      .find((r) => (r.body.interactive as { type?: string } | undefined)?.type === 'list');
+    assert.ok(listFallbackReq);
+
+    // Turn 3: Tap service card (`ZAHYA_SVC:svc_wa_spa`) -> custom `ask_date` + Next 30 open days paginated via WhatsApp list!
+    const t3 = await sendWa(
+      'e_f_3',
+      2,
+      { text: 'احجز الآن' },
+      { interactiveType: 'button_reply', interactiveId: 'ZAHYA_SVC:svc_wa_spa' },
+    );
+    assert.equal(t3.status, 200);
+    const dateList1 = (zernioRequests[zernioRequests.length - 1].body.interactive as {
+      type: string;
+      body?: { text?: string };
+      action?: { sections?: Array<{ rows?: Array<{ id: string; title: string }> }> };
+    });
+    assert.equal(dateList1.type, 'list');
+    assert.match(dateList1.body?.text || '', /يا قمر/);
+    const page1Rows = dateList1.action?.sections?.[0]?.rows ?? [];
+    assert.equal(page1Rows.length, 10);
+    assert.equal(page1Rows[9]?.id, `${DATE_PAGE_PAYLOAD_PREFIX}1`);
+
+    // Turn 4: Paginate to Page 2 of dates (`ZAHYA_DATE_PAGE:1`)
+    const t4 = await sendWa(
+      'e_f_4',
+      3,
+      { text: 'المزيد من الأيام' },
+      { interactiveType: 'list_reply', interactiveId: `${DATE_PAGE_PAYLOAD_PREFIX}1` },
+    );
+    assert.equal(t4.status, 200);
+    const dateList2Rows =
+      (zernioRequests[zernioRequests.length - 1].body.interactive as {
+        action?: { sections?: Array<{ rows?: Array<{ id: string }> }> };
+      }).action?.sections?.[0]?.rows ?? [];
+    assert.equal(dateList2Rows[0]?.id, `${DATE_PAGE_PAYLOAD_PREFIX}0`);
+    assert.equal(dateList2Rows[dateList2Rows.length - 1]?.id, `${DATE_PAGE_PAYLOAD_PREFIX}2`);
+    const pickedDayRow = dateList2Rows.find((r) => !r.id.startsWith(DATE_PAGE_PAYLOAD_PREFIX))!;
+    assert.ok(pickedDayRow);
+
+    // Turn 5: Select a date from Page 2 -> emits ALL open 30-min time slots (9:00..16:30 = 16 slots -> Page 1 has 9 slots + NEXT)
+    const t5 = await sendWa(
+      'e_f_5',
+      4,
+      { text: pickedDayRow.id },
+      { interactiveType: 'list_reply', interactiveId: pickedDayRow.id },
+    );
+    assert.equal(t5.status, 200);
+    const slotList1Rows =
+      (zernioRequests[zernioRequests.length - 1].body.interactive as {
+        action?: { sections?: Array<{ rows?: Array<{ id: string; title: string }> }> };
+      }).action?.sections?.[0]?.rows ?? [];
+    assert.equal(slotList1Rows.length, 10);
+    assert.equal(slotList1Rows[0]?.id, 'ZAHYA_TIME:09:00');
+    assert.equal(slotList1Rows[8]?.id, 'ZAHYA_TIME:13:00');
+    assert.equal(slotList1Rows[9]?.id, `${TIME_PAGE_PAYLOAD_PREFIX}1`);
+
+    // Turn 6: Paginate to Page 2 of time slots (`ZAHYA_TIME_PAGE:1`) -> shows remaining 7 afternoon slots up to 16:30!
+    const t6 = await sendWa(
+      'e_f_6',
+      5,
+      { text: 'مواعيد أكثر' },
+      { interactiveType: 'list_reply', interactiveId: `${TIME_PAGE_PAYLOAD_PREFIX}1` },
+    );
+    assert.equal(t6.status, 200);
+    const slotList2Rows =
+      (zernioRequests[zernioRequests.length - 1].body.interactive as {
+        action?: { sections?: Array<{ rows?: Array<{ id: string }> }> };
+      }).action?.sections?.[0]?.rows ?? [];
+    assert.equal(slotList2Rows[0]?.id, `${TIME_PAGE_PAYLOAD_PREFIX}0`);
+    assert.equal(slotList2Rows.some((r) => r.id === 'ZAHYA_TIME:13:30'), true);
+    assert.equal(slotList2Rows.some((r) => r.id === 'ZAHYA_TIME:16:30'), true);
+
+    // Turn 7: Pick 15:00 slot -> asks for Name in Arabic
+    const t7 = await sendWa(
+      'e_f_7',
+      6,
+      { text: '03:00 م' },
+      { interactiveType: 'list_reply', interactiveId: 'ZAHYA_TIME:15:00' },
+    );
+    assert.equal(t7.status, 200);
+    assert.match(String(zernioRequests[zernioRequests.length - 1].body.message || ''), /اسمك الكامل/);
+
+    // Turn 8: Provide Name -> asks for Phone AND includes 1-tap WhatsApp phone button (`ZAHYA_PHONE:+201077788899`)
+    const t8 = await sendWa('e_f_8', 7, { text: 'ليلى محمود' });
+    assert.equal(t8.status, 200);
+    const phonePromptReq = zernioRequests[zernioRequests.length - 1];
+    const phoneBtns = (phonePromptReq.body.buttons as Array<{ payload?: string; title?: string }>) ?? [];
+    assert.equal(phoneBtns.some((b) => b.payload === `${PHONE_PAYLOAD_PREFIX}+201077788899`), true);
+
+    // Turn 9: Tap 1-tap phone button -> presents Deposit/Confirm summary
+    const t9 = await sendWa(
+      'e_f_9',
+      8,
+      { text: '+201077788899' },
+      { interactiveType: 'button_reply', interactiveId: `${PHONE_PAYLOAD_PREFIX}+201077788899` },
+    );
+    assert.equal(t9.status, 200);
+    assert.match(String(zernioRequests[zernioRequests.length - 1].body.message || ''), /150/);
+
+    // Turn 10: Confirm booking ('تأكيد') + receipt photo -> pending booking created & sends custom `booking_submitted_dm`!
+    const t10 = await sendWa('e_f_10', 9, {
+      text: 'تأكيد',
+      attachments: [{ type: 'image', url: 'https://cdn.zahya.tech/receipts/layla_instapay.jpg' }],
+    });
+    assert.equal(t10.status, 200);
+    const submitMsg = String(zernioRequests[zernioRequests.length - 1].body.message || '');
+    assert.match(submitMsg, /قيد المراجعة/);
+    assert.equal(submitMsg.includes('/check-in/'), false);
+    assert.equal(bookings.length, 1);
+    const createdBk = bookings[0] as unknown as {
+      id: string;
+      qr_token: string;
+      client_name: string;
+      client_whatsapp: string;
+      booking_date: string;
+      start_time: string;
+      end_time: string;
+      service_summary: string;
+      receipt_url: string;
+    };
+    assert.equal(createdBk.client_name, 'ليلى محمود');
+    assert.equal(createdBk.client_whatsapp, '+201077788899');
+    assert.equal(createdBk.start_time, '15:00');
+    assert.ok(createdBk.receipt_url.includes('/api/media/'));
+
+    // Turn 11: Client says 'شكراً' while still pending -> closing reply does NOT leak premature /check-in/ URL
+    const t11 = await sendWa('e_f_11', 10, { text: 'شكراً' });
+    assert.equal(t11.status, 200);
+    assert.equal(String(zernioRequests[zernioRequests.length - 1].body.message || '').includes('/check-in/'), false);
+
+    // Turn 12: Admin confirms in Schedule -> WhatsApp automatically sends scannable QR PNG photo with customized `qr_confirm_dm` caption!
+    const beforeConfirmSend = zernioRequests.length;
+    const qrAuto = await sendInstagramQrPassOnConfirmIfLinked(db, {
+      apiKey: env.ZERNIO_API_KEY,
+      provider: { id: proStore.id, slug: proStore.slug, name: proStore.name },
+      booking: {
+        id: createdBk.id,
+        ig_sender_id: '201077788899',
+        service_summary: createdBk.service_summary,
+        booking_date: createdBk.booking_date,
+        start_time: createdBk.start_time,
+        end_time: createdBk.end_time,
+        qr_token: createdBk.qr_token,
+        booking_status: 'confirmed',
+        deposit_status: 'verified',
+        client_name: createdBk.client_name,
+      },
+      previousBookingStatus: 'pending',
+      previousDepositStatus: 'pending_review',
+      origin: 'https://www.zahya.tech',
+    });
+    assert.equal(qrAuto.sent, true);
+    const qrPhotoSend = zernioRequests[beforeConfirmSend];
+    assert.equal(qrPhotoSend.body.attachmentType, 'image');
+    assert.equal(
+      qrPhotoSend.body.attachmentUrl,
+      `https://www.zahya.tech/api/bookings/qr-image/${encodeURIComponent(createdBk.qr_token)}.png`,
+    );
+    assert.match(String(qrPhotoSend.body.message || ''), /مبروك يا ليلى محمود ✅/);
   } finally {
     globalThis.fetch = origFetch;
   }

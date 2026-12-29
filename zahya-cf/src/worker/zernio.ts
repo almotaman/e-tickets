@@ -495,10 +495,59 @@ function sliceSafeUtf16(value: string, maxUnits: number): string {
  * - Link actions use `interactive: { type: "cta_url", ... }`.
  * - 4..10 quick options use `interactive: { type: "list", ... }`.
  */
-export function buildWhatsAppZernioBodies(
+function buildWhatsAppServiceListBodies(
   accountId: string,
   payload: DmStructuredReply,
 ): Array<Record<string, unknown>> {
+  const elements = payload.template?.elements ?? [];
+  if (elements.length === 0) return [];
+  const isArabic = /[\u0600-\u06FF]/.test(payload.text || elements[0]?.title || '');
+  const batches: Array<Array<(typeof elements)[number]>> = [];
+  for (let i = 0; i < elements.length; i += 10) {
+    batches.push(elements.slice(i, i + 10));
+  }
+  return batches.map((batch, bIdx) => ({
+    accountId,
+    interactive: {
+      type: 'list',
+      body: {
+        text: sliceSafeUnicode(
+          batches.length > 1
+            ? `${(payload.text || (isArabic ? 'اختر الخدمة:' : 'Choose a service:')).trim()} (${bIdx + 1}/${batches.length})`
+            : (payload.text || (isArabic ? 'اختر الخدمة:' : 'Choose a service:')).trim(),
+          1024,
+        ),
+      },
+      action: {
+        button: isArabic ? 'اختر' : 'Choose',
+        sections: [
+          {
+            title: isArabic ? 'الخدمات المتاحة' : 'Services',
+            rows: batch.map((el, rIdx) => {
+              const postbackBtn = el.buttons?.find((b) => b.type !== 'url');
+              return {
+                id: sliceSafeUtf16((postbackBtn?.payload || el.title || `svc_${bIdx}_${rIdx}`).trim(), 200),
+                title: sliceSafeUtf16(el.title.trim() || `Service ${rIdx + 1}`, 24),
+                ...(el.subtitle && el.subtitle.trim()
+                  ? { description: sliceSafeUtf16(el.subtitle.trim(), 72) }
+                  : {}),
+              };
+            }),
+          },
+        ],
+      },
+    },
+  }));
+}
+
+export function buildWhatsAppZernioBodies(
+  accountId: string,
+  payload: DmStructuredReply,
+  opts?: { includeCardType?: boolean; stripImages?: boolean },
+): Array<Record<string, unknown>> {
+  const includeCardType = opts?.includeCardType !== false;
+  const stripImages = opts?.stripImages === true;
+
   const makeCtaUrlBody = (textBody: string, title: string, url: string): Record<string, unknown> => ({
     accountId,
     interactive: {
@@ -538,6 +587,140 @@ export function buildWhatsAppZernioBodies(
       buttons: cleanBtns,
     };
   };
+
+  if (!stripImages && payload.attachmentUrl && /^https:\/\//i.test(payload.attachmentUrl.trim())) {
+    const imgUrl = payload.attachmentUrl.trim();
+    const postbackBtns = (payload.buttons ?? []).filter((b) => b.type !== 'url');
+    if (postbackBtns.length > 0) {
+      return [
+        {
+          ...makeReplyButtonsBody(payload.text, postbackBtns),
+          attachmentUrl: imgUrl,
+          attachmentType: payload.attachmentType || 'image',
+        },
+      ];
+    }
+    return [
+      {
+        accountId,
+        attachmentUrl: imgUrl,
+        attachmentType: payload.attachmentType || 'image',
+        ...(payload.text && payload.text.trim() ? { message: sliceSafeUnicode(payload.text.trim(), 1024) } : {}),
+      },
+    ];
+  }
+
+  if (payload.template && payload.template.type === 'generic' && payload.template.elements.length > 0) {
+    const elements = payload.template.elements;
+    if (elements.length === 1) {
+      const firstEl = elements[0];
+      const urlBtn = firstEl.buttons?.find((b) => b.type === 'url' && b.url);
+      if (urlBtn?.url) {
+        const bodyStr = [firstEl.title, firstEl.subtitle, payload.text].filter(Boolean).join('\n');
+        return [makeCtaUrlBody(bodyStr, urlBtn.title, urlBtn.url)];
+      }
+      const postbackBtns = (firstEl.buttons ?? []).filter((b) => b.type !== 'url');
+      if (postbackBtns.length > 0) {
+        const cardText = [firstEl.title, firstEl.subtitle].filter((v) => v && v.trim()).join('\n');
+        const headerImg =
+          !stripImages && firstEl.imageUrl && /^https:\/\//i.test(firstEl.imageUrl.trim())
+            ? firstEl.imageUrl.trim()
+            : '';
+        return [
+          {
+            ...makeReplyButtonsBody(cardText || payload.text || 'Service', postbackBtns),
+            ...(headerImg ? { attachmentUrl: headerImg, attachmentType: 'image' } : {}),
+          },
+        ];
+      }
+    }
+
+    const withImages = !stripImages && elements.every((el) => el.imageUrl && /^https:\/\//i.test(el.imageUrl.trim()));
+    if (elements.length >= 2 && withImages) {
+      const carouselBatches: Array<typeof elements> = [];
+      let cursor = 0;
+      while (cursor < elements.length) {
+        const remaining = elements.length - cursor;
+        if (remaining > 10) {
+          const take = remaining === 11 ? 9 : 10;
+          carouselBatches.push(elements.slice(cursor, cursor + take));
+          cursor += take;
+        } else {
+          carouselBatches.push(elements.slice(cursor));
+          break;
+        }
+      }
+
+      const defaultPrompt = /[\u0600-\u06FF]/.test(payload.text || elements[0]?.title || '')
+        ? 'اختر الخدمة التي تناسبك:'
+        : 'Browse our services and pick one to book:';
+
+      return carouselBatches.map((batch, bIdx) => ({
+        accountId,
+        interactive: {
+          type: 'carousel',
+          body: {
+            text: sliceSafeUnicode(
+              carouselBatches.length > 1
+                ? `${(payload.text || defaultPrompt).trim()} (${bIdx + 1}/${carouselBatches.length})`
+                : (payload.text || defaultPrompt).trim(),
+              1024,
+            ),
+          },
+          action: {
+            cards: batch.map((el, idx) => {
+              const cardBtns = el.buttons ?? [];
+              const urlBtn = cardBtns.find((b) => b.type === 'url' && b.url);
+              const postbackBtns = cardBtns.filter((b) => b.type !== 'url');
+              const cardBodyText = sliceSafeUnicode(
+                [el.title, el.subtitle].filter((v) => v && v.trim()).join('\n') || `Service ${idx + 1}`,
+                160,
+              );
+              const headerObj = {
+                type: 'image',
+                image: { link: el.imageUrl!.trim() },
+              };
+              if (urlBtn?.url) {
+                return {
+                  card_index: idx,
+                  ...(includeCardType ? { type: 'cta_url' } : {}),
+                  header: headerObj,
+                  body: { text: cardBodyText },
+                  action: {
+                    name: 'cta_url',
+                    parameters: {
+                      display_text: sliceSafeUtf16(urlBtn.title.trim() || 'Open', 20),
+                      url: urlBtn.url,
+                    },
+                  },
+                };
+              }
+              const replyBtns = (
+                postbackBtns.length > 0 ? postbackBtns : [{ title: 'Select', payload: el.title }]
+              ).slice(0, 2);
+              return {
+                card_index: idx,
+                ...(includeCardType ? { type: 'quick_reply' } : {}),
+                header: headerObj,
+                body: { text: cardBodyText },
+                action: {
+                  buttons: replyBtns.map((b, bIdx2) => ({
+                    type: 'quick_reply',
+                    quick_reply: {
+                      id: sliceSafeUtf16((b.payload || b.title || `card_${idx}_${bIdx2}`).trim(), 200),
+                      title: sliceSafeUtf16(b.title.trim() || 'Select', 20),
+                    },
+                  })),
+                },
+              };
+            }),
+          },
+        },
+      }));
+    }
+
+    return buildWhatsAppServiceListBodies(accountId, payload);
+  }
 
   if (payload.buttons && payload.buttons.length > 0) {
     const urlBtns = payload.buttons.filter((b) => b.type === 'url' && b.url);
@@ -581,6 +764,9 @@ export function buildWhatsAppZernioBodies(
                 rows: payload.quickReplies.slice(0, 10).map((qr, i) => ({
                   id: sliceSafeUtf16(qr.payload || qr.title || `row_${i + 1}`, 200),
                   title: sliceSafeUtf16(qr.title.trim() || `Option ${i + 1}`, 24),
+                  ...(qr.description && qr.description.trim()
+                    ? { description: sliceSafeUtf16(qr.description.trim(), 72) }
+                    : {}),
                 })),
               },
             ],
@@ -588,15 +774,6 @@ export function buildWhatsAppZernioBodies(
         },
       },
     ];
-  }
-
-  if (payload.template && payload.template.type === 'generic' && payload.template.elements.length === 1) {
-    const firstEl = payload.template.elements[0];
-    const urlBtn = firstEl.buttons?.find((b) => b.type === 'url' && b.url);
-    if (urlBtn?.url) {
-      const bodyStr = [firstEl.title, firstEl.subtitle, payload.text].filter(Boolean).join('\n');
-      return [makeCtaUrlBody(bodyStr, urlBtn.title, urlBtn.url)];
-    }
   }
 
   const plainBody = (payload.fallbackText || payload.text || '').trim();
@@ -682,31 +859,65 @@ export async function sendZernioStructuredMessage(
     }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
 
   if (channel === 'whatsapp') {
+    const trySendWaBodies = async (
+      bodies: Array<Record<string, unknown>>,
+    ): Promise<{ lastOk: ZernioSendResult | null; failure: { status: number; data: Record<string, unknown> } | null }> => {
+      let lastOk: ZernioSendResult | null = null;
+      for (const waBody of bodies) {
+        const resWa = await sendBody(waBody);
+        if (resWa.ok) {
+          lastOk = {
+            ok: true,
+            httpStatus: 200,
+            upstreamStatus: resWa.status,
+            externalMessageId: String(
+              (resWa.data.message as Record<string, unknown> | undefined)?.id ?? resWa.data.id ?? '',
+            ).trim(),
+            error: '',
+            code: '',
+            windowExpired: false,
+          };
+        } else {
+          return { lastOk: null, failure: { status: resWa.status, data: resWa.data } };
+        }
+      }
+      return { lastOk, failure: null };
+    };
+
     const waBodies = buildWhatsAppZernioBodies(accountId, payload);
-    let lastOkResult: ZernioSendResult | null = null;
-    let firstFailure: { status: number; data: Record<string, unknown> } | null = null;
-    for (const waBody of waBodies) {
-      const resWa = await sendBody(waBody);
-      if (resWa.ok) {
-        lastOkResult = {
-          ok: true,
-          httpStatus: 200,
-          upstreamStatus: resWa.status,
-          externalMessageId: String(
-            (resWa.data.message as Record<string, unknown> | undefined)?.id ?? resWa.data.id ?? '',
-          ).trim(),
-          error: '',
-          code: '',
-          windowExpired: false,
-        };
-      } else {
-        firstFailure = { status: resWa.status, data: resWa.data };
-        break;
+    const attempt1 = await trySendWaBodies(waBodies);
+    if (!attempt1.failure && attempt1.lastOk) {
+      return attempt1.lastOk;
+    }
+
+    let firstFailure = attempt1.failure;
+    if (firstFailure && (firstFailure.status === 400 || firstFailure.status === 422)) {
+      if (payload.template && payload.template.type === 'generic' && payload.template.elements.length >= 2) {
+        // Retry 1: omit card.type if Zernio/Meta rejects quick_reply card type field
+        const attempt2 = await trySendWaBodies(
+          buildWhatsAppZernioBodies(accountId, payload, { includeCardType: false }),
+        );
+        if (!attempt2.failure && attempt2.lastOk) {
+          return attempt2.lastOk;
+        }
+        // Retry 2: convert multi-card carousel to native WhatsApp Interactive List so users still pick in-chat
+        const listAttempt = await trySendWaBodies(buildWhatsAppServiceListBodies(accountId, payload));
+        if (!listAttempt.failure && listAttempt.lastOk) {
+          return listAttempt.lastOk;
+        }
+        firstFailure = listAttempt.failure ?? attempt2.failure ?? firstFailure;
+      } else if (payload.attachmentUrl || payload.template) {
+        // Retry without image header if media fetch fails cleanly (keeps reply buttons instead of dropping to plain text)
+        const noImgBodies = buildWhatsAppZernioBodies(accountId, payload, { stripImages: true });
+        if (noImgBodies.length > 0 && !(noImgBodies.length === 1 && noImgBodies[0].message === payload.fallbackText)) {
+          const noImgAttempt = await trySendWaBodies(noImgBodies);
+          if (!noImgAttempt.failure && noImgAttempt.lastOk) {
+            return noImgAttempt.lastOk;
+          }
+        }
       }
     }
-    if (!firstFailure && lastOkResult) {
-      return lastOkResult;
-    }
+
     const textFallbackWa = (payload.fallbackText || payload.text || '').trim();
     if (textFallbackWa && firstFailure && (firstFailure.status === 400 || firstFailure.status === 422)) {
       console.warn(
@@ -3570,17 +3781,26 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
     20,
   );
 
-  const payload: DmStructuredReply = {
-    text: sliceSafeUnicode(qrText, 640),
-    fallbackText: sliceSafeUnicode(`${qrText}\n\n🎟️ ${checkInUrl}`, 900),
-    buttons: [
-      {
-        type: 'url',
-        title: qrBtnTitle,
-        url: checkInUrl,
-      },
-    ],
-  };
+  const qrImageUrl = `${cleanOrigin}/api/bookings/qr-image/${encodeURIComponent(booking.qr_token)}.png`;
+  const payload: DmStructuredReply =
+    channelPlatform === 'whatsapp'
+      ? {
+          text: sliceSafeUnicode(qrText, 1024),
+          fallbackText: sliceSafeUnicode(`${qrText}\n\n🎟️ ${checkInUrl}`, 900),
+          attachmentUrl: qrImageUrl,
+          attachmentType: 'image',
+        }
+      : {
+          text: sliceSafeUnicode(qrText, 640),
+          fallbackText: sliceSafeUnicode(`${qrText}\n\n🎟️ ${checkInUrl}`, 900),
+          buttons: [
+            {
+              type: 'url',
+              title: qrBtnTitle,
+              url: checkInUrl,
+            },
+          ],
+        };
 
   const sendResult = opts.sendStructuredReply
     ? await opts.sendStructuredReply(threadId, accountId, payload)
@@ -4483,6 +4703,12 @@ export async function handleZernioWebhook(
         : rawInteractive.listReply && typeof rawInteractive.listReply === 'object'
           ? (rawInteractive.listReply as Record<string, unknown>)
           : {};
+    const waQuickReply =
+      rawInteractive.quick_reply && typeof rawInteractive.quick_reply === 'object'
+        ? (rawInteractive.quick_reply as Record<string, unknown>)
+        : rawInteractive.quickReply && typeof rawInteractive.quickReply === 'object'
+          ? (rawInteractive.quickReply as Record<string, unknown>)
+          : {};
     const postbackPayload = String(
       msgMeta.postbackPayload ??
         msgMeta.quickReplyPayload ??
@@ -4494,6 +4720,8 @@ export async function handleZernioWebhook(
         rawPostback.payload ??
         waBtnReply.id ??
         waListReply.id ??
+        waQuickReply.id ??
+        waQuickReply.payload ??
         '',
     ).trim();
     const postbackTitle = String(
@@ -4504,6 +4732,7 @@ export async function handleZernioWebhook(
         rawPostback.title ??
         waBtnReply.title ??
         waListReply.title ??
+        waQuickReply.title ??
         '',
     ).trim();
     const rawAttachments = Array.isArray(msgObj.attachments)
