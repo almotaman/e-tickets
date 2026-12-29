@@ -26,6 +26,7 @@ import {
 import { handleAdminCreateManualBookingRoute } from '../src/worker/index.ts';
 import { loadStoreAnalytics, loadSuperadminAnalytics, recordAnalyticsEvents } from '../src/worker/analytics.ts';
 import { sanitizeMetaPixelId } from '../src/shared/analytics.ts';
+import { ZAHYA_HQ_PRICING_PAYLOAD, ZAHYA_HQ_STORE_SLUG } from '../src/shared/zahyaHq.ts';
 import { mapProviderRow } from '../src/worker/db.ts';
 import {
   checkAndSyncZernioCommentWebhook,
@@ -2113,4 +2114,147 @@ const superReport = await loadSuperadminAnalytics(db, '30d', '', new Date('2026-
 assert.ok(superReport.saasOnboardingFunnel.length >= 6);
 assert.ok(superReport.exitHotspots.length >= 1);
 console.log('[PASS] 34. Superadmin Business Analytics funnel & session inspector verified');
+
+// 35. Verify Superadmin Zahya HQ Instagram automation (tenant isolated from stores, tracked links, onboarding DMs & live handoff)
+const HQ_ACC_ID = 'acc_verify_zahya_hq';
+connections.push({
+  id: 'zc_verify_zahya_hq',
+  store_slug: ZAHYA_HQ_STORE_SLUG,
+  zernio_profile_id: 'prof_verify_hq',
+  zernio_account_id: HQ_ACC_ID,
+  ig_handle: '@zahya',
+  status: 'connected',
+  connected_at: '2026-12-29T00:00:00.000Z',
+  updated_at: '2026-12-29T00:00:00.000Z',
+});
+igAutomationRules.push({
+  id: 'rule_verify_hq_comment_1',
+  provider_id: 'prv__zahya_hq__',
+  store_slug: ZAHYA_HQ_STORE_SLUG,
+  trigger_type: 'comment',
+  rule_name: 'HQ Free Signup Reel Rule',
+  target_post_id: '',
+  target_post_label: '',
+  match_mode: 'contains',
+  keywords: 'زاهية, متجر',
+  linked_offer_id: 'hq_create_store',
+  reply_dm_text: 'أهلاً {name}! رابط متجرك المجاني تحت 👇',
+  public_comment_reply: 'بعتنالك الرابط في الخاص ✨',
+  cta_button_label: 'أنشئ متجرك مجاناً',
+  priority: 1,
+  is_active: 1,
+  trigger_count: 0,
+  last_triggered_at: '',
+  created_at: '2026-12-29T00:00:00.000Z',
+  updated_at: '2026-12-29T00:00:00.000Z',
+});
+const hqCmtPriv = [];
+const hqCmtRes = await sendSigned(
+  {
+    id: 'evt_v_hq_cmt_1',
+    event: 'comment.received',
+    account: { id: HQ_ACC_ID, platform: 'instagram' },
+    comment: {
+      id: 'cmt_v_hq_1',
+      platformPostId: 'ig_v_hq_1',
+      platform: 'instagram',
+      text: 'عايز أعمل متجر زاهية',
+      isReply: false,
+      author: { id: 'u_v_hq_cmt', username: 'owner_test', name: 'Salma' },
+    },
+  },
+  undefined,
+  {
+    sendCommentPrivateReply: async (p) => {
+      hqCmtPriv.push(p);
+      return { ok: true, httpStatus: 200, upstreamStatus: 200, externalMessageId: 'pm_v_hq_1', error: '', code: '', windowExpired: false };
+    },
+    sendPublicCommentReply: async () => true,
+  },
+);
+assert.equal(hqCmtRes.status, 200);
+assert.equal(hqCmtPriv.length, 1);
+assert.match(hqCmtPriv[0].buttons?.[0]?.url || '', /\/signup\?utm_source=ig_comment&utm_campaign=zahya_hq/);
+
+const hqDmOut = [];
+const hqWelcomeRes = await sendSigned(
+  {
+    id: 'evt_v_hq_dm_1',
+    event: 'message.received',
+    account: { id: HQ_ACC_ID, platform: 'instagram' },
+    message: {
+      id: 'm_v_hq_1',
+      conversationId: 'thr_v_hq_1',
+      platform: 'instagram',
+      direction: 'incoming',
+      sender: { id: 'u_v_hq_lead', name: 'Karim' },
+      text: 'السلام عليكم',
+    },
+  },
+  undefined,
+  {
+    nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 600, nowIso: '2026-12-29T08:00:00.000Z' },
+    sendStructuredReply: async ({ payload }) => {
+      hqDmOut.push(payload);
+      return true;
+    },
+  },
+);
+assert.equal(hqWelcomeRes.status, 200);
+assert.equal(hqDmOut.length, 1);
+assert.equal(hqDmOut[0].buttons?.some((b) => b.payload === ZAHYA_HQ_PRICING_PAYLOAD), true);
+
+const hqPricingRes = await sendSigned(
+  {
+    id: 'evt_v_hq_dm_2',
+    event: 'message.received',
+    account: { id: HQ_ACC_ID, platform: 'instagram' },
+    message: {
+      id: 'm_v_hq_2',
+      conversationId: 'thr_v_hq_1',
+      platform: 'instagram',
+      direction: 'incoming',
+      sender: { id: 'u_v_hq_lead', name: 'Karim' },
+      text: 'الأسعار',
+      postback: { payload: ZAHYA_HQ_PRICING_PAYLOAD, title: 'الأسعار والمزايا' },
+    },
+  },
+  undefined,
+  {
+    nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 601, nowIso: '2026-12-29T08:01:00.000Z' },
+    sendStructuredReply: async ({ payload }) => {
+      hqDmOut.push(payload);
+      return true;
+    },
+  },
+);
+assert.equal(hqPricingRes.status, 200);
+assert.match(hqDmOut[1].text, /1,500 EGP/);
+
+const hqInqRes = await sendSigned(
+  {
+    id: 'evt_v_hq_dm_3',
+    event: 'message.received',
+    account: { id: HQ_ACC_ID, platform: 'instagram' },
+    message: {
+      id: 'm_v_hq_3',
+      conversationId: 'thr_v_hq_1',
+      platform: 'instagram',
+      direction: 'incoming',
+      sender: { id: 'u_v_hq_lead', name: 'Karim' },
+      text: 'هل ينفع أربط حساب عيادتي على إنستغرام وهل في دعم فني؟',
+    },
+  },
+  undefined,
+  {
+    nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 602, nowIso: '2026-12-29T08:02:00.000Z' },
+    sendReply: async () => true,
+  },
+);
+assert.equal(hqInqRes.status, 200);
+const hqHandoffs = await loadDmHandoffsForStore(db, ZAHYA_HQ_STORE_SLUG);
+assert.equal(hqHandoffs.length, 1);
+const storeHandoffsCheck = await loadDmHandoffsForStore(db, STORE_SLUG);
+assert.equal(storeHandoffsCheck.some((h) => h.storeSlug === ZAHYA_HQ_STORE_SLUG), false);
+console.log('[PASS] 35. Zahya HQ Superadmin Instagram onboarding, Comment-to-DM & live lead isolation verified');
 

@@ -41,7 +41,12 @@ import {
 } from './proPlanWorker.ts';
 import { loadStoreAnalytics, loadSuperadminAnalytics, recordAnalyticsEvents } from './analytics.ts';
 import { sanitizeMetaPixelId } from '../shared/analytics.ts';
-import { handleSuperadminRequest } from './superadmin.ts';
+import { ZAHYA_HQ_PRICING_PAYLOAD, ZAHYA_HQ_STORE_SLUG } from '../shared/zahyaHq.ts';
+import {
+  handleSuperadminRequest,
+  ROOT_SUPERADMIN_CLERK_ID,
+  ROOT_SUPERADMIN_EMAIL,
+} from './superadmin.ts';
 import { mapBookingRow, mapProviderRow, mapServiceRow, type BookingRow, type ProviderRow, type ServiceRow } from './db.ts';
 import { evaluateReceiptAgainstBooking } from './receiptVision.ts';
 import {
@@ -8435,6 +8440,395 @@ test('Pixel tracking records first-party events, gates Pro store insights cleanl
   assert.equal(deniedSuperRes.status, 401);
 
   assert.equal(sanitizeMetaPixelId('abc<script>').ok, false);
+});
+
+test('Superadmin Zahya HQ Instagram suite: strict auth, tenant isolation from lubna-store, onboarding funnel, Comment-to-DM & live leads chat', async () => {
+  const { db, connections, conversations, dmMessages, igAutomationRules, igIceBreakers, analyticsEvents } =
+    createInMemoryZernioDb({
+      providers: [SAMPLE_SALON, RASHMA_SALON],
+      services: [HAIR_SERVICE],
+      connections: [
+        {
+          id: 'zc_rashma_only',
+          store_slug: RASHMA_SALON.slug,
+          zernio_profile_id: 'prof_rashma',
+          zernio_account_id: 'acc_rashma_1',
+          ig_handle: '@rashma_piercings',
+          status: 'connected',
+          connected_at: '2026-12-20T00:00:00.000Z',
+          updated_at: '2026-12-20T00:00:00.000Z',
+        },
+        {
+          id: 'zc_zahya_hq',
+          store_slug: ZAHYA_HQ_STORE_SLUG,
+          zernio_profile_id: 'prof_zahya_hq',
+          zernio_account_id: 'acc_zahya_hq_1',
+          ig_handle: '@zahya',
+          status: 'connected',
+          connected_at: '2026-12-29T00:00:00.000Z',
+          updated_at: '2026-12-29T00:00:00.000Z',
+        },
+      ],
+    });
+
+  // Mint test RS256 Clerk tokens + mock JWKS & Zernio outbound HTTP fetch cleanly
+  const issuer = 'https://test-clerk-hq-suite.example.invalid';
+  const kp = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const pubJwk = (await crypto.subtle.exportKey('jwk', kp.publicKey)) as JsonWebKey & { kid?: string; use?: string; alg?: string };
+  pubJwk.kid = 'hq-test-key-1';
+  pubJwk.use = 'sig';
+  pubJwk.alg = 'RS256';
+
+  const toB64Url = (input: Uint8Array | string) => {
+    const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  const signJwt = async (sub: string, email: string) => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hdr = toB64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'hq-test-key-1' }));
+    const pay = toB64Url(
+      JSON.stringify({ iss: issuer, sub, email, iat: nowSec - 5, exp: nowSec + 3600 }),
+    );
+    const sigBuf = await crypto.subtle.sign(
+      'RSASSA-PKCS1-v1_5',
+      kp.privateKey,
+      new TextEncoder().encode(`${hdr}.${pay}`),
+    );
+    return `${hdr}.${pay}.${toB64Url(new Uint8Array(sigBuf))}`;
+  };
+
+  const nonAdminToken = await signJwt('user_other_merchant', 'merchant@other.test');
+  const superadminToken = await signJwt(ROOT_SUPERADMIN_CLERK_ID, ROOT_SUPERADMIN_EMAIL);
+
+  const outboundZernioCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const urlStr = String(url);
+    if (urlStr === `${issuer}/.well-known/jwks.json`) {
+      return new Response(JSON.stringify({ keys: [pubJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (urlStr.includes('zernio.com')) {
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      outboundZernioCalls.push({ url: urlStr, body: parsedBody });
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          id: `z_out_${outboundZernioCalls.length}`,
+          message: { id: `zm_${outboundZernioCalls.length}` },
+          webhooks: [{ id: 'wh_1', url: 'https://www.zahya.tech/api/webhooks/zernio', events: ['comment.received'], isActive: true }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return origFetch(url as RequestInfo | URL, init);
+  };
+
+  const env = {
+    DB: db,
+    CLERK_ISSUER: issuer,
+    ZERNIO_API_KEY: 'zernio_test_secret_hq',
+    ZERNIO_WEBHOOK_SECRET: 'whsec_test_hq',
+  };
+
+  try {
+    // 1. Auth gating: 401 unauthenticated, 403 non-superadmin, 200 superadmin
+    const noAuthRes = await handleSuperadminRequest(
+      new Request('https://www.zahya.tech/api/superadmin/ig/overview'),
+      env,
+      '/api/superadmin/ig/overview',
+      'GET',
+      async () => {},
+    );
+    assert.equal(noAuthRes.status, 401);
+
+    const nonSuperRes = await handleSuperadminRequest(
+      new Request('https://www.zahya.tech/api/superadmin/ig/overview', {
+        headers: { Authorization: `Bearer ${nonAdminToken}` },
+      }),
+      env,
+      '/api/superadmin/ig/overview',
+      'GET',
+      async () => {},
+    );
+    assert.equal(nonSuperRes.status, 403);
+
+    const okOverviewRes = await handleSuperadminRequest(
+      new Request('https://www.zahya.tech/api/superadmin/ig/overview', {
+        headers: { Authorization: `Bearer ${superadminToken}` },
+      }),
+      env,
+      '/api/superadmin/ig/overview',
+      'GET',
+      async () => {},
+    );
+    assert.equal(okOverviewRes.status, 200);
+    const overviewJson = (await okOverviewRes.json()) as {
+      hqProvider: { slug: string; planTier: string };
+      hqDestinations: Array<{ id: string }>;
+      handoffs: unknown[];
+    };
+    assert.equal(overviewJson.hqProvider.slug, ZAHYA_HQ_STORE_SLUG);
+    assert.equal(overviewJson.hqProvider.planTier, 'pro');
+    assert.equal(overviewJson.hqDestinations.length, 3);
+    assert.equal(overviewJson.handoffs.length, 0);
+
+    // 2. Superadmin saves HQ welcome template, Comment-to-DM rule, and Ice Breakers
+    const putTplRes = await handleSuperadminRequest(
+      new Request('https://www.zahya.tech/api/superadmin/ig/dm-templates', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${superadminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          templateKey: 'welcome_menu',
+          lang: 'ar',
+          bodyText: 'أهلاً {client_name} في زاهية ✨ افتح صفحة متجرك في دقيقتين 👇',
+        }),
+      }),
+      env,
+      '/api/superadmin/ig/dm-templates',
+      'PUT',
+      async () => {},
+    );
+    assert.equal(putTplRes.status, 200);
+
+    const addRuleRes = await handleSuperadminRequest(
+      new Request('https://www.zahya.tech/api/superadmin/ig/growth/rules', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${superadminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          triggerType: 'comment',
+          ruleName: 'HQ Signup Comment Rule',
+          matchMode: 'contains',
+          keywords: 'زاهية, سعر, متجر',
+          linkedOfferId: 'hq_create_store',
+          replyDmText: 'أهلاً {name}! رابط إنشاء متجرك المجاني تحت 👇',
+          publicCommentReply: 'بعتنالك الرابط في الخاص ✨',
+          ctaButtonLabel: 'أنشئ متجرك مجاناً',
+        }),
+      }),
+      env,
+      '/api/superadmin/ig/growth/rules',
+      'POST',
+      async () => {},
+    );
+    assert.equal(addRuleRes.status, 201);
+    assert.equal(igAutomationRules.some((r) => r.store_slug === ZAHYA_HQ_STORE_SLUG), true);
+
+    const putIbRes = await handleSuperadminRequest(
+      new Request('https://www.zahya.tech/api/superadmin/ig/growth/ice-breakers', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${superadminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          iceBreakers: [
+            {
+              question: '🚀 أنشئ متجرك المجاني',
+              actionType: 'show_catalog',
+              linkedOfferId: '',
+              customReplyText: '',
+              isActive: true,
+            },
+            {
+              question: '👑 باقة Zahya Pro',
+              actionType: 'offer',
+              linkedOfferId: 'hq_pro_plan',
+              customReplyText: '',
+              isActive: true,
+            },
+          ],
+        }),
+      }),
+      env,
+      '/api/superadmin/ig/growth/ice-breakers',
+      'PUT',
+      async () => {},
+    );
+    assert.equal(putIbRes.status, 200);
+    assert.equal(igIceBreakers.filter((i) => i.store_slug === ZAHYA_HQ_STORE_SLUG).length, 2);
+    assert.equal(outboundZernioCalls.some((c) => c.url.includes('instagram-ice-breakers')), true);
+
+    // 3. Synthetic __zahya_hq__ NEVER leaks into customer store KPIs or Superadmin store counts
+    const superAnalytics = await loadSuperadminAnalytics(db, '30d', '', new Date('2026-12-29T12:00:00.000Z'));
+    assert.equal(superAnalytics.kpis.storeSignups, 2); // Only SAMPLE_SALON & RASHMA_SALON
+    assert.equal(connections.filter((c) => c.store_slug === ZAHYA_HQ_STORE_SLUG).length, 1);
+
+    // 4. Comment-to-DM on @zahya sends HQ tracked signup link ONLY (never touches lubna-store / rashma)
+    const commentPrivSent: Array<{ commentId: string; message: string; buttons?: Array<{ url?: string }> }> = [];
+    const commentBody = JSON.stringify({
+      id: 'evt_hq_cmt_1',
+      event: 'comment.received',
+      account: { id: 'acc_zahya_hq_1', platform: 'instagram' },
+      comment: {
+        id: 'cmt_hq_1',
+        platformPostId: 'ig_hq_reel_1',
+        platform: 'instagram',
+        text: 'ممكن سعر متجر زاهية؟',
+        isReply: false,
+        author: { id: 'prospect_1', username: 'salon_owner_eg', name: 'Nourhan' },
+      },
+    });
+    const cmtSig = await computeZernioSignature(commentBody, 'whsec_test_hq');
+    const cmtRes = await handleZernioWebhook(
+      new Request('https://www.zahya.tech/api/webhooks/zernio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-zernio-signature': cmtSig },
+        body: commentBody,
+      }),
+      env,
+      'https://www.zahya.tech',
+      async () => {},
+      {
+        sendCommentPrivateReply: async (p) => {
+          commentPrivSent.push(p);
+          return { ok: true, httpStatus: 200, upstreamStatus: 200, externalMessageId: 'pm_hq_1', error: '', code: '', windowExpired: false };
+        },
+        sendPublicCommentReply: async () => true,
+      },
+    );
+    assert.equal(cmtRes.status, 200);
+    assert.equal(commentPrivSent.length, 1);
+    assert.match(commentPrivSent[0].buttons?.[0]?.url || '', /\/signup\?utm_source=ig_comment&utm_campaign=zahya_hq/);
+
+    // 5. Inbound DM flow on @zahya: Welcome -> Pricing button -> Sales Handoff -> Staff Reply & Resume
+    const hqPayloads: Array<{ text: string; buttons?: Array<{ title: string; payload?: string; url?: string }> }> = [];
+    const hqPlainReplies: string[] = [];
+    const sendHqDm = async (eventId: string, msgId: string, payloadObj: Record<string, unknown>) => {
+      const bodyStr = JSON.stringify({
+        id: eventId,
+        event: 'message.received',
+        account: { id: 'acc_zahya_hq_1', platform: 'instagram' },
+        message: {
+          id: msgId,
+          conversationId: 'thr_hq_lead_1',
+          platform: 'instagram',
+          direction: 'incoming',
+          sender: { id: 'lead_user_1', username: 'clinic_cairo', name: 'Dr. Omar' },
+          ...payloadObj,
+        },
+      });
+      const sig = await computeZernioSignature(bodyStr, 'whsec_test_hq');
+      return handleZernioWebhook(
+        new Request('https://www.zahya.tech/api/webhooks/zernio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-zernio-signature': sig },
+          body: bodyStr,
+        }),
+        env,
+        'https://www.zahya.tech',
+        async () => {},
+        {
+          nowOverride: { cairoDate: '2026-12-29', cairoMinutes: 720, nowIso: '2026-12-29T10:00:00.000Z' },
+          sendReply: async ({ message }) => {
+            hqPlainReplies.push(message);
+            return true;
+          },
+          sendStructuredReply: async ({ payload }) => {
+            hqPayloads.push(payload);
+            return true;
+          },
+        },
+      );
+    };
+
+    const gRes = await sendHqDm('evt_hq_dm_1', 'm_hq_1', { text: 'السلام عليكم' });
+    assert.equal(gRes.status, 200);
+    assert.equal(hqPayloads.length, 1);
+    assert.match(hqPayloads[0].text, /افتح صفحة متجرك في دقيقتين/);
+    assert.equal(hqPayloads[0].buttons?.some((b) => (b.url || '').includes('/signup?utm_source=ig_dm')), true);
+    assert.equal(hqPayloads[0].buttons?.some((b) => b.payload === ZAHYA_HQ_PRICING_PAYLOAD), true);
+
+    const pRes = await sendHqDm('evt_hq_dm_2', 'm_hq_2', {
+      text: 'الأسعار والمزايا',
+      postback: { payload: ZAHYA_HQ_PRICING_PAYLOAD, title: 'الأسعار والمزايا' },
+    });
+    assert.equal(pRes.status, 200);
+    assert.equal(hqPayloads.length, 2);
+    assert.match(hqPayloads[1].text, /1,500 EGP/);
+    assert.match(hqPayloads[1].text, /0 EGP/);
+
+    const hRes = await sendHqDm('evt_hq_dm_3', 'm_hq_3', {
+      text: 'هل ينفع أربط حساب عيادتي على إنستغرام وهل في دعم فني؟',
+    });
+    assert.equal(hRes.status, 200);
+    const hqConv = conversations.find((c) => c.store_slug === ZAHYA_HQ_STORE_SLUG && c.sender_id === 'lead_user_1');
+    assert.ok(hqConv);
+    assert.equal(hqConv.handoff_paused, 1);
+
+    // Ensure RASHMA_SALON inbox NEVER sees HQ lead handoffs (strict isolation!)
+    const rashmaHandoffs = await loadDmHandoffsForStore(db, RASHMA_SALON.slug);
+    assert.equal(rashmaHandoffs.length, 0);
+
+    // Superadmin sees the HQ lead handoff and replies directly via /api/superadmin/ig/dm-handoffs/:id/reply
+    const handoffListRes = await handleSuperadminRequest(
+      new Request('https://www.zahya.tech/api/superadmin/ig/dm-handoffs', {
+        headers: { Authorization: `Bearer ${superadminToken}` },
+      }),
+      env,
+      '/api/superadmin/ig/dm-handoffs',
+      'GET',
+      async () => {},
+    );
+    assert.equal(handoffListRes.status, 200);
+    const listJson = (await handoffListRes.json()) as { handoffs: Array<{ id: string }> };
+    assert.equal(listJson.handoffs.length, 1);
+
+    const staffReplyRes = await handleSuperadminRequest(
+      new Request(`https://www.zahya.tech/api/superadmin/ig/dm-handoffs/${hqConv.id}/reply`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${superadminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: 'أهلاً دكتور عمر! أيوه الربط بيتم في دقيقتين: https://www.zahya.tech/signup',
+        }),
+      }),
+      env,
+      `/api/superadmin/ig/dm-handoffs/${hqConv.id}/reply`,
+      'POST',
+      async () => {},
+    );
+    assert.equal(staffReplyRes.status, 200);
+    assert.equal(hqConv.handoff_paused, 1);
+    assert.equal(dmMessages.some((m) => m.sender_role === 'staff' && m.store_slug === ZAHYA_HQ_STORE_SLUG), true);
+
+    const resumeRes = await handleSuperadminRequest(
+      new Request(`https://www.zahya.tech/api/superadmin/ig/dm-handoffs/${hqConv.id}/resume`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superadminToken}` },
+      }),
+      env,
+      `/api/superadmin/ig/dm-handoffs/${hqConv.id}/resume`,
+      'POST',
+      async () => {},
+    );
+    assert.equal(resumeRes.status, 200);
+    assert.equal(hqConv.handoff_paused, 0);
+    assert.equal(analyticsEvents.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 

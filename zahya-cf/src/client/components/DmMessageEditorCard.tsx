@@ -66,12 +66,17 @@ export function DmMessageEditorCard({
   onSaved,
   onError,
   embedded = false,
+  apiBase = '/api/admin/dm-templates',
+  hqMode = false,
 }: {
   adminFetch: AuthedFetcher;
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
   embedded?: boolean;
+  apiBase?: string;
+  hqMode?: boolean;
 }) {
+  const cleanApiBase = apiBase.replace(/\/+$/, '');
   const [data, setData] = useState<DmTemplatesApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedKey, setSelectedKey] = useState<DmTemplateKey>('welcome_menu');
@@ -95,7 +100,7 @@ export function DmMessageEditorCard({
   const loadTemplates = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await adminFetch('/api/admin/dm-templates', { cache: 'no-store' });
+      const res = await adminFetch(cleanApiBase, { cache: 'no-store' });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error || 'Could not load DM message templates.');
@@ -107,7 +112,7 @@ export function DmMessageEditorCard({
     } finally {
       setLoading(false);
     }
-  }, [adminFetch]);
+  }, [adminFetch, cleanApiBase]);
 
   useEffect(() => {
     void loadTemplates();
@@ -124,8 +129,8 @@ export function DmMessageEditorCard({
     : '';
 
   const associatedButtonKeys = useMemo(
-    () => STEP_BUTTON_MAP[selectedKey] ?? [],
-    [selectedKey],
+    () => (hqMode ? [] : STEP_BUTTON_MAP[selectedKey] ?? []),
+    [hqMode, selectedKey],
   );
 
   const associatedButtonSpecs = useMemo(() => {
@@ -522,7 +527,7 @@ export function DmMessageEditorCard({
     onError('');
     try {
       for (const item of pendingSaves) {
-        const res = await adminFetch('/api/admin/dm-templates', {
+        const res = await adminFetch(cleanApiBase, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -584,7 +589,7 @@ export function DmMessageEditorCard({
     onError('');
     try {
       if (all) {
-        const res = await adminFetch('/api/admin/dm-templates/reset', {
+        const res = await adminFetch(`${cleanApiBase}/reset`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({}),
@@ -599,7 +604,7 @@ export function DmMessageEditorCard({
         }
         if (keysToReset.length === 0) keysToReset.push(activeSpec.key);
         for (const key of keysToReset) {
-          const res = await adminFetch('/api/admin/dm-templates/reset', {
+          const res = await adminFetch(`${cleanApiBase}/reset`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ templateKey: key, lang: editLang }),
@@ -688,57 +693,65 @@ export function DmMessageEditorCard({
         <div className="h-44 animate-pulse rounded-xl bg-stone-100" />
       ) : data && activeSpec ? (
         <div className="space-y-4">
-          {/* Per-store menu delivery mode toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5">
-            <div>
-              <p className="text-xs font-semibold text-ink">
-                {editLang === 'ar' ? 'عرض الخدمات الطويلة (أكثر من 8 خدمات)' : 'Long Service Catalog Delivery'}
-              </p>
-              <p className="text-[11px] text-stone-600">
-                {editLang === 'ar'
-                  ? 'إرسال كل الخدمات في رسائل متتالية (أقل من 900 حرف) أو صفحة بصفحة.'
-                  : 'Send all numbered 1..N services across <=900-char messages, or page by page with "next".'}
-              </p>
+          {/* Per-store menu delivery mode toggle (hidden in Zahya HQ onboarding mode) */}
+          {!hqMode && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5">
+              <div>
+                <p className="text-xs font-semibold text-ink">
+                  {editLang === 'ar' ? 'عرض الخدمات الطويلة (أكثر من 8 خدمات)' : 'Long Service Catalog Delivery'}
+                </p>
+                <p className="text-[11px] text-stone-600">
+                  {editLang === 'ar'
+                    ? 'إرسال كل الخدمات في رسائل متتالية (أقل من 900 حرف) أو صفحة بصفحة.'
+                    : 'Send all numbered 1..N services across <=900-char messages, or page by page with "next".'}
+                </p>
+              </div>
+              <div className="inline-flex rounded-xl border border-stone-200 bg-white p-1">
+                <button
+                  type="button"
+                  disabled={savingMode}
+                  onClick={() => void handleMenuModeChange('chunked')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    (data.dmMenuMode ?? 'chunked') === 'chunked'
+                      ? 'bg-ink text-white shadow-sm'
+                      : 'text-stone-600 hover:text-ink'
+                  }`}
+                >
+                  {editLang === 'ar' ? 'إرسال الكل مقسّم' : 'Chunked All'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingMode}
+                  onClick={() => void handleMenuModeChange('paged')}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    data.dmMenuMode === 'paged'
+                      ? 'bg-ink text-white shadow-sm'
+                      : 'text-stone-600 hover:text-ink'
+                  }`}
+                >
+                  {editLang === 'ar' ? 'صفحات ("التالي")' : 'Paged ("next")'}
+                </button>
+              </div>
             </div>
-            <div className="inline-flex rounded-xl border border-stone-200 bg-white p-1">
-              <button
-                type="button"
-                disabled={savingMode}
-                onClick={() => void handleMenuModeChange('chunked')}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                  (data.dmMenuMode ?? 'chunked') === 'chunked'
-                    ? 'bg-ink text-white shadow-sm'
-                    : 'text-stone-600 hover:text-ink'
-                }`}
-              >
-                {editLang === 'ar' ? 'إرسال الكل مقسّم' : 'Chunked All'}
-              </button>
-              <button
-                type="button"
-                disabled={savingMode}
-                onClick={() => void handleMenuModeChange('paged')}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                  data.dmMenuMode === 'paged'
-                    ? 'bg-ink text-white shadow-sm'
-                    : 'text-stone-600 hover:text-ink'
-                }`}
-              >
-                {editLang === 'ar' ? 'صفحات ("التالي")' : 'Paged ("next")'}
-              </button>
-            </div>
-          </div>
+          )}
 
           {/* Primary Instagram DM Sequence Tabs + Collapsible Legacy Text Steps */}
           {(() => {
             const buttonKeySet = new Set<DmTemplateKey>(DM_BUTTON_TEMPLATE_KEYS);
             const optionBSet = new Set<DmTemplateKey>(OPTION_B_MESSAGE_KEYS);
             const legacySet = new Set<DmTemplateKey>(LEGACY_DM_MESSAGE_KEYS);
-            const optionBTemplates = data.templates.filter(
-              (t) => optionBSet.has(t.key) && !buttonKeySet.has(t.key),
-            );
-            const legacyTemplates = data.templates.filter(
-              (t) => legacySet.has(t.key) && !buttonKeySet.has(t.key),
-            );
+            const hqMessageSet = new Set<DmTemplateKey>([
+              'welcome_menu',
+              'inquiry_prompt',
+              'complaint_prompt',
+              'closing_thanks',
+            ]);
+            const optionBTemplates = hqMode
+              ? data.templates.filter((t) => hqMessageSet.has(t.key) && !buttonKeySet.has(t.key))
+              : data.templates.filter((t) => optionBSet.has(t.key) && !buttonKeySet.has(t.key));
+            const legacyTemplates = hqMode
+              ? []
+              : data.templates.filter((t) => legacySet.has(t.key) && !buttonKeySet.has(t.key));
             const isLegacyCustomized = legacyTemplates.some((t) => Boolean(t.overrides[editLang]));
             const renderStepTab = (tpl: (typeof data.templates)[number]) => {
               const isSelected = tpl.key === selectedKey;

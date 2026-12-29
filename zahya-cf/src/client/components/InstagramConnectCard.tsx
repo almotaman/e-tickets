@@ -13,6 +13,8 @@ export function InstagramConnectCard({
   adminFetch,
   igCallback = false,
   igSyncQuery = '',
+  apiBase = '/api/integrations/zernio',
+  hqMode = false,
   onStatusChanged,
   onError,
 }: {
@@ -23,9 +25,13 @@ export function InstagramConnectCard({
   adminFetch: AuthedFetcher;
   igCallback?: boolean;
   igSyncQuery?: string;
+  apiBase?: string;
+  hqMode?: boolean;
   onStatusChanged?: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
 }) {
+  const cleanApiBase = apiBase.replace(/\/+$/, '');
+  const effectiveIsPro = hqMode ? true : isPro;
   const [status, setStatus] = useState<InstagramConnectionStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -35,7 +41,7 @@ export function InstagramConnectCard({
       setLoading(true);
       try {
         const extra = sync && igSyncQuery ? `&${igSyncQuery}` : '';
-        const res = await adminFetch(`/api/integrations/zernio/status${sync ? `?sync=1${extra}` : ''}`, {
+        const res = await adminFetch(`${cleanApiBase}/status${sync ? `?sync=1${extra}` : ''}`, {
           cache: 'no-store',
         });
         if (res.ok) {
@@ -48,7 +54,7 @@ export function InstagramConnectCard({
         setLoading(false);
       }
     },
-    [adminFetch],
+    [adminFetch, cleanApiBase, igSyncQuery],
   );
 
   useEffect(() => {
@@ -56,7 +62,7 @@ export function InstagramConnectCard({
   }, [igCallback, loadStatus]);
 
   async function handleConnect() {
-    if (!isPro) {
+    if (!effectiveIsPro) {
       onOpenUpgrade?.();
       return;
     }
@@ -64,7 +70,7 @@ export function InstagramConnectCard({
     setBusy(true);
     onError('');
     try {
-      const res = await adminFetch('/api/integrations/zernio/connect', {
+      const res = await adminFetch(`${cleanApiBase}/connect`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
@@ -93,7 +99,7 @@ export function InstagramConnectCard({
     setBusy(true);
     onError('');
     try {
-      const res = await adminFetch('/api/integrations/zernio/disconnect', {
+      const res = await adminFetch(`${cleanApiBase}/disconnect`, {
         method: 'POST',
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -118,20 +124,24 @@ export function InstagramConnectCard({
           </span>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-xl font-medium">Connect Instagram</h2>
+              <h2 className="font-display text-xl font-medium">
+                {hqMode ? 'Zahya Official Instagram' : 'Connect Instagram'}
+              </h2>
               <span
                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                  isPro
+                  effectiveIsPro
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                     : 'border-amber-300 bg-amber-50 text-amber-900'
                 }`}
               >
-                {isPro ? <Crown size={11} /> : <Lock size={11} />}
-                {isPro
-                  ? `Pro Active${proExpiresAt ? ` · until ${proExpiresAt.slice(0, 10)}` : ''}`
-                  : `Pro · ${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo`}
+                {effectiveIsPro ? <Crown size={11} /> : <Lock size={11} />}
+                {hqMode
+                  ? 'Official HQ Slot'
+                  : effectiveIsPro
+                    ? `Pro Active${proExpiresAt ? ` · until ${proExpiresAt.slice(0, 10)}` : ''}`
+                    : `Pro · ${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo`}
               </span>
-              {isPro && (
+              {effectiveIsPro && (
                 <span
                   className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
                     loading
@@ -152,18 +162,24 @@ export function InstagramConnectCard({
               )}
             </div>
             <p className="mt-1 text-xs leading-5 text-stone-600">
-              Automate DMs, Comment-to-DM replies, Story Reply Offer promos, and Instagram Ice Breakers for <b>{storeName}</b>.
-              {!isPro && (
-                <span className="ml-1 font-semibold text-amber-900">
-                  Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) and submit your receipt to unlock.
-                </span>
-              )}
+              {hqMode
+                ? 'Automate merchant onboarding DMs, Comment-to-DM replies, Story Reply promos, and Ice Breakers directly from Zahya’s official Instagram account.'
+                : (
+                  <>
+                    Automate DMs, Comment-to-DM replies, Story Reply Offer promos, and Instagram Ice Breakers for <b>{storeName}</b>.
+                    {!effectiveIsPro && (
+                      <span className="ml-1 font-semibold text-amber-900">
+                        Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) and submit your receipt to unlock.
+                      </span>
+                    )}
+                  </>
+                )}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isPro && (
+          {effectiveIsPro && (
             <button
               type="button"
               disabled={loading || busy}
@@ -180,8 +196,8 @@ export function InstagramConnectCard({
             onClick={() => void handleConnect()}
             className="primary-button min-h-10 bg-ink px-4 py-2 text-xs"
           >
-            {isPro ? <Instagram size={14} /> : <Lock size={14} />}
-            {!isPro
+            {effectiveIsPro ? <Instagram size={14} /> : <Lock size={14} />}
+            {!effectiveIsPro
               ? `Upgrade to Connect Instagram (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo)`
               : busy
                 ? 'Opening…'
@@ -190,7 +206,7 @@ export function InstagramConnectCard({
                   : 'Connect Instagram'}
           </button>
 
-          {isPro && (isConnected || status?.status === 'connecting') && (
+          {effectiveIsPro && (isConnected || status?.status === 'connecting') && (
             <button
               type="button"
               disabled={busy}

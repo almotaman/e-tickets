@@ -2159,13 +2159,14 @@ export function AdminScheduleCalendar({
   );
 }
 
-function LiveDmChatCard({
+export function LiveDmChatCard({
   thread,
   draft,
   isSending,
   isResuming,
   feedback,
   canManageBookings,
+  quickSnippets,
   onDraftChange,
   onClearFeedback,
   onSend,
@@ -2178,6 +2179,7 @@ function LiveDmChatCard({
   isResuming: boolean;
   feedback?: { kind: 'success' | 'error'; text: string };
   canManageBookings: boolean;
+  quickSnippets?: Array<{ label: string; onInsert: () => void }>;
   onDraftChange: (val: string) => void;
   onClearFeedback: () => void;
   onSend?: (message: string) => Promise<void>;
@@ -2343,6 +2345,21 @@ function LiveDmChatCard({
           submitDraft();
         }}
       >
+        {onSend && quickSnippets && quickSnippets.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {quickSnippets.map((snip) => (
+              <button
+                key={snip.label}
+                type="button"
+                disabled={isSending || isResuming}
+                onClick={snip.onInsert}
+                className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-[10.5px] font-medium text-stone-700 hover:border-ink hover:bg-stone-100 disabled:opacity-50"
+              >
+                {snip.label}
+              </button>
+            ))}
+          </div>
+        )}
         {onSend && (
           <textarea
             rows={2}

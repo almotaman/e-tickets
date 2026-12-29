@@ -52,6 +52,42 @@ const RULE_TOKENS = [
   { token: '{store_name}', label: 'Store Name' },
 ] as const;
 
+const HQ_RULE_PRESETS = [
+  {
+    id: 'hq_free_store',
+    labelEn: '🚀 Free Page Onboarding',
+    dmTextAr:
+      'أهلاً {name} 👋\nتقدر تنشئ صفحة حجز احترافية لمتجرك أو صالونك على زاهية مجاناً في دقيقتين ✨\nرابط البداية تحت 👇',
+    dmTextEn:
+      'Hi {name} 👋\nLaunch your booking page & QR passes on Zahya for free in 2 minutes ✨\nStart directly below 👇',
+    ctaLabelAr: '🚀 أنشئ متجرك مجاناً',
+    ctaLabelEn: '🚀 Create Free Page',
+    publicReplyAr: 'بعتنالك رابط إنشاء متجرك المجاني في الخاص ✨',
+  },
+  {
+    id: 'hq_pro_pitch',
+    labelEn: '👑 Zahya Pro Pitch',
+    dmTextAr:
+      'أهلاً {name} 👑\nمع باقة {offer_title} تقدر تفعل الرد التلقائي على التعليقات والستوري وأزرار البداية وتحويل عملاء إنستغرام لحجوزات أوتوماتيك 👇',
+    dmTextEn:
+      'Hi {name} 👑\nWith {offer_title}, automate Reels comments, Story replies & full Instagram DM conversion 👇',
+    ctaLabelAr: '👑 شوف تفاصيل Pro',
+    ctaLabelEn: '👑 View Zahya Pro',
+    publicReplyAr: 'بعتنالك كل تفاصيل الباقة والرابط في الخاص 💌',
+  },
+  {
+    id: 'hq_live_demo',
+    labelEn: '✨ Live Demo Tour',
+    dmTextAr:
+      'أهلاً {name} ✨\nشوف تجربة الحجز الكاملة على متاجر زاهية لايف، وجرب بناء صفحتك في دقيقتين 👇',
+    dmTextEn:
+      'Hi {name} ✨\nExplore live Zahya merchant pages and see how clients book & check in with QR 👇',
+    ctaLabelAr: '✨ شاهد المتاجر',
+    ctaLabelEn: '✨ See Live Demo',
+    publicReplyAr: 'بعتنالك رابط التجربة المباشرة في الخاص ✨',
+  },
+] as const;
+
 export function IgGrowthPanel({
   provider,
   offers,
@@ -64,6 +100,9 @@ export function IgGrowthPanel({
   onSaved,
   onError,
   autoMessagesExtra,
+  apiBase = '/api/admin/ig-growth',
+  dmTemplatesApiBase = '/api/admin/dm-templates',
+  hqMode = false,
 }: {
   provider: Provider;
   offers: Service[];
@@ -76,8 +115,13 @@ export function IgGrowthPanel({
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
   autoMessagesExtra?: ReactNode;
+  apiBase?: string;
+  dmTemplatesApiBase?: string;
+  hqMode?: boolean;
 }) {
-  const [subTab, setSubTab] = useState<GrowthSubTab>(isPro ? 'comment' : 'auto_messages');
+  const cleanApiBase = apiBase.replace(/\/+$/, '');
+  const effectiveIsPro = hqMode ? true : isPro;
+  const [subTab, setSubTab] = useState<GrowthSubTab>(effectiveIsPro ? 'comment' : 'auto_messages');
   const [state, setState] = useState<IgGrowthStateResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncingWebhook, setSyncingWebhook] = useState(false);
@@ -110,12 +154,12 @@ export function IgGrowthPanel({
     () => /[\u0600-\u06FF]/.test(`${provider.name} ${provider.tagline}`),
     [provider.name, provider.tagline],
   );
-  const defaultLang: 'ar' | 'en' = storeIsArabic ? 'ar' : 'en';
+  const defaultLang: 'ar' | 'en' = storeIsArabic || hqMode ? 'ar' : 'en';
 
   const loadGrowthState = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await adminFetch('/api/admin/ig-growth', { cache: 'no-store' });
+      const res = await adminFetch(cleanApiBase, { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as IgGrowthStateResponse;
         setState(data);
@@ -126,7 +170,7 @@ export function IgGrowthPanel({
     } finally {
       setLoading(false);
     }
-  }, [adminFetch]);
+  }, [adminFetch, cleanApiBase]);
 
   useEffect(() => {
     void loadGrowthState();
@@ -145,50 +189,60 @@ export function IgGrowthPanel({
       setTargetPostLabel('');
       setMatchMode(type === 'story_reply' && !prefilledOffer ? 'any' : 'contains');
       setKeywords(
-        type === 'comment'
-          ? 'عرض, حجز, سعر, details, offer, book'
-          : 'عرض, حجز, سعر, 🔥, 😍, book',
+        hqMode
+          ? type === 'comment'
+            ? 'زاهية, سعر, باقة, تفاصيل, متجر, عايز, zahya, price, demo'
+            : 'زاهية, سعر, باقة, 🔥, 😍, zahya, demo'
+          : type === 'comment'
+            ? 'عرض, حجز, سعر, details, offer, book'
+            : 'عرض, حجز, سعر, 🔥, 😍, book',
       );
       setLinkedOfferId(prefilledOffer?.id || '');
       const priceInfo = resolveRuleOfferPriceInfo(provider, prefilledOffer);
       setReplyDmText(
-        buildDefaultIgRuleDmText({
-          triggerType: type,
-          lang: defaultLang,
-          storeName: provider.name,
-          offer: prefilledOffer,
-          priceLabel: priceInfo.priceLabel,
-          originalLabel: priceInfo.originalLabel,
-        }),
+        hqMode && !prefilledOffer
+          ? HQ_RULE_PRESETS[0].dmTextAr
+          : buildDefaultIgRuleDmText({
+              triggerType: type,
+              lang: defaultLang,
+              storeName: provider.name,
+              offer: prefilledOffer,
+              priceLabel: priceInfo.priceLabel,
+              originalLabel: priceInfo.originalLabel,
+            }),
       );
       setPublicCommentReply(
         type === 'comment'
-          ? defaultLang === 'ar'
-            ? 'بعتنالك تفاصيل العرض ورابط الحجز في الخاص 💌'
-            : 'Sent you the offer & booking link in DM! 💌'
+          ? hqMode
+            ? 'بعتنالك كل التفاصيل ورابط البدء في الخاص ✨'
+            : defaultLang === 'ar'
+              ? 'بعتنالك تفاصيل العرض ورابط الحجز في الخاص 💌'
+              : 'Sent you the offer & booking link in DM! 💌'
           : '',
       );
       setCtaButtonLabel(
-        prefilledOffer
-          ? defaultLang === 'ar'
-            ? 'احجز العرض الآن'
-            : 'Book Offer'
-          : defaultLang === 'ar'
-            ? 'احجز الآن'
-            : 'Book Now',
+        hqMode
+          ? '🚀 أنشئ متجرك مجاناً'
+          : prefilledOffer
+            ? defaultLang === 'ar'
+              ? 'احجز العرض الآن'
+              : 'Book Offer'
+            : defaultLang === 'ar'
+              ? 'احجز الآن'
+              : 'Book Now',
       );
       setRuleModalOpen(true);
     },
-    [defaultLang, provider],
+    [defaultLang, hqMode, provider],
   );
 
   // If user launched straight from an Offer card ("Story Reply DM" / "Comment-to-DM")
   useEffect(() => {
-    if (!initialRuleDraft || !isPro) return;
+    if (!initialRuleDraft || !effectiveIsPro) return;
     setSubTab(initialRuleDraft.triggerType);
     openNewRuleModal(initialRuleDraft.triggerType, initialRuleDraft.offer);
     onClearInitialRuleDraft?.();
-  }, [initialRuleDraft, isPro, onClearInitialRuleDraft, openNewRuleModal]);
+  }, [effectiveIsPro, initialRuleDraft, onClearInitialRuleDraft, openNewRuleModal]);
 
   function openEditRule(rule: IgAutomationRule) {
     setEditingRule(rule);
@@ -250,7 +304,7 @@ export function IgGrowthPanel({
     setLoadingPosts(true);
     onError('');
     try {
-      const res = await adminFetch('/api/admin/ig-growth/posts', { cache: 'no-store' });
+      const res = await adminFetch(`${cleanApiBase}/posts`, { cache: 'no-store' });
       const data = (await res.json().catch(() => ({}))) as {
         posts?: IgRecentPostSummary[];
         error?: string;
@@ -283,8 +337,8 @@ export function IgGrowthPanel({
       };
       const res = await adminFetch(
         editingRule
-          ? `/api/admin/ig-growth/rules/${encodeURIComponent(editingRule.id)}`
-          : '/api/admin/ig-growth/rules',
+          ? `${cleanApiBase}/rules/${encodeURIComponent(editingRule.id)}`
+          : `${cleanApiBase}/rules`,
         {
           method: editingRule ? 'PATCH' : 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -309,7 +363,7 @@ export function IgGrowthPanel({
 
   async function toggleRuleActive(rule: IgAutomationRule) {
     onError('');
-    const res = await adminFetch(`/api/admin/ig-growth/rules/${encodeURIComponent(rule.id)}`, {
+    const res = await adminFetch(`${cleanApiBase}/rules/${encodeURIComponent(rule.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isActive: !rule.isActive }),
@@ -320,7 +374,7 @@ export function IgGrowthPanel({
   }
 
   async function deleteRule(rule: IgAutomationRule) {
-    const res = await adminFetch(`/api/admin/ig-growth/rules/${encodeURIComponent(rule.id)}`, {
+    const res = await adminFetch(`${cleanApiBase}/rules/${encodeURIComponent(rule.id)}`, {
       method: 'DELETE',
     });
     if (!res.ok) return;
@@ -333,7 +387,7 @@ export function IgGrowthPanel({
     setSyncingWebhook(true);
     onError('');
     try {
-      const res = await adminFetch('/api/admin/ig-growth/sync-webhook', { method: 'POST' });
+      const res = await adminFetch(`${cleanApiBase}/sync-webhook`, { method: 'POST' });
       const data = (await res.json().catch(() => ({}))) as {
         commentEnabled?: boolean;
         statusNote?: string;
@@ -371,6 +425,76 @@ export function IgGrowthPanel({
   }
 
   function applySalonPresetIceBreakers() {
+    if (hqMode) {
+      const proTrack = catalogItems.find((i) => i.id === 'hq_pro_plan') ?? offers[1] ?? offers[0];
+      const demoTrack = catalogItems.find((i) => i.id === 'hq_browse_directory') ?? services[0];
+      setIceBreakers([
+        {
+          id: 'ib_hq_1',
+          sortOrder: 0,
+          question: '🚀 أنشئ متجرك المجاني الآن',
+          actionType: 'show_catalog',
+          linkedOfferId: '',
+          customReplyText: '',
+          payloadKey: 'ZAHYA_IB_BOOK',
+          isActive: true,
+        },
+        proTrack
+          ? {
+              id: 'ib_hq_2',
+              sortOrder: 1,
+              question: '👑 باقة Zahya Pro والأسعار',
+              actionType: 'offer',
+              linkedOfferId: proTrack.id,
+              customReplyText: '',
+              payloadKey: `ZAHYA_IB_OFFER:${proTrack.id}`,
+              isActive: true,
+            }
+          : {
+              id: 'ib_hq_2',
+              sortOrder: 1,
+              question: '👑 الأسعار والباقات',
+              actionType: 'open_menu',
+              linkedOfferId: '',
+              customReplyText: '',
+              payloadKey: 'ZAHYA_IB_MENU',
+              isActive: true,
+            },
+        {
+          id: 'ib_hq_3',
+          sortOrder: 2,
+          question: '💬 اسأل فريق المبيعات',
+          actionType: 'inquiry',
+          linkedOfferId: '',
+          customReplyText: '',
+          payloadKey: 'ZAHYA_IB_INQUIRY',
+          isActive: true,
+        },
+        demoTrack
+          ? {
+              id: 'ib_hq_4',
+              sortOrder: 3,
+              question: '✨ شاهد متاجر زاهية لايف',
+              actionType: 'offer',
+              linkedOfferId: demoTrack.id,
+              customReplyText: '',
+              payloadKey: `ZAHYA_IB_OFFER:${demoTrack.id}`,
+              isActive: true,
+            }
+          : {
+              id: 'ib_hq_4',
+              sortOrder: 3,
+              question: '📋 القائمة الرئيسية',
+              actionType: 'open_menu',
+              linkedOfferId: '',
+              customReplyText: '',
+              payloadKey: 'ZAHYA_IB_MENU',
+              isActive: true,
+            },
+      ]);
+      return;
+    }
+
     const firstOffer = offers[0] ?? services[0];
     const items: IgIceBreakerItem[] = [
       {
@@ -437,7 +561,7 @@ export function IgGrowthPanel({
     setIbSyncNote('');
     onError('');
     try {
-      const res = await adminFetch('/api/admin/ig-growth/ice-breakers', {
+      const res = await adminFetch(`${cleanApiBase}/ice-breakers`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ iceBreakers }),
@@ -470,6 +594,11 @@ export function IgGrowthPanel({
 
   const commentRules = (state?.rules ?? []).filter((r) => r.triggerType === 'comment');
   const storyRules = (state?.rules ?? []).filter((r) => r.triggerType === 'story_reply');
+  const displayHandle = (
+    state?.igHandle ||
+    provider.instagramHandle ||
+    (hqMode ? 'zahya' : provider.slug)
+  ).replace(/^@+/, '');
   const previewOffer = catalogItems.find((i) => i.id === linkedOfferId) ?? null;
   const liveDmPreview = renderIgRuleDmText({
     rule: { triggerType, replyDmText },
@@ -484,10 +613,12 @@ export function IgGrowthPanel({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-xl font-medium">Instagram DM &amp; Growth Automations</h2>
-            {isPro ? (
+            <h2 className="font-display text-xl font-medium">
+              {hqMode ? 'Zahya HQ Growth & DM Automations' : 'Instagram DM & Growth Automations'}
+            </h2>
+            {effectiveIsPro ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                <Crown size={11} /> Pro Unlocked
+                <Crown size={11} /> {hqMode ? 'HQ Unlimited' : 'Pro Unlocked'}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
@@ -496,7 +627,9 @@ export function IgGrowthPanel({
             )}
           </div>
           <p className="mt-1 text-xs leading-5 text-stone-600">
-            Manage your Auto Messages, Reels/Post comments, Story offer replies, and Ice Breaker buttons all in one place.
+            {hqMode
+              ? 'Convert Instagram followers into Zahya store owners with automated Comment-to-DM, Story replies, Ice Breakers, and tracked Signup/Pro links.'
+              : 'Manage your Auto Messages, Reels/Post comments, Story offer replies, and Ice Breaker buttons all in one place.'}
           </p>
         </div>
       </div>
@@ -519,7 +652,7 @@ export function IgGrowthPanel({
           }`}
         >
           <MessageCircle size={13} /> Comment-to-DM ({commentRules.length})
-          {!isPro && <Lock size={10} className="opacity-70" />}
+          {!effectiveIsPro && <Lock size={10} className="opacity-70" />}
         </button>
         <button
           type="button"
@@ -531,7 +664,7 @@ export function IgGrowthPanel({
           }`}
         >
           <Instagram size={13} /> Story Reply Auto-DM ({storyRules.length})
-          {!isPro && <Lock size={10} className="opacity-70" />}
+          {!effectiveIsPro && <Lock size={10} className="opacity-70" />}
         </button>
         <button
           type="button"
@@ -543,7 +676,7 @@ export function IgGrowthPanel({
           }`}
         >
           <Zap size={13} /> Ice Breakers ({iceBreakers.filter((i) => i.isActive).length}/4)
-          {!isPro && <Lock size={10} className="opacity-70" />}
+          {!effectiveIsPro && <Lock size={10} className="opacity-70" />}
         </button>
         <button
           type="button"
@@ -559,7 +692,7 @@ export function IgGrowthPanel({
       </div>
 
       {/* Pro lock banner for Pro-only tabs */}
-      {!isPro && subTab !== 'auto_messages' && (
+      {!effectiveIsPro && subTab !== 'auto_messages' && (
         <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-white p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -588,19 +721,25 @@ export function IgGrowthPanel({
       )}
 
       {/* SubTab 1 & 2: Comment-to-DM & Story Reply Rules */}
-      {isPro && (subTab === 'comment' || subTab === 'story_reply') && (
+      {effectiveIsPro && (subTab === 'comment' || subTab === 'story_reply') && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
               <p className="text-sm font-semibold text-ink">
                 {subTab === 'comment'
                   ? 'Reply to Post & Reel Comments Automatically'
-                  : 'Send Offer & Booking Links When Clients Reply to Stories'}
+                  : hqMode
+                    ? 'Send Signup & Pro Links When Business Owners Reply to Stories'
+                    : 'Send Offer & Booking Links When Clients Reply to Stories'}
               </p>
               <p className="text-xs text-stone-500">
                 {subTab === 'comment'
-                  ? 'When someone comments keywords like "عرض" or "سعر", Zahya sends a Private DM with your Offer link + optional public reply.'
-                  : 'When a follower replies to any Story promo with keywords (or any reply), automatically send the matching Offer & instant booking button.'}
+                  ? hqMode
+                    ? 'When someone comments keywords like "زاهية" or "سعر", Zahya sends a Private DM with a tracked Signup/Pro link + optional public reply.'
+                    : 'When someone comments keywords like "عرض" or "سعر", Zahya sends a Private DM with your Offer link + optional public reply.'
+                  : hqMode
+                    ? 'When someone replies to a Zahya Story, automatically send the matching Signup or Pro link with a one-tap button.'
+                    : 'When a follower replies to any Story promo with keywords (or any reply), automatically send the matching Offer & instant booking button.'}
               </p>
             </div>
             <button
@@ -644,8 +783,10 @@ export function IgGrowthPanel({
             <div className="rounded-xl border border-dashed border-stone-200 bg-stone-50/60 p-6 text-center space-y-2.5">
               <p className="text-xs text-stone-600">
                 {subTab === 'comment'
-                  ? 'No Comment-to-DM rules yet. Tip: Create an Offer in the Offers tab first, or start a general rule now!'
-                  : 'No Story Reply rules yet. Set one up in 10 seconds whenever you post a Story offer!'}
+                  ? hqMode
+                    ? 'No Comment-to-DM rules yet. Add one now to DM tracked Zahya Signup or Pro links whenever prospects comment!'
+                    : 'No Comment-to-DM rules yet. Tip: Create an Offer in the Offers tab first, or start a general rule now!'
+                  : 'No Story Reply rules yet. Set one up in 10 seconds whenever you post a Story!'}
               </p>
               <button
                 type="button"
@@ -754,7 +895,7 @@ export function IgGrowthPanel({
       )}
 
       {/* SubTab 3: Instagram Ice Breakers */}
-      {isPro && subTab === 'ice_breakers' && (
+      {effectiveIsPro && subTab === 'ice_breakers' && (
         <div className="grid gap-5 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -763,7 +904,7 @@ export function IgGrowthPanel({
                   Instagram DM Ice Breakers (Up to 4 Buttons)
                 </p>
                 <p className="text-xs text-stone-500">
-                  Shown to customers before they type a single word. Each tap triggers Zahya instantly.
+                  Shown to prospects before they type a single word. Each tap triggers Zahya instantly.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -772,7 +913,7 @@ export function IgGrowthPanel({
                   onClick={applySalonPresetIceBreakers}
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100"
                 >
-                  <Sparkles size={12} /> Use 4 Popular Buttons
+                  <Sparkles size={12} /> {hqMode ? 'Use Zahya Onboarding Buttons' : 'Use 4 Popular Buttons'}
                 </button>
                 {iceBreakers.length < MAX_IG_ICE_BREAKERS && (
                   <button
@@ -789,7 +930,7 @@ export function IgGrowthPanel({
             {iceBreakers.length === 0 ? (
               <div className="rounded-xl border border-dashed border-stone-200 bg-stone-50/70 p-6 text-center space-y-2.5">
                 <p className="text-xs text-stone-600">
-                  Add up to 4 starter questions customers see when opening a new DM with @{provider.instagramHandle || provider.slug}.
+                  Add up to 4 starter questions people see when opening a new DM with @{displayHandle}.
                 </p>
                 <button
                   type="button"
@@ -890,11 +1031,21 @@ export function IgGrowthPanel({
                           }}
                           className="field-input"
                         >
-                          <option value="open_menu">Send 3-Button Main Menu</option>
-                          <option value="show_catalog">Send Services &amp; Offers Carousel</option>
-                          <option value="offer">Send Specific Offer / Service Link</option>
-                          <option value="inquiry">Route to Staff Inquiry</option>
-                          <option value="cancel">Start Cancel / Reschedule Flow</option>
+                          <option value="open_menu">
+                            {hqMode ? 'Send Zahya Welcome Menu (3 Buttons)' : 'Send 3-Button Main Menu'}
+                          </option>
+                          <option value="show_catalog">
+                            {hqMode ? 'Send Free Page Signup CTA' : 'Send Services & Offers Carousel'}
+                          </option>
+                          <option value="offer">
+                            {hqMode ? 'Send Tracked Zahya Link (Signup / Pro / Demo)' : 'Send Specific Offer / Service Link'}
+                          </option>
+                          <option value="inquiry">
+                            {hqMode ? 'Route to Zahya Live Sales Chat' : 'Route to Staff Inquiry'}
+                          </option>
+                          <option value="cancel">
+                            {hqMode ? 'Route to Support / Sales' : 'Start Cancel / Reschedule Flow'}
+                          </option>
                           <option value="custom_reply">Send Custom Reply Message</option>
                         </select>
                       </div>
@@ -979,9 +1130,7 @@ export function IgGrowthPanel({
               <div className="flex items-center justify-between border-b border-stone-800 pb-2.5">
                 <div className="flex items-center gap-2">
                   <Instagram size={15} />
-                  <span className="text-xs font-semibold">
-                    @{provider.instagramHandle || provider.slug}
-                  </span>
+                  <span className="text-xs font-semibold">@{displayHandle}</span>
                 </div>
                 <span className="text-[10px] text-stone-400">New Chat Preview</span>
               </div>
@@ -989,7 +1138,9 @@ export function IgGrowthPanel({
               <div className="py-6 text-center space-y-1">
                 <p className="text-sm font-semibold">{provider.name}</p>
                 <p className="text-[11px] text-stone-400">
-                  Customers see these tappable buttons when opening your DM
+                  {hqMode
+                    ? 'Business owners see these tappable buttons when opening your DM'
+                    : 'Customers see these tappable buttons when opening your DM'}
                 </p>
               </div>
 
@@ -1019,7 +1170,14 @@ export function IgGrowthPanel({
       {/* SubTab 4: DM Auto-Reply Messages */}
       {subTab === 'auto_messages' && (
         <div className="space-y-6">
-          <DmMessageEditorCard embedded adminFetch={adminFetch} onSaved={onSaved} onError={onError} />
+          <DmMessageEditorCard
+            embedded
+            apiBase={dmTemplatesApiBase}
+            hqMode={hqMode}
+            adminFetch={adminFetch}
+            onSaved={onSaved}
+            onError={onError}
+          />
           {autoMessagesExtra}
         </div>
       )}
@@ -1060,24 +1218,28 @@ export function IgGrowthPanel({
             <div className="space-y-4 lg:col-span-7">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="field-label">1. Link an Offer or Service</label>
+                  <label className="field-label">
+                    {hqMode ? '1. Choose Onboarding Track' : '1. Link an Offer or Service'}
+                  </label>
                   <select
                     value={linkedOfferId}
                     onChange={(e) => handleLinkedOfferChange(e.target.value)}
                     className="field-input"
                   >
-                    <option value="">General Store Booking Link</option>
+                    <option value="">
+                      {hqMode ? 'Default Free Store Signup Link' : 'General Store Booking Link'}
+                    </option>
                     {offers.length > 0 && (
-                      <optgroup label="🎁 Offers & Packages">
+                      <optgroup label={hqMode ? '🚀 Onboarding & Pro Plans' : '🎁 Offers & Packages'}>
                         {offers.map((o) => (
                           <option key={o.id} value={o.id}>
-                            🎁 {o.title}
+                            {hqMode ? o.title : `🎁 ${o.title}`}
                           </option>
                         ))}
                       </optgroup>
                     )}
                     {services.length > 0 && (
-                      <optgroup label="✂️ Services">
+                      <optgroup label={hqMode ? '✨ Live Demo' : '✂️ Services'}>
                         {services.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.title}
@@ -1179,7 +1341,7 @@ export function IgGrowthPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="field-label mb-0">Quick DM Presets</label>
                   <div className="flex flex-wrap gap-1">
-                    {IG_RULE_PRESETS.map((preset) => (
+                    {(hqMode ? HQ_RULE_PRESETS : IG_RULE_PRESETS).map((preset) => (
                       <button
                         key={preset.id}
                         type="button"
@@ -1227,12 +1389,14 @@ export function IgGrowthPanel({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="field-label">DM Booking Button (max 20 chars)</label>
+                  <label className="field-label">
+                    {hqMode ? 'DM Action Button (max 20 chars)' : 'DM Booking Button (max 20 chars)'}
+                  </label>
                   <input
                     value={ctaButtonLabel}
                     maxLength={20}
                     onChange={(e) => setCtaButtonLabel(e.target.value)}
-                    placeholder="احجز العرض الآن"
+                    placeholder={hqMode ? '🚀 أنشئ متجرك مجاناً' : 'احجز العرض الآن'}
                     className="field-input text-xs"
                   />
                 </div>
@@ -1272,7 +1436,7 @@ export function IgGrowthPanel({
             <div className="lg:col-span-5">
               <div className="sticky top-0 rounded-2xl border border-stone-200 bg-stone-950 p-4 text-white space-y-4">
                 <div className="flex items-center justify-between border-b border-stone-800 pb-2 text-xs">
-                  <span className="font-semibold">@{provider.instagramHandle || provider.slug}</span>
+                  <span className="font-semibold">@{displayHandle}</span>
                   <span className="text-[10px] text-stone-400">Live Instagram Preview</span>
                 </div>
 
@@ -1286,7 +1450,7 @@ export function IgGrowthPanel({
                     </p>
                     {publicCommentReply.trim() && (
                       <p className="border-t border-stone-800 pt-1.5 text-[11px] text-emerald-300">
-                        <b>@{provider.instagramHandle || provider.slug}:</b> {publicCommentReply}
+                        <b>@{displayHandle}:</b> {publicCommentReply}
                       </p>
                     )}
                   </div>

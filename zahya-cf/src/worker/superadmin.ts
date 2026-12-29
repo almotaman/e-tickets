@@ -1,6 +1,17 @@
-import { auditZernioLiveState, disconnectZernioAccountByAdmin, type ZernioEnv } from './zernio.ts';
+import {
+  auditZernioLiveState,
+  disconnectZernioAccountByAdmin,
+  handleAdminDmHandoffRoutes,
+  handleAdminDmTemplateRoutes,
+  handleAdminIgGrowthRoutes,
+  handleMerchantZernioRoutes,
+  loadDmHandoffsForStore,
+  type ZernioEnv,
+} from './zernio.ts';
 import { loadSuperadminAnalytics } from './analytics.ts';
 import { mapProviderRow, type ProviderRow } from './db.ts';
+import { buildZahyaHqAuth, buildZahyaHqProviderRow, getZahyaHqVirtualOffers } from './zahyaHq.ts';
+import { ZAHYA_HQ_STORE_SLUG } from '../shared/zahyaHq.ts';
 import { verifyClerkRequest } from './clerkAuth.ts';
 import { storeUploadedImageInD1 } from './media.ts';
 import {
@@ -163,6 +174,69 @@ export async function handleSuperadminRequest(
       reqUrl.searchParams.get('storeSlug'),
     );
     return json(report);
+  }
+
+  if (path.startsWith('/api/superadmin/ig')) {
+    const reqUrl = new URL(request.url);
+    const hqAuth = buildZahyaHqAuth(viewer.email, viewer.clerkUserId);
+    const hqCatalog = getZahyaHqVirtualOffers();
+    const noopBump = async () => {};
+
+    if (path === '/api/superadmin/ig/overview' && method === 'GET') {
+      const handoffs = await loadDmHandoffsForStore(env.DB, ZAHYA_HQ_STORE_SLUG);
+      return json({
+        hqProvider: mapProviderRow(buildZahyaHqProviderRow()),
+        hqDestinations: hqCatalog,
+        handoffs,
+      });
+    }
+
+    if (path.startsWith('/api/superadmin/ig/zernio')) {
+      const mappedPath = `/api/integrations/zernio${path.slice('/api/superadmin/ig/zernio'.length)}`;
+      const res = await handleMerchantZernioRoutes(
+        request,
+        env,
+        hqAuth,
+        mappedPath,
+        method,
+        reqUrl.origin,
+        noopBump,
+        {
+          redirectPath: '/superadmin?tab=instagram&ig=connected',
+          profileDescription: 'Zahya Official Platform Account (HQ)',
+          skipProCheck: true,
+        },
+      );
+      if (res) return res;
+    }
+
+    if (path.startsWith('/api/superadmin/ig/growth')) {
+      const mappedPath = `/api/admin/ig-growth${path.slice('/api/superadmin/ig/growth'.length)}`;
+      const res = await handleAdminIgGrowthRoutes(request, env, hqAuth, mappedPath, method, noopBump, {
+        virtualOffers: hqCatalog,
+      });
+      if (res) return res;
+    }
+
+    if (path.startsWith('/api/superadmin/ig/dm-templates')) {
+      const mappedPath = `/api/admin/dm-templates${path.slice('/api/superadmin/ig/dm-templates'.length)}`;
+      const res = await handleAdminDmTemplateRoutes(
+        request,
+        env,
+        hqAuth,
+        mappedPath,
+        method,
+        reqUrl.origin,
+        noopBump,
+      );
+      if (res) return res;
+    }
+
+    if (path.startsWith('/api/superadmin/ig/dm-handoffs')) {
+      const mappedPath = `/api/admin/dm-handoffs${path.slice('/api/superadmin/ig/dm-handoffs'.length)}`;
+      const res = await handleAdminDmHandoffRoutes(request, env, hqAuth, mappedPath, method, noopBump);
+      if (res) return res;
+    }
   }
 
   if (path === '/api/superadmin/overview' && method === 'GET') {

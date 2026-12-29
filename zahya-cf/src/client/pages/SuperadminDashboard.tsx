@@ -6,6 +6,7 @@ import {
   Crown,
   ExternalLink,
   Home,
+  Instagram,
   LayoutDashboard,
   Palette,
   PauseCircle,
@@ -24,6 +25,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ScopedSignInCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { SuperadminAnalyticsTab } from '../components/SuperadminAnalyticsTab.tsx';
+import { SuperadminInstagramTab } from '../components/SuperadminInstagramTab.tsx';
 import { SuperadminSiteEditor } from '../components/SuperadminSiteEditor.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { DEFAULT_PRO_BILLING_SETTINGS, proPaymentMethodLabel } from '../../shared/proPlan.ts';
@@ -39,12 +41,36 @@ import type {
   SuperadminStoreSummary,
 } from '../../shared/types.ts';
 
-type SuperTab = 'home' | 'analytics' | 'stores' | 'site' | 'upgrades' | 'team';
+type SuperTab = 'home' | 'analytics' | 'instagram' | 'stores' | 'site' | 'upgrades' | 'team';
 
 export function SuperadminDashboard({ navigate }: { navigate: (to: string) => void }) {
   const { isLoaded, isSignedIn, getToken, signOutScope, user } = useScopedAuth();
 
-  const [tab, setTab] = useState<SuperTab>('home');
+  const [igCallback, setIgCallback] = useState(() => {
+    const q = new URLSearchParams(window.location.search);
+    return q.get('ig') === 'connected' || Boolean(q.get('accountId') || q.get('profileId'));
+  });
+  const [igSyncQuery] = useState(() => {
+    const q = new URLSearchParams(window.location.search);
+    const out = new URLSearchParams();
+    for (const k of ['profileId', 'accountId', 'username']) {
+      const v = q.get(k);
+      if (v) out.set(k, v);
+    }
+    return out.toString();
+  });
+  const [tab, setTab] = useState<SuperTab>(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (
+      q.get('ig') === 'connected' ||
+      q.get('accountId') ||
+      q.get('profileId') ||
+      q.get('tab') === 'instagram'
+    ) {
+      return 'instagram';
+    }
+    return 'home';
+  });
   const [data, setData] = useState<SuperadminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -146,6 +172,16 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
     const id = window.setTimeout(() => setNotice(''), 4000);
     return () => window.clearTimeout(id);
   }, [notice]);
+
+  useEffect(() => {
+    if (!igCallback) return;
+    setNotice('Zahya HQ Instagram connected!');
+    const url = new URL(window.location.href);
+    for (const k of ['ig', 'profileId', 'accountId', 'username', 'status']) {
+      url.searchParams.delete(k);
+    }
+    window.history.replaceState({}, '', url.pathname + url.search);
+  }, [igCallback]);
 
   async function saveBillingSettings(e: FormEvent) {
     e.preventDefault();
@@ -486,6 +522,7 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
             [
               ['home', 'Home', LayoutDashboard, 0],
               ['analytics', 'Analytics', BarChart3, 0],
+              ['instagram', 'Instagram HQ', Instagram, 0],
               ['stores', `Stores (${data.stats.totalStores})`, Store, 0],
               ['site', 'Site Editor', Palette, 0],
               ['upgrades', 'Pro Upgrades', Crown, data.stats.proUpgradesWaiting],
@@ -693,6 +730,18 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
         {/* ANALYTICS TAB */}
         {tab === 'analytics' && (
           <SuperadminAnalyticsTab stores={data.stores} authedFetch={apiFetch} onError={setError} />
+        )}
+
+        {/* ZAHYA HQ INSTAGRAM MARKETING & ONBOARDING TAB */}
+        {tab === 'instagram' && (
+          <SuperadminInstagramTab
+            authedFetch={apiFetch}
+            igCallback={igCallback}
+            igSyncQuery={igSyncQuery}
+            onClearIgCallback={() => setIgCallback(false)}
+            onNotice={setNotice}
+            onError={setError}
+          />
         )}
 
         {/* STORES TAB */}

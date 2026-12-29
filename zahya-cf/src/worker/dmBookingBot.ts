@@ -41,7 +41,16 @@ import {
   selectBestIgRule,
 } from '../shared/igGrowth.ts';
 import { isProviderProActive } from '../shared/proPlan.ts';
+import {
+  buildZahyaHqDestinations,
+  buildZahyaHqPricingText,
+  buildZahyaHqWelcomeText,
+  isZahyaHqSlug,
+  resolveZahyaHqTargetUrl,
+  ZAHYA_HQ_PRICING_PAYLOAD,
+} from '../shared/zahyaHq.ts';
 import type { CurrencyCode, DmTemplateKey, DmTemplateLang, Provider, Service } from '../shared/types.ts';
+import { buildZahyaHqProviderRow } from './zahyaHq.ts';
 import { cancelBookingRecord } from './bookingCleanup.ts';
 import {
   mapIgAutomationRuleRow,
@@ -2889,10 +2898,13 @@ async function processIncomingDmBookingCore(
     cleanText || cleanPayload || (hasImageAttachment ? '📷 [صورة إيصال / Receipt photo]' : '');
 
   const d1LoadStartMs = Date.now();
-  const provRow = await db
-    .prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
-    .bind(input.storeSlug)
-    .first<ProviderRow>();
+  const isHqStore = isZahyaHqSlug(input.storeSlug);
+  const provRow = isHqStore
+    ? buildZahyaHqProviderRow()
+    : await db
+        .prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
+        .bind(input.storeSlug)
+        .first<ProviderRow>();
   if (!provRow) return { action: 'skipped' };
   const provider = mapProviderRow(provRow);
 
@@ -3026,17 +3038,21 @@ async function processIncomingDmBookingCore(
     };
   }
 
-  const svcRes = await db
-    .prepare('SELECT * FROM services WHERE provider_id = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC')
-    .bind(provider.id)
-    .all<ServiceRow>();
-  const rawActive = (svcRes.results ?? [])
-    .map(mapServiceRow)
-    .filter((s) => !isOfferExpired(s, nowCairoDate));
-  const activeServices = [
-    ...rawActive.filter((s) => s.itemType === 'offer'),
-    ...rawActive.filter((s) => s.itemType !== 'offer'),
-  ];
+  const activeServices: Service[] = isHqStore
+    ? buildZahyaHqDestinations()
+    : await (async () => {
+        const svcRes = await db
+          .prepare('SELECT * FROM services WHERE provider_id = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC')
+          .bind(provider.id)
+          .all<ServiceRow>();
+        const rawActive = (svcRes.results ?? [])
+          .map(mapServiceRow)
+          .filter((s) => !isOfferExpired(s, nowCairoDate));
+        return [
+          ...rawActive.filter((s) => s.itemType === 'offer'),
+          ...rawActive.filter((s) => s.itemType !== 'offer'),
+        ];
+      })();
 
   const lang = detectReplyLanguage(cleanText || cleanPayload, convo, provider, activeServices);
   const pureGreeting = !cleanPayload && !hasImageAttachment && isPureGreeting(cleanText);
@@ -3154,10 +3170,12 @@ async function processIncomingDmBookingCore(
         nowMs,
       )
     : '';
-  const storefrontBookingUrl = buildStorefrontIgBookingUrl(input.origin, provider.slug, {
-    openDrawer: true,
-    igToken: igBookingToken || undefined,
-  });
+  const storefrontBookingUrl = isHqStore
+    ? resolveZahyaHqTargetUrl(input.origin, 'hq_create_store', 'ig_dm')
+    : buildStorefrontIgBookingUrl(input.origin, provider.slug, {
+        openDrawer: true,
+        igToken: igBookingToken || undefined,
+      });
 
   const buildMainMenuButton = (): DmInteractiveButton => ({
     type: 'postback',
@@ -3969,20 +3987,30 @@ async function processIncomingDmBookingCore(
   }): Promise<DmBotOutcome> => {
     const cleanMsg = sliceSafeUnicode(opts.messageText.trim(), 640);
     const offer = opts.linkedOffer ?? null;
-    const bookUrl = buildStorefrontIgBookingUrl(input.origin, provider.slug, {
-      ...(offer ? { serviceId: offer.id } : {}),
-      openDrawer: true,
-      igToken: igBookingToken || undefined,
-    });
+    const bookUrl = isHqStore
+      ? resolveZahyaHqTargetUrl(
+          input.origin,
+          offer?.id || 'hq_create_store',
+          input.storyReply ? 'ig_story' : 'ig_dm',
+        )
+      : buildStorefrontIgBookingUrl(input.origin, provider.slug, {
+          ...(offer ? { serviceId: offer.id } : {}),
+          openDrawer: true,
+          igToken: igBookingToken || undefined,
+        });
     const ctaTitle = sanitizeButtonTitle(
       opts.ctaLabel?.trim() ||
-        (offer
+        (isHqStore
           ? useArabicButtons
-            ? 'احجز العرض الآن'
-            : 'Book Offer Now'
-          : useArabicButtons
-            ? 'احجز الآن ✨'
-            : 'Book Now ✨'),
+            ? '🚀 أنشئ صفحتك مجاناً'
+            : '🚀 Create Free Page'
+          : offer
+            ? useArabicButtons
+              ? 'احجز العرض الآن'
+              : 'Book Offer Now'
+            : useArabicButtons
+              ? 'احجز الآن ✨'
+              : 'Book Now ✨'),
     );
     const buttons: DmInteractiveButton[] = [];
     if (bookUrl) {
@@ -3990,8 +4018,16 @@ async function processIncomingDmBookingCore(
     }
     buttons.push({
       type: 'postback',
-      title: sanitizeButtonTitle(useArabicButtons ? 'كل الخدمات والأسعار' : 'All services'),
-      payload: MENU_PAYLOAD_BOOK,
+      title: sanitizeButtonTitle(
+        isHqStore
+          ? useArabicButtons
+            ? '👑 الأسعار والمزايا'
+            : '👑 Plans & Pricing'
+          : useArabicButtons
+            ? 'كل الخدمات والأسعار'
+            : 'All services',
+      ),
+      payload: isHqStore ? ZAHYA_HQ_PRICING_PAYLOAD : MENU_PAYLOAD_BOOK,
     });
     const fallbackText = bookUrl ? sliceSafeUnicode(`${cleanMsg}\n\n🔗 ${bookUrl}`, 900) : cleanMsg;
 
@@ -4160,15 +4196,66 @@ async function processIncomingDmBookingCore(
   }
   if (matchedIbPayload) {
     if (matchedIbPayload === IG_IB_MENU_PAYLOAD) {
+      if (isHqStore) {
+        const hqWelcome = buildZahyaHqWelcomeText(senderName, lang, storeTemplates.welcome_menu);
+        const hqButtons: DmInteractiveButton[] = [
+          {
+            type: 'url',
+            title: sanitizeButtonTitle(useArabicButtons ? '🚀 أنشئ صفحتك مجاناً' : '🚀 Create Free Page'),
+            url: resolveZahyaHqTargetUrl(input.origin, 'hq_create_store', 'ig_dm'),
+          },
+          {
+            type: 'postback',
+            title: sanitizeButtonTitle(useArabicButtons ? '👑 الأسعار والمزايا' : '👑 Plans & Pricing'),
+            payload: ZAHYA_HQ_PRICING_PAYLOAD,
+          },
+          {
+            type: 'postback',
+            title: sanitizeButtonTitle(useArabicButtons ? '💬 التحدث مع الفريق' : '💬 Talk to Team'),
+            payload: MENU_PAYLOAD_INQUIRY,
+          },
+        ];
+        await saveTurnReply(db, convo.id, {
+          state: 'awaiting_menu',
+          draftServiceId: '',
+          draftDate: '',
+          draftTime: '',
+          handoffPaused: 0,
+          lastMessageAt: nowIso,
+          senderName,
+          senderUsername,
+          lastMessageText: effectiveInboundDisplay.slice(0, 400),
+          inboundMessageId: inboundMsgId,
+          replyText: hqWelcome,
+          preferredLang: lang,
+        });
+        return wrapOutcome({
+          action: 'replied',
+          replyText: hqWelcome,
+          replyMessages: [hqWelcome],
+          structuredReplies: [{ text: sliceSafeUnicode(hqWelcome, 640), buttons: hqButtons }],
+        });
+      }
       return sendGreetingMenuResponse();
     }
     if (matchedIbPayload === IG_IB_BOOK_PAYLOAD) {
+      if (isHqStore) {
+        const createDest = activeServices.find((s) => s.id === 'hq_create_store') ?? activeServices[0];
+        return sendPromoOfferOrBookingDm({
+          messageText: buildZahyaHqWelcomeText(senderName, lang, storeTemplates.welcome_menu),
+          linkedOffer: createDest,
+          nextState: 'awaiting_menu',
+        });
+      }
       return sendServiceCatalogCarousels();
     }
     if (matchedIbPayload === IG_IB_INQUIRY_PAYLOAD) {
       return sendHandoffResponse('Client tapped Instagram Ice Breaker (Inquiry)', { kind: 'inquiry' });
     }
     if (matchedIbPayload === IG_IB_CANCEL_PAYLOAD) {
+      if (isHqStore) {
+        return sendHandoffResponse('Client tapped Support / Inquiries Ice Breaker', { kind: 'inquiry' });
+      }
       const matches = await findActiveBookingsForIgUser(
         db,
         provider.id,
@@ -4225,6 +4312,86 @@ async function processIncomingDmBookingCore(
       }
       return sendGreetingMenuResponse();
     }
+  }
+
+  // Zahya HQ Platform Account (Marketing, Onboarding, SaaS Pricing & Lead Handoff Chat)
+  if (isHqStore) {
+    const sendHqMenuReply = async (textBody: string, buttons: DmInteractiveButton[]): Promise<DmBotOutcome> => {
+      await saveTurnReply(db, convo!.id, {
+        state: 'awaiting_menu',
+        draftServiceId: '',
+        draftDate: '',
+        draftTime: '',
+        handoffPaused: 0,
+        lastMessageAt: nowIso,
+        senderName,
+        senderUsername,
+        lastMessageText: effectiveInboundDisplay.slice(0, 400),
+        inboundMessageId: inboundMsgId,
+        replyText: textBody,
+        preferredLang: lang,
+      });
+      return wrapOutcome({
+        action: 'replied',
+        replyText: textBody,
+        replyMessages: [textBody],
+        structuredReplies: [{ text: sliceSafeUnicode(textBody, 640), buttons }],
+      });
+    };
+
+    if (
+      cleanPayload === MENU_PAYLOAD_INQUIRY ||
+      cleanPayload === MENU_PAYLOAD_CANCEL ||
+      cleanPayload === CANCEL_HANDOFF_PAYLOAD ||
+      explicitHandoff
+    ) {
+      return sendHandoffResponse(cleanText || 'Zahya HQ sales / onboarding inquiry', { kind: 'inquiry' });
+    }
+
+    const asksPricingOrFeatures =
+      cleanPayload === ZAHYA_HQ_PRICING_PAYLOAD ||
+      cleanPayload === MENU_PAYLOAD_BOOK ||
+      /\b(price|pricing|cost|pro|plan|plans|package|packages|features|demo|how much|how it works)\b/i.test(cleanText) ||
+      /(سعر|اسعار|الاسعار|بكم|باقه|باقات|مزايا|تفاصيل|اشتراك|ايه النظام|بتعملوا ايه)/.test(normalizeArabicText(cleanText));
+
+    if (asksPricingOrFeatures) {
+      const pricingMsg = buildZahyaHqPricingText(senderName, lang);
+      return sendHqMenuReply(pricingMsg, [
+        {
+          type: 'url',
+          title: sanitizeButtonTitle(useArabicButtons ? '🚀 أنشئ صفحتك مجاناً' : '🚀 Create Free Page'),
+          url: resolveZahyaHqTargetUrl(input.origin, 'hq_create_store', 'ig_dm'),
+        },
+        {
+          type: 'postback',
+          title: sanitizeButtonTitle(useArabicButtons ? '💬 التحدث مع الفريق' : '💬 Talk to Team'),
+          payload: MENU_PAYLOAD_INQUIRY,
+        },
+      ]);
+    }
+
+    if (convo.state === 'awaiting_menu' && cleanText && !pureGreeting && !explicitRestart) {
+      return sendHandoffResponse(cleanText, { kind: 'inquiry' });
+    }
+
+    const hqWelcome = buildZahyaHqWelcomeText(senderName, lang, storeTemplates.welcome_menu);
+    return sendHqMenuReply(hqWelcome, [
+      {
+        type: 'url',
+        title: sanitizeButtonTitle(useArabicButtons ? '🚀 أنشئ صفحتك مجاناً' : '🚀 Create Free Page'),
+        url: resolveZahyaHqTargetUrl(input.origin, 'hq_create_store', 'ig_dm'),
+      },
+      {
+        type: 'postback',
+        title: sanitizeButtonTitle(useArabicButtons ? '👑 الأسعار والمزايا' : '👑 Plans & Pricing'),
+        payload: ZAHYA_HQ_PRICING_PAYLOAD,
+      },
+      {
+        type: 'postback',
+        title: sanitizeButtonTitle(useArabicButtons ? '💬 التحدث مع الفريق' : '💬 Talk to Team'),
+        payload: MENU_PAYLOAD_INQUIRY,
+      },
+    ]);
   }
 
   // Explicit Restart / Home Menu Button -> 3 Inline Buttons

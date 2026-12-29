@@ -33,6 +33,12 @@ import {
 } from '../shared/igGrowth.ts';
 import { computeMultiServiceQuote, formatCurrency, parseCurrencyMode } from '../shared/pricing.ts';
 import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../shared/proPlan.ts';
+import {
+  buildZahyaHqDestinations,
+  isZahyaHqSlug,
+  resolveZahyaHqTargetUrl,
+  ZAHYA_HQ_STORE_SLUG,
+} from '../shared/zahyaHq.ts';
 import type {
   DmHandoffThread,
   DmTemplateActiveServiceSample,
@@ -42,7 +48,9 @@ import type {
   DmThreadMessage,
   IgRecentPostSummary,
   InstagramConnectionStatus,
+  Service,
 } from '../shared/types.ts';
+import { buildZahyaHqProviderRow } from './zahyaHq.ts';
 import type { AuthedProviderResult } from './clerkAuth.ts';
 import { hasStorePermission } from './clerkAuth.ts';
 import {
@@ -1891,6 +1899,11 @@ export async function handleMerchantZernioRoutes(
   method: string,
   origin: string,
   bumpSyncVersion: (db: D1Database, providerId: string) => Promise<void>,
+  options?: {
+    redirectPath?: string;
+    profileDescription?: string;
+    skipProCheck?: boolean;
+  },
 ): Promise<Response | null> {
   if (!path.startsWith('/api/integrations/zernio')) return null;
   const provider = auth.provider;
@@ -1957,7 +1970,7 @@ export async function handleMerchantZernioRoutes(
 
   if (path === '/api/integrations/zernio/connect' && method === 'POST') {
     const mappedProvider = mapProviderRow(provider);
-    if (!isProviderProActive({ planTier: mappedProvider.planTier, proExpiresAt: mappedProvider.proExpiresAt })) {
+    if (!options?.skipProCheck && !isProviderProActive({ planTier: mappedProvider.planTier, proExpiresAt: mappedProvider.proExpiresAt })) {
       return json(
         {
           error: `Zahya Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) is required to connect Instagram. Submit your transfer receipt to unlock.`,
@@ -1999,7 +2012,7 @@ export async function handleMerchantZernioRoutes(
         method: 'POST',
         body: JSON.stringify({
           name: provider.name,
-          description: `Zahya store (${storeSlug})`,
+          description: options?.profileDescription || `Zahya store (${storeSlug})`,
           externalId: storeSlug,
         }),
       });
@@ -2031,7 +2044,8 @@ export async function handleMerchantZernioRoutes(
         .run();
     }
 
-    const redirectUrl = `${origin}/admin?tab=instagram&ig=connected`;
+    const cleanRedirectPath = options?.redirectPath || '/admin?tab=instagram&ig=connected';
+    const redirectUrl = `${origin}${cleanRedirectPath.startsWith('/') ? cleanRedirectPath : `/${cleanRedirectPath}`}`;
     const connectRes = await zernioFetchJson(
       env.ZERNIO_API_KEY,
       `/connect/instagram?profileId=${encodeURIComponent(profileId)}&redirect_url=${encodeURIComponent(redirectUrl)}`,
@@ -2178,13 +2192,17 @@ async function buildTemplatePreviewContext(
   origin: string,
 ): Promise<DmTemplatePreviewContext> {
   const provider = mapProviderRow(providerRow);
-  const svcRes = await db
-    .prepare(
-      `SELECT * FROM services WHERE provider_id = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC LIMIT ${MAX_DYNAMIC_SERVICE_TOKENS}`,
-    )
-    .bind(provider.id)
-    .all<ServiceRow>();
-  const sampleServices = (svcRes.results ?? []).map(mapServiceRow);
+  const sampleServices = isZahyaHqSlug(provider.slug)
+    ? buildZahyaHqDestinations()
+    : await (async () => {
+        const svcRes = await db
+          .prepare(
+            `SELECT * FROM services WHERE provider_id = ? AND is_active = 1 ORDER BY sort_order ASC, created_at ASC LIMIT ${MAX_DYNAMIC_SERVICE_TOKENS}`,
+          )
+          .bind(provider.id)
+          .all<ServiceRow>();
+        return (svcRes.results ?? []).map(mapServiceRow);
+      })();
   const activeServices: DmTemplateActiveServiceSample[] = sampleServices.map((s, idx) => {
     const q = computeMultiServiceQuote(provider, [s]);
     return {
@@ -2477,6 +2495,7 @@ export async function handleAdminIgGrowthRoutes(
     syncIceBreakers?: typeof syncZernioInstagramIceBreakers;
     listRecentPosts?: typeof listZernioRecentInstagramPosts;
     checkWebhook?: typeof checkAndSyncZernioCommentWebhook;
+    virtualOffers?: Service[];
   } = {},
 ): Promise<Response | null> {
   if (!auth.provider || auth.accessType === 'none') {
@@ -2575,6 +2594,9 @@ export async function handleAdminIgGrowthRoutes(
   const verifyLinkedOfferOwned = async (rawId: unknown): Promise<string | null> => {
     const clean = cleanIgSafeText(rawId, 64, false);
     if (!clean) return '';
+    if (deps.virtualOffers?.some((v) => v.id === clean)) {
+      return clean;
+    }
     const owned = await env.DB.prepare('SELECT id FROM services WHERE id = ? AND provider_id = ? LIMIT 1')
       .bind(clean, provider.id)
       .first<{ id: string }>()
@@ -3660,10 +3682,12 @@ export async function handleZernioWebhook(
         .run();
     }
 
-    const prov = await env.DB.prepare('SELECT id FROM providers WHERE slug = ? LIMIT 1')
-      .bind(resolvedSlug)
-      .first<{ id: string }>();
-    if (prov) await bumpSyncVersion(env.DB, prov.id);
+    if (!isZahyaHqSlug(resolvedSlug)) {
+      const prov = await env.DB.prepare('SELECT id FROM providers WHERE slug = ? LIMIT 1')
+        .bind(resolvedSlug)
+        .first<{ id: string }>();
+      if (prov) await bumpSyncVersion(env.DB, prov.id);
+    }
     return json({ ok: true, eventType, storeSlug: resolvedSlug, accountId });
   }
 
@@ -3825,14 +3849,17 @@ export async function handleZernioWebhook(
       return json({ ok: true, duplicate: true, commentId });
     }
 
-    const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
-      .bind(conn.store_slug)
-      .first<ProviderRow>();
+    const isHqComment = isZahyaHqSlug(conn.store_slug);
+    const provRow = isHqComment
+      ? buildZahyaHqProviderRow()
+      : await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
+          .bind(conn.store_slug)
+          .first<ProviderRow>();
     if (!provRow) {
       return json({ ok: true, skipped: 'inactive_store' });
     }
     const provider = mapProviderRow(provRow);
-    if (!isProviderProActive({ planTier: provider.planTier, proExpiresAt: provider.proExpiresAt })) {
+    if (!isHqComment && !isProviderProActive({ planTier: provider.planTier, proExpiresAt: provider.proExpiresAt })) {
       return json({ ok: true, skipped: 'pro_required' });
     }
 
@@ -3855,16 +3882,20 @@ export async function handleZernioWebhook(
     const nowCairoDate = deps.nowOverride?.cairoDate ?? new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().slice(0, 10);
     let linkedOffer: ReturnType<typeof mapServiceRow> | null = null;
     if (matchedRule.linkedOfferId) {
-      const offerRow = await env.DB.prepare(
-        'SELECT * FROM services WHERE id = ? AND provider_id = ? AND is_active = 1 LIMIT 1',
-      )
-        .bind(matchedRule.linkedOfferId, provider.id)
-        .first<ServiceRow>()
-        .catch(() => null);
-      if (offerRow) {
-        const mapped = mapServiceRow(offerRow);
-        if (!isOfferExpired(mapped, nowCairoDate)) {
-          linkedOffer = mapped;
+      if (isHqComment) {
+        linkedOffer = buildZahyaHqDestinations().find((d) => d.id === matchedRule.linkedOfferId) ?? null;
+      } else {
+        const offerRow = await env.DB.prepare(
+          'SELECT * FROM services WHERE id = ? AND provider_id = ? AND is_active = 1 LIMIT 1',
+        )
+          .bind(matchedRule.linkedOfferId, provider.id)
+          .first<ServiceRow>()
+          .catch(() => null);
+        if (offerRow) {
+          const mapped = mapServiceRow(offerRow);
+          if (!isOfferExpired(mapped, nowCairoDate)) {
+            linkedOffer = mapped;
+          }
         }
       }
     }
@@ -3915,20 +3946,26 @@ export async function handleZernioWebhook(
           )
         : '';
 
-    const bookingUrl = buildStorefrontIgBookingUrl(origin, provider.slug, {
-      ...(linkedOffer ? { serviceId: linkedOffer.id } : {}),
-      openDrawer: true,
-      igToken: igToken || undefined,
-    });
+    const bookingUrl = isHqComment
+      ? resolveZahyaHqTargetUrl(origin, linkedOffer?.id || 'hq_create_store', 'ig_comment')
+      : buildStorefrontIgBookingUrl(origin, provider.slug, {
+          ...(linkedOffer ? { serviceId: linkedOffer.id } : {}),
+          openDrawer: true,
+          igToken: igToken || undefined,
+        });
     const ctaTitle = sliceSafeUnicode(
       matchedRule.ctaButtonLabel.trim() ||
-        (linkedOffer
+        (isHqComment
           ? replyLang === 'ar'
-            ? 'احجز العرض الآن'
-            : 'Book Offer'
-          : replyLang === 'ar'
-            ? 'احجز الآن ✨'
-            : 'Book Now ✨'),
+            ? '🚀 أنشئ صفحتك مجاناً'
+            : '🚀 Create Free Page'
+          : linkedOffer
+            ? replyLang === 'ar'
+              ? 'احجز العرض الآن'
+              : 'Book Offer'
+            : replyLang === 'ar'
+              ? 'احجز الآن ✨'
+              : 'Book Now ✨'),
       20,
     );
     const buttons: DmInteractiveButton[] = bookingUrl
