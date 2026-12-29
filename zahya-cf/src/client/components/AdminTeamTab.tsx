@@ -45,6 +45,9 @@ export function AdminTeamTab({
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
 }) {
+  // View toggle state
+  const [teamView, setTeamView] = useState<'members' | 'roles'>('members');
+
   // Team member modal state
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<StoreTeamMember | null>(null);
@@ -275,30 +278,51 @@ export function AdminTeamTab({
   const pickedMemberRole = roles.find((r) => r.id === roleId);
 
   return (
-    <div className="space-y-8">
-      {/* 1. Team & Specialists Section */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-5">
-          <div>
-            <h2 className="font-display text-2xl">Team &amp; Staff ({team.length})</h2>
-            <p className="mt-1 text-xs text-stone-600">
-              {bookableCount > 0
-                ? `${bookableCount} active specialist${bookableCount === 1 ? '' : 's'} — "Any available" auto-balances appointments across your staff.`
-                : 'Add staff specialists so clients can pick who they want or let Zahya auto-balance bookings evenly.'}
-            </p>
-          </div>
-          <button type="button" onClick={openNewMember} className="primary-button bg-ink text-xs">
-            <Plus size={15} /> Add Team Member
+    <div className="space-y-5">
+      {/* Segmented Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-2xl border border-stone-200 bg-white p-1">
+          <button
+            type="button"
+            onClick={() => setTeamView('members')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              teamView === 'members' ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
+            }`}
+          >
+            <Users size={14} /> Members ({team.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTeamView('roles')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              teamView === 'roles' ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
+            }`}
+          >
+            <Shield size={14} /> Roles ({roles.length})
           </button>
         </div>
 
+        {teamView === 'members' ? (
+          <button type="button" onClick={openNewMember} className="primary-button min-h-10 bg-ink px-4 text-xs">
+            <Plus size={15} /> Add Member
+          </button>
+        ) : (
+          <button type="button" onClick={openNewRole} className="primary-button min-h-10 bg-ink px-4 text-xs">
+            <Plus size={15} /> New Role
+          </button>
+        )}
+      </div>
+
+      {/* 1. Team & Specialists Section */}
+      {teamView === 'members' && (
+      <section className="space-y-4">
         {team.length === 0 ? (
-          <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center space-y-2">
-            <Users size={26} className="mx-auto text-stone-400" />
-            <p className="text-sm font-semibold text-ink">No team members added yet</p>
-            <p className="mx-auto max-w-md text-xs text-stone-500">
-              Working solo right now? Everything already works cleanly. Add staff whenever you want parallel bookings, or invite a manager/receptionist by email via Clerk.
-            </p>
+          <div className="surface-card p-10 text-center space-y-2">
+            <Users size={26} className="mx-auto text-stone-300" />
+            <p className="text-sm font-semibold text-ink">No team members yet</p>
+            <button type="button" onClick={openNewMember} className="primary-button mt-2 bg-ink text-xs">
+              <Plus size={14} /> Add Member
+            </button>
           </div>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -448,25 +472,11 @@ export function AdminTeamTab({
           </div>
         )}
       </section>
+      )}
 
       {/* 2. Roles & Permissions Section */}
+      {teamView === 'roles' && (
       <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-5">
-          <div>
-            <h2 className="font-display text-2xl">Roles &amp; Permissions</h2>
-            <p className="mt-1 text-xs text-stone-600">
-              Use built-in roles or create custom roles to control exactly what each Clerk-invited team member can open inside Admin.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openNewRole}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-stone-50 px-4 py-2 text-xs font-semibold text-ink hover:bg-stone-100"
-          >
-            <Plus size={14} /> Create Custom Role
-          </button>
-        </div>
-
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {roles.map((role) => (
             <div
@@ -531,6 +541,7 @@ export function AdminTeamTab({
           ))}
         </div>
       </section>
+      )}
 
       {/* Team Member Modal */}
       {memberModalOpen && (

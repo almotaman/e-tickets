@@ -42,14 +42,6 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
   }, [siteConfig]);
 
   useEffect(() => {
-    beginTrackedPage({
-      scope: 'platform',
-      stepName: 'home_view',
-      targetLabel: 'Zahya Home',
-    });
-  }, []);
-
-  useEffect(() => {
     let active = true;
     const syncSite = () => {
       void fetchLiveSiteConfig().then((cfg) => {
@@ -65,14 +57,6 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
   }, []);
 
   useEffect(() => {
-    beginTrackedPage({
-      scope: 'platform',
-      stepName: 'home_view',
-      targetLabel: 'Zahya Home',
-    });
-  }, []);
-
-  useEffect(() => {
     const onPop = () => setActiveTab(readDirectoryTabFromUrl());
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -85,14 +69,6 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
       window.history.pushState({}, '', targetUrl);
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
-
-  useEffect(() => {
-    beginTrackedPage({
-      scope: 'platform',
-      stepName: 'home_view',
-      targetLabel: 'Zahya Home',
-    });
   }, []);
 
   useEffect(() => {
@@ -256,28 +232,24 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
       ) : (
         <div className="flex flex-col">
 
-      <section className="order-1 mx-auto w-full max-w-6xl px-3.5 pb-6 pt-5 sm:px-8 sm:pb-10 sm:pt-12">
-        <div className="max-w-3xl">
-          <p className="eyebrow">{siteConfig.heroEyebrow}</p>
-          <h1 className="mt-2.5 font-display text-4xl font-medium leading-[1.04] tracking-[-0.03em] sm:mt-4 sm:text-6xl lg:text-7xl">
+      <section className="order-1 mx-auto w-full max-w-6xl px-3.5 pb-4 pt-5 sm:px-8 sm:pb-8 sm:pt-10">
+        <div className="max-w-2xl">
+          <h1 className="font-display text-4xl font-medium leading-[1.06] tracking-[-0.03em] sm:text-5xl lg:text-6xl">
             {siteConfig.heroTitle}{' '}
             <em style={{ color: siteConfig.accentColor }}>{siteConfig.heroHighlight}</em>
           </h1>
-          <p className="mt-3 max-w-xl text-sm leading-6 text-stone-600 sm:mt-6 sm:text-base sm:leading-7">
-            {siteConfig.heroSubtitle}
-          </p>
-          <div className="mt-5 flex flex-wrap gap-2.5 sm:mt-8 sm:gap-3">
+          <div className="mt-5 flex flex-wrap gap-2.5">
             <a
-              className="primary-button min-h-10 px-4 text-xs sm:min-h-11 sm:px-5 sm:text-sm"
+              className="primary-button min-h-10 px-5 text-xs sm:min-h-11 sm:text-sm"
               style={{ backgroundColor: siteConfig.accentColor }}
               href="#providers"
             >
-              {siteConfig.heroPrimaryCta} <ArrowDown size={15} strokeWidth={1.5} />
+              {siteConfig.heroPrimaryCta} <ArrowDown size={15} strokeWidth={1.8} />
             </a>
             <button
               type="button"
               onClick={() => navigate('/signup')}
-              className="min-h-10 rounded-[10px] border border-stone-200 bg-white px-4 py-2 text-xs font-medium text-ink transition-colors hover:border-stone-300 sm:min-h-11 sm:px-5 sm:py-2.5 sm:text-sm"
+              className="secondary-button min-h-10 px-5 text-xs sm:min-h-11 sm:text-sm"
             >
               {siteConfig.heroSecondaryCta}
             </button>
@@ -400,28 +372,19 @@ export function DirectoryHome({ navigate }: { navigate: (to: string) => void }) 
         )}
       </section>
 
-      <section className="order-3 mx-auto w-full max-w-6xl px-3.5 pb-14 sm:px-8 sm:pb-16">
-        <div className="grid gap-3 sm:grid-cols-3 sm:gap-4">
-          <div className="rounded-2xl border border-stone-200/80 bg-white p-5 sm:p-6">
-            <Heart className="text-stone-500" size={18} strokeWidth={1.5} />
-            <h2 className="mt-3 font-display text-lg font-medium sm:mt-4 sm:text-xl">{siteConfig.feature1Title}</h2>
-            <p className="mt-1.5 text-xs leading-5 text-stone-600 sm:mt-2 sm:text-sm sm:leading-6">
-              {siteConfig.feature1Desc}
-            </p>
+      <section className="order-3 mx-auto w-full max-w-6xl px-3.5 pb-10 sm:px-8 sm:pb-12">
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          <div className="surface-card flex items-center gap-3 p-4">
+            <Heart className="shrink-0 text-stone-500" size={18} strokeWidth={1.8} />
+            <h2 className="font-display text-base font-medium text-ink">{siteConfig.feature1Title}</h2>
           </div>
-          <div className="rounded-2xl border border-stone-200/80 bg-white p-5 sm:p-6">
-            <CalendarDays className="text-stone-500" size={18} strokeWidth={1.5} />
-            <h2 className="mt-3 font-display text-lg font-medium sm:mt-4 sm:text-xl">{siteConfig.feature2Title}</h2>
-            <p className="mt-1.5 text-xs leading-5 text-stone-600 sm:mt-2 sm:text-sm sm:leading-6">
-              {siteConfig.feature2Desc}
-            </p>
+          <div className="surface-card flex items-center gap-3 p-4">
+            <CalendarDays className="shrink-0 text-stone-500" size={18} strokeWidth={1.8} />
+            <h2 className="font-display text-base font-medium text-ink">{siteConfig.feature2Title}</h2>
           </div>
-          <div className="rounded-2xl border border-stone-200/80 bg-white p-5 sm:p-6">
-            <QrCode className="text-stone-500" size={18} strokeWidth={1.5} />
-            <h2 className="mt-3 font-display text-lg font-medium sm:mt-4 sm:text-xl">{siteConfig.feature3Title}</h2>
-            <p className="mt-1.5 text-xs leading-5 text-stone-600 sm:mt-2 sm:text-sm sm:leading-6">
-              {siteConfig.feature3Desc}
-            </p>
+          <div className="surface-card flex items-center gap-3 p-4">
+            <QrCode className="shrink-0 text-stone-500" size={18} strokeWidth={1.8} />
+            <h2 className="font-display text-base font-medium text-ink">{siteConfig.feature3Title}</h2>
           </div>
         </div>
       </section>

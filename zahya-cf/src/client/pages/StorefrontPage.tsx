@@ -1,10 +1,20 @@
 import {
+  ArrowLeft,
+  ArrowRight,
+  CalendarDays,
   Check,
   CheckCircle2,
+  ChevronLeft,
   Clock3,
-  Eye,
+  Copy,
   Gift,
   Globe,
+  Home,
+  Images,
+  Instagram,
+  MapPin,
+  MessageCircle,
+  Plus,
   Search,
   Sparkles,
   Tag,
@@ -44,11 +54,13 @@ import {
   resolveDepositForService,
 } from '../../shared/pricing.ts';
 import { computeOfferSavingsPercent, getOfferOriginalPriceForCurrency } from '../../shared/igGrowth.ts';
+import { resolvePortfolioLinkedServices } from '../../shared/portfolioLinks.ts';
 import { getEligibleStaffForServices } from '../../shared/staffAllocation.ts';
 import { bookingWhatsAppUrl, buildBookingWhatsAppMessage } from '../../shared/whatsappMessage.ts';
 import type {
   Booking,
   CurrencyCode,
+  PortfolioItem,
   Provider,
   PublicStaffMember,
   Service,
@@ -61,6 +73,39 @@ function localTodayYmd(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function addLocalDaysYmd(baseYmd: string, offset: number): string {
+  const [y, m, d] = baseYmd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + offset));
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatDayChip(ymd: string, lang: UiLang): { dow: string; dayNum: string; month: string } {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+  const loc = lang === 'ar' ? 'ar-EG' : 'en-US';
+  return {
+    dow: new Intl.DateTimeFormat(loc, { weekday: 'short', timeZone: 'UTC' }).format(dt),
+    dayNum: String(dt.getUTCDate()),
+    month: new Intl.DateTimeFormat(loc, { month: 'short', timeZone: 'UTC' }).format(dt),
+  };
+}
+
+function formatShortDate(ymd: string, lang: UiLang): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(dt);
+}
+
+function formatHourRange(openHour: number, closeHour: number): string {
+  const fmt = (h: number) => `${String(h).padStart(2, '0')}:00`;
+  return `${fmt(openHour)}–${fmt(closeHour)}`;
 }
 
 function readStorefrontTabFromUrl(): 'store' | 'bookings' {
@@ -130,10 +175,12 @@ export function StorefrontPage({
 }) {
   const { isLoaded: authLoaded, isSignedIn, openScopedSignIn } = useScopedAuth();
   const [activeTab, setActiveTab] = useState<'store' | 'bookings'>(() => readStorefrontTabFromUrl());
+  const [storeSection, setStoreSection] = useState<'services' | 'lookbook'>('services');
   const [lang, setLang] = useState<UiLang>(() => readSavedLang());
   const [provider, setProvider] = useState<Provider | null>(null);
   const [services, setServices] = useState<Service[]>([]);
   const [offers, setOffers] = useState<Service[]>([]);
+  const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
   const [staff, setStaff] = useState<PublicStaffMember[]>([]);
   const [preferredStaffId, setPreferredStaffId] = useState('any');
   const [loading, setLoading] = useState(true);
@@ -143,6 +190,7 @@ export function StorefrontPage({
   const [serviceQuery, setServiceQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [lightboxItem, setLightboxItem] = useState<PortfolioItem | null>(null);
   const [igContextToken, setIgContextToken] = useState<string>(() => readIgContextToken(slug));
   const [dmChannel, setDmChannel] = useState<'instagram' | 'whatsapp'>(() => readDmChannelFromUrl(slug));
 
@@ -151,6 +199,7 @@ export function StorefrontPage({
 
   useEffect(() => {
     setActiveTab(readStorefrontTabFromUrl());
+    setStoreSection('services');
     setIgContextToken(readIgContextToken(slug));
     setDmChannel(readDmChannelFromUrl(slug));
     setServiceQuery('');
@@ -193,6 +242,7 @@ export function StorefrontPage({
           provider?: Provider;
           services?: Service[];
           offers?: Service[];
+          portfolio?: PortfolioItem[];
           staff?: PublicStaffMember[];
           error?: string;
         };
@@ -204,6 +254,7 @@ export function StorefrontPage({
           setProvider(data.provider);
           setServices(loadedServices);
           setOffers(loadedOffers);
+          setPortfolio(data.portfolio ?? []);
           setStaff(data.staff ?? []);
           const storePro = isProviderProActive(data.provider);
           syncStoreMetaPixel(data.provider.metaPixelId, storePro);
@@ -291,11 +342,11 @@ export function StorefrontPage({
 
   if (loading) {
     return (
-      <main className="mx-auto max-w-6xl space-y-8 bg-paper px-5 py-10">
-        <div className="h-80 animate-pulse rounded-2xl bg-white" />
-        <div className="grid gap-4 sm:grid-cols-3">
+      <main className="mx-auto max-w-6xl space-y-6 bg-paper px-4 py-8">
+        <div className="h-36 animate-pulse rounded-3xl bg-white" />
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-56 animate-pulse rounded-2xl bg-white" />
+            <div key={i} className="h-64 animate-pulse rounded-3xl bg-white" />
           ))}
         </div>
       </main>
@@ -305,11 +356,11 @@ export function StorefrontPage({
   if (error || !provider) {
     return (
       <main className="grid min-h-screen place-items-center bg-paper p-6 text-center text-ink">
-        <div className="max-w-md rounded-2xl border border-stone-200 bg-white p-8">
+        <div className="max-w-md rounded-3xl border border-stone-200 bg-white p-8 shadow-sm">
           <h1 className="font-display text-3xl">Studio not found</h1>
-          <p className="mt-2 text-sm text-stone-600">{error || 'Check the link or explore other businesses.'}</p>
+          <p className="mt-2 text-sm text-stone-500">{error || 'Check the link or explore other studios.'}</p>
           <button type="button" onClick={() => navigate('/')} className="primary-button mt-6 bg-ink">
-            Back to Zahya
+            Zahya
           </button>
         </div>
       </main>
@@ -339,61 +390,117 @@ export function StorefrontPage({
     });
   }
 
+  function bookServiceNow(svc: Service) {
+    trackZahyaEvent({
+      eventType: 'service_select',
+      stepName: 'service_view',
+      storeSlug: provider!.slug,
+      scope: 'store',
+      targetId: svc.id,
+      targetLabel: svc.title,
+    });
+    trackStoreMetaPixelEvent(provider!.metaPixelId, isProviderProActive(provider!), 'ViewContent', {
+      content_name: svc.title,
+      content_ids: [svc.id],
+      content_type: 'product',
+    });
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return [svc.id];
+      if (prev.includes(svc.id)) return prev;
+      if (prev.length >= 10) return prev;
+      return [...prev, svc.id];
+    });
+    setDrawerOpen(true);
+  }
+
+  function bookLinkedServices(linked: Service[]) {
+    if (linked.length === 0) return;
+    setSelectedIds(linked.map((s) => s.id).slice(0, 10));
+    setLightboxItem(null);
+    setDrawerOpen(true);
+  }
+
   const detailService = serviceId ? allCatalog.find((s) => s.id === serviceId) : undefined;
+  const waHref = provider.whatsappNumber
+    ? bookingWhatsAppUrl(provider.whatsappNumber, lang === 'ar' ? `أهلاً ${provider.name}` : `Hi ${provider.name}`)
+    : '';
+  const igHref = provider.instagramHandle
+    ? `https://instagram.com/${provider.instagramHandle.replace(/^@+/, '')}`
+    : '';
 
   return (
     <main
       dir={isRtl ? 'rtl' : 'ltr'}
       style={accentStyle}
-      className="min-h-screen bg-paper pb-[calc(7.5rem+env(safe-area-inset-bottom))] text-ink sm:pb-28"
+      className="min-h-screen bg-paper pb-[calc(6.5rem+env(safe-area-inset-bottom))] text-ink sm:pb-28"
     >
+      {/* SINGLE COMPACT STICKY HEADER */}
       <header className="sticky top-0 z-30 border-b border-stone-200/70 bg-paper/95 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2.5 px-3.5 py-2.5 sm:px-8 sm:py-3">
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault();
-              if (activeTab !== 'store') {
-                switchStoreTab('store');
-              } else {
-                navigate('/');
-              }
-            }}
-            className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3"
-          >
-            <span
-              className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-xl font-display text-base font-medium text-white sm:h-10 sm:w-10 sm:text-lg"
-              style={{ backgroundColor: provider.accentColor || '#8b5e68' }}
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:h-16 sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (serviceId) navigate(storeBaseHref);
+                else if (activeTab !== 'store') switchStoreTab('store');
+                else navigate('/');
+              }}
+              aria-label={lang === 'ar' ? 'رجوع' : 'Back'}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-stone-200/80 bg-white text-ink transition hover:bg-stone-50"
             >
-              {provider.logoUrl ? (
-                <img src={provider.logoUrl} alt={provider.name} className="h-full w-full object-cover" />
-              ) : (
-                provider.name.charAt(0).toUpperCase()
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-display text-base font-medium leading-tight sm:text-lg">
+              <ChevronLeft size={18} className="rtl:rotate-180" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStoreSection('services');
+                switchStoreTab('store');
+              }}
+              className="flex min-w-0 items-center gap-2 text-start"
+            >
+              <span
+                className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-lg font-display text-sm font-semibold text-white"
+                style={{ backgroundColor: provider.accentColor || '#8b5e68' }}
+              >
+                {provider.logoUrl ? (
+                  <img src={provider.logoUrl} alt={provider.name} className="h-full w-full object-cover" />
+                ) : (
+                  provider.name.charAt(0).toUpperCase()
+                )}
+              </span>
+              <span className="truncate font-display text-base font-medium leading-none sm:text-lg">
                 {provider.name}
               </span>
-              {provider.tagline && (
-                <span className="block truncate text-[11px] text-stone-500">{provider.tagline}</span>
-              )}
-            </span>
-          </a>
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <ThemeButton />
+            </button>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => switchStoreTab(activeTab === 'bookings' ? 'store' : 'bookings')}
+              className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold transition sm:px-3 ${
+                activeTab === 'bookings'
+                  ? 'bg-ink text-white'
+                  : 'border border-stone-200/80 bg-white text-ink hover:bg-stone-50'
+              }`}
+            >
+              <Ticket size={14} className="shrink-0" />
+              <span className="hidden sm:inline">{lang === 'ar' ? 'حجوزاتي' : 'Bookings'}</span>
+            </button>
             <button
               type="button"
               onClick={toggleLang}
-              className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-stone-700 hover:bg-stone-50 sm:px-3"
+              aria-label="Language"
+              className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-stone-200/80 bg-white px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
             >
               <Globe size={13} /> {t.langBtn}
             </button>
+            <ThemeButton />
             {authLoaded && !isSignedIn && (
               <button
                 type="button"
                 onClick={() => openScopedSignIn()}
-                className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-stone-700 hover:bg-stone-50 sm:px-3"
+                className="hidden h-9 items-center whitespace-nowrap rounded-xl border border-stone-200/80 bg-white px-3 text-xs font-semibold text-stone-700 hover:bg-stone-50 sm:inline-flex"
               >
                 {lang === 'ar' ? 'دخول' : 'Sign in'}
               </button>
@@ -401,59 +508,10 @@ export function StorefrontPage({
             {isSignedIn && <ScopedUserMenu lang={lang} />}
           </div>
         </div>
-
-        {/* Integrated Store / My Bookings Tab Strip */}
-        <div className="border-t border-stone-200/60 bg-paper/75">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3.5 py-2 sm:px-8">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate('/');
-              }}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-stone-600 transition-colors hover:text-ink hover:underline"
-            >
-              <span>{lang === 'ar' ? '← زاهية' : '← Zahya'}</span>
-            </a>
-            <div
-              role="tablist"
-              aria-label={lang === 'ar' ? 'تبويبات المتجر' : 'Storefront tabs'}
-              className="inline-flex min-w-0 flex-1 rounded-xl border border-stone-200 bg-white/85 p-1 sm:flex-initial"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'store'}
-                onClick={() => switchStoreTab('store')}
-                className={`flex-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-center text-xs font-medium transition-colors sm:flex-initial sm:px-4 ${
-                  activeTab === 'store'
-                    ? 'bg-ink text-white shadow-sm'
-                    : 'text-stone-600 hover:text-ink'
-                }`}
-              >
-                <span>{lang === 'ar' ? 'الخدمات' : 'Services'}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'bookings'}
-                onClick={() => switchStoreTab('bookings')}
-                className={`inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors sm:flex-initial sm:px-4 ${
-                  activeTab === 'bookings'
-                    ? 'bg-ink text-white shadow-sm'
-                    : 'text-stone-600 hover:text-ink'
-                }`}
-              >
-                <Ticket size={12} className="shrink-0" />
-                <span>{lang === 'ar' ? 'حجوزاتي' : 'My Bookings'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
       </header>
 
       {activeTab === 'bookings' ? (
-        <section className="mx-auto max-w-5xl px-3.5 pt-5 sm:px-8 sm:pt-8">
+        <section className="mx-auto max-w-4xl px-3.5 pt-5 sm:px-6 sm:pt-8">
           <MyBookingsPanel
             navigate={navigate}
             lang={lang}
@@ -475,30 +533,12 @@ export function StorefrontPage({
             onSelectStaff={setPreferredStaffId}
             onBack={() => navigate(storeBaseHref)}
             onToggleSelect={() => toggleService(detailService)}
-            onBookNow={() => {
-              trackZahyaEvent({
-                eventType: 'service_select',
-                stepName: 'service_view',
-                storeSlug: provider.slug,
-                scope: 'store',
-                targetId: detailService.id,
-                targetLabel: detailService.title,
-              });
-              setSelectedIds((prev) =>
-                prev.includes(detailService.id)
-                  ? prev
-                  : prev.length >= 10
-                    ? prev
-                    : [...prev, detailService.id],
-              );
-              setDrawerOpen(true);
-            }}
+            onBookNow={() => bookServiceNow(detailService)}
           />
         ) : (
-          <section className="mx-auto max-w-2xl px-4 py-12 text-center">
-            <div className="rounded-2xl border border-stone-200 bg-white p-8">
+          <section className="mx-auto max-w-md px-4 py-16 text-center">
+            <div className="surface-card p-8">
               <h2 className="font-display text-2xl font-medium">Service not found</h2>
-              <p className="mt-2 text-sm text-stone-600">{t.noMatchingServices}</p>
               <button
                 type="button"
                 onClick={() => navigate(storeBaseHref)}
@@ -510,401 +550,588 @@ export function StorefrontPage({
           </section>
         )
       ) : (
-        <>
-      {/* Services */}
-      <section id="services" className="mx-auto max-w-7xl px-3.5 pb-8 pt-4 sm:px-8 sm:pb-12 sm:pt-6">
-        {igContextToken && (
-          <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 text-xs text-indigo-950">
-            {dmChannel === 'whatsapp'
-              ? lang === 'ar'
-                ? 'أهلاً بك من واتساب 👋 اختر خدمتك واملأ الحجز، وفور تأكيد الإدارة للإيصال هيوصلك كود الـ QR تلقائياً في محادثة واتساب.'
-                : 'Welcome from WhatsApp 👋 Pick your service(s) below — once our team confirms your receipt, your QR Pass will be sent automatically to your WhatsApp chat.'
-              : lang === 'ar'
-                ? 'أهلاً بك من إنستغرام 👋 اختر خدمتك واملأ الحجز، وفور تأكيد الإدارة للإيصال هيوصلك كود الـ QR تلقائياً في رسائل إنستغرام.'
-                : 'Welcome from Instagram 👋 Pick your service(s) below — once our team confirms your receipt, your QR Pass will be sent automatically to your IG DM.'}
-          </div>
-        )}
-
-        {offers.length > 0 && (
-          <div className="mb-8 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="eyebrow inline-flex items-center gap-1 text-amber-800">
-                  <Gift size={12} /> {lang === 'ar' ? 'عروض خاصة وباكدجات' : 'Limited Deals & Bundles'}
-                </p>
-                <h2 className="section-title">
-                  {lang === 'ar' ? 'العروض والباكدجات' : 'Offers & Packages'}
-                </h2>
+        <div className="mx-auto max-w-6xl space-y-6 px-3.5 pt-4 sm:space-y-8 sm:px-6 sm:pt-6">
+          {/* STUDIO PROFILE HERO */}
+          <section className="surface-card p-4 sm:p-6">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3.5 sm:gap-4">
+                <div
+                  className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-2xl font-display text-2xl font-semibold text-white shadow-sm sm:h-20 sm:w-20 sm:text-3xl"
+                  style={{ backgroundColor: provider.accentColor || '#8b5e68' }}
+                >
+                  {provider.logoUrl ? (
+                    <img src={provider.logoUrl} alt={provider.name} className="h-full w-full object-cover" />
+                  ) : (
+                    provider.name.charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h1 className="font-display text-2xl font-medium leading-tight tracking-[-0.02em] sm:text-3xl">
+                    {provider.name}
+                  </h1>
+                  {provider.tagline && (
+                    <p className="mt-1 line-clamp-1 text-xs text-stone-500 sm:text-sm">
+                      {provider.tagline}
+                    </p>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700">
+                      <Clock3 size={11} className="text-stone-500" />
+                      {formatHourRange(provider.openHour, provider.closeHour)}
+                    </span>
+                    {provider.studioAddress &&
+                      (provider.studioMapsUrl ? (
+                        <a
+                          href={provider.studioMapsUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700 hover:border-stone-400 hover:text-ink"
+                        >
+                          <MapPin size={11} className="shrink-0 text-stone-500" />
+                          <span className="truncate">{provider.studioAddress}</span>
+                        </a>
+                      ) : (
+                        <span className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700">
+                          <MapPin size={11} className="shrink-0 text-stone-500" />
+                          <span className="truncate">{provider.studioAddress}</span>
+                        </span>
+                      ))}
+                    {provider.offersHomeService && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700">
+                        <Home size={11} className="text-stone-500" />
+                        {t.homeOpt}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
+
+              {(waHref || igHref) && (
+                <div className="flex shrink-0 items-center gap-2">
+                  {waHref && (
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="WhatsApp"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-800 transition hover:brightness-95"
+                    >
+                      <MessageCircle size={15} />
+                      <span>WhatsApp</span>
+                    </a>
+                  )}
+                  {igHref && (
+                    <a
+                      href={igHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="Instagram"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-semibold text-ink transition hover:bg-stone-50"
+                    >
+                      <Instagram size={15} />
+                      <span className="max-w-[110px] truncate">
+                        @{provider.instagramHandle.replace(/^@+/, '')}
+                      </span>
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:gap-6">
-              {offers.map((offer) => {
-                const isSelected = selectedIds.includes(offer.id);
-                const lines = getServicePriceLines(provider, offer);
-                const mainLine = lines[0];
-                const origAmt = mainLine ? getOfferOriginalPriceForCurrency(offer, mainLine.currency) : 0;
-                const savings = mainLine ? computeOfferSavingsPercent(mainLine.amount, origAmt) : null;
-                const dep = mainLine
-                  ? resolveDepositForService(provider, offer, mainLine.amount, mainLine.currency)
-                  : 0;
-                const detailHref = serviceDetailHref(offer.id);
-                const includedTitles = (offer.includedServiceIds ?? [])
-                  .map((id) => services.find((s) => s.id === id)?.title)
-                  .filter((x): x is string => Boolean(x));
+            {igContextToken && (
+              <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-900">
+                <CheckCircle2 size={13} className="shrink-0 text-emerald-700" />
+                {dmChannel === 'whatsapp'
+                  ? lang === 'ar'
+                    ? 'متصل بواتساب · QR سيصلك في المحادثة'
+                    : 'WhatsApp linked · QR sent to chat'
+                  : lang === 'ar'
+                    ? 'متصل بإنستغرام · QR سيصلك في الخاص'
+                    : 'Instagram linked · QR sent to DM'}
+              </div>
+            )}
+          </section>
 
+          {/* SECTION SWITCHER (ONLY WHEN LOOKBOOK EXISTS) */}
+          {portfolio.length > 0 && (
+            <div className="flex items-center justify-between gap-3">
+              <div
+                role="tablist"
+                aria-label={lang === 'ar' ? 'أقسام المتجر' : 'Store sections'}
+                className="inline-flex w-full rounded-2xl border border-stone-200 bg-white p-1 sm:w-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={storeSection === 'services'}
+                  onClick={() => setStoreSection('services')}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-initial ${
+                    storeSection === 'services' ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
+                  }`}
+                >
+                  <Sparkles size={13} />
+                  {t.servicesTitle}
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${storeSection === 'services' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'}`}>
+                    {services.length + offers.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={storeSection === 'lookbook'}
+                  onClick={() => setStoreSection('lookbook')}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-initial ${
+                    storeSection === 'lookbook' ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
+                  }`}
+                >
+                  <Images size={13} />
+                  {t.portfolioTitle}
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${storeSection === 'lookbook' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'}`}>
+                    {portfolio.length}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* LOOKBOOK VIEW */}
+          {storeSection === 'lookbook' && portfolio.length > 0 ? (
+            <section className="grid grid-cols-2 gap-3 sm:gap-5 md:grid-cols-3">
+              {portfolio.map((item) => {
+                const linked = resolvePortfolioLinkedServices(item, allCatalog, true);
                 return (
                   <article
-                    key={offer.id}
-                    className={`flex flex-col justify-between overflow-hidden rounded-3xl border bg-gradient-to-br from-amber-50/50 via-white to-white transition-all ${
-                      isSelected
-                        ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] shadow-sm'
-                        : 'border-amber-200/90 hover:border-amber-300 hover:shadow-sm'
-                    }`}
+                    key={item.id}
+                    className="group surface-card overflow-hidden transition hover:shadow-md"
                   >
-                    <a
-                      href={detailHref}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigate(detailHref);
-                      }}
-                      className="group relative block aspect-[4/3] w-full overflow-hidden border-b border-amber-100 bg-stone-50"
+                    <button
+                      type="button"
+                      onClick={() => setLightboxItem(item)}
+                      className="relative block aspect-square w-full overflow-hidden bg-stone-100"
                     >
-                      {offer.imageUrl ? (
-                        <img
-                          src={offer.imageUrl}
-                          alt={offer.title}
-                          className="h-full w-full object-contain p-1.5 transition duration-200 group-hover:scale-[1.02]"
-                        />
-                      ) : (
-                        <div className="grid h-full place-items-center p-4 text-center text-sm text-amber-800">
-                          <Gift size={28} />
-                        </div>
-                      )}
-                      <div className="absolute start-3 top-3 flex flex-wrap gap-1.5">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-950 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
-                          <Tag size={10} /> {offer.badgeLabel || (lang === 'ar' ? 'عرض خاص' : 'Special Offer')}
-                        </span>
-                        {savings !== null && (
-                          <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
-                            -{savings}%
-                          </span>
-                        )}
+                      <img
+                        src={item.imageUrl}
+                        alt={item.title}
+                        className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                      />
+                    </button>
+                    <div className="flex items-center justify-between gap-2 p-3 sm:p-4">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-ink">{item.title}</p>
+                        <p className="truncate text-[11px] text-stone-500">{item.category}</p>
                       </div>
-                    </a>
-
-                    <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
-                      <div>
-                        <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
-                          <span className="font-semibold text-amber-900">
-                            {offer.validUntil
-                              ? lang === 'ar'
-                                ? `ساري حتى ${offer.validUntil}`
-                                : `Valid until ${offer.validUntil}`
-                              : lang === 'ar'
-                                ? 'عرض متاح الآن'
-                                : 'Active Offer'}
-                          </span>
-                          <span className="flex items-center gap-1 font-medium">
-                            <Clock3 size={12} /> {formatDurationLabel(offer.durationMinutes)}
-                          </span>
-                        </div>
-                        <a
-                          href={detailHref}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            navigate(detailHref);
-                          }}
-                          className="mt-1.5 block font-display text-xl font-medium leading-snug text-ink hover:underline sm:text-2xl"
+                      {linked.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => bookLinkedServices(linked)}
+                          className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:brightness-95"
                         >
-                          {offer.title}
-                        </a>
-                        {includedTitles.length > 0 && (
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {includedTitles.map((name) => (
-                              <span
-                                key={name}
-                                className="rounded-full border border-stone-200 bg-white px-2.5 py-0.5 text-[11px] text-stone-700"
-                              >
-                                {name}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {offer.description && (
-                          <p className="mt-2 line-clamp-3 text-sm leading-6 text-stone-600">
-                            {offer.description}
-                          </p>
-                        )}
-                      </div>
+                          {t.bookLook}
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </section>
+          ) : (
+            <div className="space-y-8">
+              {/* OFFERS */}
+              {offers.length > 0 && (
+                <section className="space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Gift size={18} className="text-amber-700" />
+                    <h2 className="font-display text-xl font-medium sm:text-2xl">
+                      {lang === 'ar' ? 'العروض' : 'Offers'}
+                    </h2>
+                  </div>
 
-                      <div className="mt-5 border-t border-amber-100 pt-4 space-y-3">
-                        <div className="flex flex-wrap items-baseline justify-between gap-2">
-                          <div className="flex flex-wrap items-baseline gap-2">
-                            <span className="font-display text-xl font-medium text-ink tabular-nums">
-                              {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
-                            </span>
-                            {origAmt > 0 && mainLine && origAmt > mainLine.amount && (
-                              <span className="text-xs text-stone-400 line-through tabular-nums">
-                                {formatCurrency(origAmt, mainLine.currency)}
-                              </span>
-                            )}
-                          </div>
-                          {mainLine && (
-                            <span className="text-xs text-stone-600">
-                              {t.deposit}: <b>{formatCurrency(dep, mainLine.currency)}</b>
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {offers.map((offer) => {
+                      const isSelected = selectedIds.includes(offer.id);
+                      const lines = getServicePriceLines(provider, offer);
+                      const mainLine = lines[0];
+                      const origAmt = mainLine ? getOfferOriginalPriceForCurrency(offer, mainLine.currency) : 0;
+                      const savings = mainLine ? computeOfferSavingsPercent(mainLine.amount, origAmt) : null;
+                      const dep = mainLine
+                        ? resolveDepositForService(provider, offer, mainLine.amount, mainLine.currency)
+                        : 0;
+                      const detailHref = serviceDetailHref(offer.id);
+
+                      return (
+                        <article
+                          key={offer.id}
+                          className={`group flex flex-col justify-between overflow-hidden rounded-3xl border bg-white transition-all hover:shadow-md ${
+                            isSelected
+                              ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+                              : 'border-amber-200/80'
+                          }`}
+                        >
                           <a
                             href={detailHref}
                             onClick={(e) => {
                               e.preventDefault();
                               navigate(detailHref);
                             }}
-                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-ink transition hover:bg-stone-50"
+                            className="relative block aspect-[4/3] w-full overflow-hidden bg-amber-50/60"
                           >
-                            <Eye size={13} /> {t.viewDetails}
+                            {offer.imageUrl ? (
+                              <img
+                                src={offer.imageUrl}
+                                alt={offer.title}
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                              />
+                            ) : (
+                              <div className="grid h-full place-items-center text-amber-700/70">
+                                <Gift size={36} strokeWidth={1.5} />
+                              </div>
+                            )}
+                            <div className="absolute start-3 top-3 flex flex-wrap gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-950/90 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-sm">
+                                <Tag size={10} /> {offer.badgeLabel || (lang === 'ar' ? 'عرض' : 'Offer')}
+                              </span>
+                              {savings !== null && (
+                                <span className="rounded-full bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white">
+                                  -{savings}%
+                                </span>
+                              )}
+                            </div>
+                            <span className="absolute bottom-3 end-3 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
+                              <Clock3 size={11} /> {formatDurationLabel(offer.durationMinutes)}
+                            </span>
                           </a>
+
+                          <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
+                            <div>
+                              <a
+                                href={detailHref}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  navigate(detailHref);
+                                }}
+                                className="block font-display text-lg font-medium leading-snug text-ink hover:underline sm:text-xl"
+                              >
+                                {offer.title}
+                              </a>
+                              {offer.description && (
+                                <p className="mt-1 line-clamp-2 text-xs leading-5 text-stone-500">
+                                  {offer.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="mt-4 space-y-3">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <div className="flex flex-wrap items-baseline gap-1.5">
+                                  <span className="font-display text-xl font-medium text-ink tabular-nums">
+                                    {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
+                                  </span>
+                                  {origAmt > 0 && mainLine && origAmt > mainLine.amount && (
+                                    <span className="text-xs text-stone-400 line-through tabular-nums">
+                                      {formatCurrency(origAmt, mainLine.currency)}
+                                    </span>
+                                  )}
+                                </div>
+                                {mainLine && dep > 0 && (
+                                  <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
+                                    {t.deposit} {formatCurrency(dep, mainLine.currency)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => bookServiceNow(offer)}
+                                  className="inline-flex min-h-10 flex-1 items-center justify-center rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white transition hover:brightness-95 active:scale-[0.99]"
+                                >
+                                  {t.bookService}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleService(offer)}
+                                  aria-label={isSelected ? t.selected : t.addToSelection}
+                                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition ${
+                                    isSelected
+                                      ? 'border-ink bg-ink text-white'
+                                      : 'border-stone-200 bg-stone-50 text-ink hover:bg-stone-100'
+                                  }`}
+                                >
+                                  {isSelected ? <Check size={16} strokeWidth={2.5} /> : <Plus size={16} />}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* SERVICES */}
+              <section id="services" className="space-y-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-xl font-medium sm:text-2xl">{t.servicesTitle}</h2>
+                    {serviceCats.length > 1 && (
+                      <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setSvcCat('__all__')}
+                          className={`filter-pill shrink-0 whitespace-nowrap ${svcCat === '__all__' ? 'filter-pill-active' : ''}`}
+                        >
+                          {t.allServices}
+                        </button>
+                        {serviceCats.map((c) => (
                           <button
+                            key={c}
                             type="button"
-                            onClick={() => toggleService(offer)}
-                            className={`inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                              isSelected
-                                ? 'bg-stone-900 text-white'
-                                : 'bg-[var(--accent)] text-white hover:brightness-95'
-                            }`}
+                            onClick={() => setSvcCat(c)}
+                            className={`filter-pill shrink-0 whitespace-nowrap ${svcCat === c ? 'filter-pill-active' : ''}`}
                           >
-                            {isSelected && <Check size={13} strokeWidth={2.5} />}
-                            <span>{isSelected ? t.selected : t.select}</span>
+                            {c}
                           </button>
-                        </div>
+                        ))}
                       </div>
+                    )}
+                  </div>
+                  {services.length > 3 && (
+                    <div className="relative w-full sm:w-60">
+                      <Search size={14} className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-stone-400" />
+                      <input
+                        type="search"
+                        value={serviceQuery}
+                        onChange={(e) => setServiceQuery(e.target.value)}
+                        placeholder={t.searchServicesPlaceholder}
+                        aria-label={t.searchServicesPlaceholder}
+                        className="field-input h-10 rounded-full py-2 ps-9 text-xs"
+                      />
                     </div>
-                  </article>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="eyebrow">{t.servicesEyebrow}</p>
-            <h2 className="section-title">{t.servicesTitle}</h2>
-            <p className="mt-1.5 text-xs text-stone-600 sm:mt-2 sm:text-sm">{t.pickServicesHint}</p>
-          </div>
-          {services.length > 0 && (
-            <div className="relative w-full sm:w-72">
-              <Search size={15} className="pointer-events-none absolute start-3.5 top-3.5 text-stone-400 sm:top-3" />
-              <input
-                type="search"
-                value={serviceQuery}
-                onChange={(e) => setServiceQuery(e.target.value)}
-                placeholder={t.searchServicesPlaceholder}
-                aria-label={t.searchServicesPlaceholder}
-                className="field-input ps-10"
-              />
+                  )}
+                </div>
+
+                {services.length === 0 && offers.length === 0 ? (
+                  <div className="surface-card p-10 text-center text-sm text-stone-500">
+                    No services yet
+                  </div>
+                ) : services.length > 0 && visibleServices.length === 0 ? (
+                  <div className="surface-card p-10 text-center text-sm text-stone-600">
+                    <p>{t.noMatchingServices}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServiceQuery('');
+                        setSvcCat('__all__');
+                      }}
+                      className="secondary-button mt-3 min-h-9 text-xs"
+                    >
+                      {t.resetFilters}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {visibleServices.map((svc) => {
+                      const isSelected = selectedIds.includes(svc.id);
+                      const lines = getServicePriceLines(provider, svc);
+                      const mainLine = lines[0];
+                      const dep = mainLine
+                        ? resolveDepositForService(provider, svc, mainLine.amount, mainLine.currency)
+                        : 0;
+                      const detailHref = serviceDetailHref(svc.id);
+                      return (
+                        <article
+                          key={svc.id}
+                          className={`group flex flex-col justify-between overflow-hidden rounded-3xl border bg-white transition-all hover:shadow-md ${
+                            isSelected
+                              ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+                              : 'border-stone-200/80'
+                          }`}
+                        >
+                          <a
+                            href={detailHref}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              navigate(detailHref);
+                            }}
+                            className="relative block aspect-[4/3] w-full overflow-hidden bg-stone-100"
+                          >
+                            {svc.imageUrl ? (
+                              <img
+                                src={svc.imageUrl}
+                                alt={svc.title}
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                              />
+                            ) : (
+                              <div
+                                className="grid h-full place-items-center p-4 text-center"
+                                style={{ backgroundColor: `${provider.accentColor || '#8b5e68'}14` }}
+                              >
+                                <span className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                                  {svc.category}
+                                </span>
+                              </div>
+                            )}
+                            <span className="absolute bottom-3 end-3 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
+                              <Clock3 size={11} /> {formatDurationLabel(svc.durationMinutes)}
+                            </span>
+                          </a>
+
+                          <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
+                            <div>
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-stone-400">
+                                {svc.category}
+                              </p>
+                              <a
+                                href={detailHref}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  navigate(detailHref);
+                                }}
+                                className="mt-0.5 block font-display text-lg font-medium leading-snug text-ink hover:underline sm:text-xl"
+                              >
+                                {svc.title}
+                              </a>
+                              {svc.description && (
+                                <p className="mt-1 line-clamp-2 text-xs leading-5 text-stone-500">
+                                  {svc.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="mt-4 space-y-3">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="font-display text-xl font-medium text-ink tabular-nums">
+                                  {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
+                                </span>
+                                {mainLine && dep > 0 && (
+                                  <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
+                                    {t.deposit} {formatCurrency(dep, mainLine.currency)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => bookServiceNow(svc)}
+                                  className="inline-flex min-h-10 flex-1 items-center justify-center rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white transition hover:brightness-95 active:scale-[0.99]"
+                                >
+                                  {t.bookService}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleService(svc)}
+                                  aria-label={isSelected ? t.selected : t.addToSelection}
+                                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition ${
+                                    isSelected
+                                      ? 'border-ink bg-ink text-white'
+                                      : 'border-stone-200 bg-stone-50 text-ink hover:bg-stone-100'
+                                  }`}
+                                >
+                                  {isSelected ? <Check size={16} strokeWidth={2.5} /> : <Plus size={16} />}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             </div>
           )}
         </div>
-
-        {serviceCats.length > 1 && (
-          <div className="no-scrollbar mb-4 flex gap-2 overflow-x-auto pb-1 sm:mb-5 sm:flex-wrap sm:overflow-visible sm:pb-0">
-            <button
-              type="button"
-              onClick={() => setSvcCat('__all__')}
-              className={`filter-pill shrink-0 whitespace-nowrap ${svcCat === '__all__' ? 'filter-pill-active' : ''}`}
-            >
-              {t.allServices}
-            </button>
-            {serviceCats.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setSvcCat(c)}
-                className={`filter-pill shrink-0 whitespace-nowrap ${svcCat === c ? 'filter-pill-active' : ''}`}
-              >
-                {c}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {services.length === 0 && offers.length === 0 ? (
-          <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-500 sm:p-10">
-            No services added yet.
-          </div>
-        ) : services.length > 0 && visibleServices.length === 0 ? (
-          <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-600 sm:p-10">
-            <p>{t.noMatchingServices}</p>
-            <button
-              type="button"
-              onClick={() => {
-                setServiceQuery('');
-                setSvcCat('__all__');
-              }}
-              className="mt-3 rounded-lg border border-stone-200 px-3.5 py-2 text-xs font-semibold text-ink hover:bg-stone-50"
-            >
-              {t.resetFilters}
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:gap-6">
-            {visibleServices.map((svc) => {
-              const isSelected = selectedIds.includes(svc.id);
-              const lines = getServicePriceLines(provider, svc);
-              const mainLine = lines[0];
-              const dep = mainLine
-                ? resolveDepositForService(provider, svc, mainLine.amount, mainLine.currency)
-                : 0;
-              const detailHref = serviceDetailHref(svc.id);
-              return (
-                <article
-                  key={svc.id}
-                  className={`flex flex-col justify-between overflow-hidden rounded-3xl border bg-white transition-all ${
-                    isSelected
-                      ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] shadow-sm'
-                      : 'border-stone-200 hover:border-stone-300 hover:shadow-sm'
-                  }`}
-                >
-                  <a
-                    href={detailHref}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate(detailHref);
-                    }}
-                    className="group relative block aspect-[4/3] w-full overflow-hidden border-b border-stone-100 bg-stone-50"
-                  >
-                    {svc.imageUrl ? (
-                      <img
-                        src={svc.imageUrl}
-                        alt={svc.title}
-                        className="h-full w-full object-contain p-1.5 transition duration-200 group-hover:scale-[1.02]"
-                      />
-                    ) : (
-                      <div className="grid h-full place-items-center p-4 text-center text-sm text-stone-500">
-                        {svc.category}
-                      </div>
-                    )}
-                  </a>
-                  <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-semibold text-stone-500">{svc.category}</p>
-                        <p className="flex items-center gap-1 text-xs font-medium text-stone-500">
-                          <Clock3 size={12} /> {formatDurationLabel(svc.durationMinutes)}
-                        </p>
-                      </div>
-                      <a
-                        href={detailHref}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigate(detailHref);
-                        }}
-                        className="mt-1.5 block font-display text-xl font-medium leading-snug text-ink hover:underline sm:text-2xl"
-                      >
-                        {svc.title}
-                      </a>
-                      {svc.description && (
-                        <p className="mt-2 line-clamp-3 text-sm leading-6 text-stone-600">
-                          {svc.description}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="mt-5 border-t border-stone-100 pt-4 space-y-3">
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <span className="font-display text-xl font-medium text-ink tabular-nums">
-                          {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
-                        </span>
-                        {mainLine && (
-                          <span className="text-xs text-stone-600">
-                            {t.deposit}: <b>{formatCurrency(dep, mainLine.currency)}</b>
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <a
-                          href={detailHref}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            navigate(detailHref);
-                          }}
-                          className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold text-ink transition hover:bg-stone-100"
-                        >
-                          <Eye size={13} /> {t.viewDetails}
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => toggleService(svc)}
-                          className={`inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                            isSelected
-                              ? 'bg-stone-900 text-white'
-                              : 'bg-[var(--accent)] text-white hover:brightness-95'
-                          }`}
-                        >
-                          {isSelected && <Check size={13} strokeWidth={2.5} />}
-                          <span>{isSelected ? t.selected : t.select}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-        </>
       )}
 
-      {/* Sticky Selection Bar */}
+      {/* LOOKBOOK LIGHTBOX */}
+      {lightboxItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxItem(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-2xl overflow-hidden rounded-3xl bg-white shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxItem(null)}
+              aria-label={t.close}
+              className="absolute end-3 top-3 z-10 grid h-9 w-9 place-items-center rounded-full bg-white/95 text-ink shadow"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={lightboxItem.imageUrl}
+              alt={lightboxItem.title}
+              className="max-h-[70vh] w-full bg-stone-100 object-contain"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+              <div>
+                <p className="font-display text-lg font-medium text-ink">{lightboxItem.title}</p>
+                <p className="text-xs text-stone-500">{lightboxItem.category}</p>
+              </div>
+              {(() => {
+                const linked = resolvePortfolioLinkedServices(lightboxItem, allCatalog, true);
+                if (linked.length === 0) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => bookLinkedServices(linked)}
+                    className="primary-button min-h-10 px-4 text-xs"
+                  >
+                    {t.bookLook}
+                  </button>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FLOATING MULTI-SERVICE CART BAR */}
       {activeTab === 'store' && selectedServices.length > 0 && !drawerOpen && (
-        <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 rounded-2xl border border-stone-200 bg-paper/95 px-3.5 py-2.5 shadow-lg backdrop-blur-xl sm:inset-x-0 sm:bottom-0 sm:rounded-none sm:border-x-0 sm:border-b-0 sm:px-8 sm:py-3 sm:shadow-none">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
+        <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto max-w-lg rounded-2xl bg-ink px-4 py-3 text-white shadow-2xl">
+          <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-ink">
+              <p className="text-xs font-semibold">
                 {t.servicesCount(selectedServices.length)}
-                {selectionSummary
-                  ? ` · ${formatDurationLabel(selectionSummary.totalDurationMinutes)}`
-                  : ''}
+                {selectionSummary ? ` · ${formatDurationLabel(selectionSummary.totalDurationMinutes)}` : ''}
               </p>
               {selectionSummary ? (
-                <p className="flex flex-wrap gap-x-2 text-[11px] text-stone-600 sm:text-xs">
-                  <span>
-                    {t.total} <b>{formatCurrency(selectionSummary.totalPrice, selectionSummary.currency)}</b>
-                  </span>
-                  <span>
-                    {t.deposit} <b>{formatCurrency(selectionSummary.depositRequired, selectionSummary.currency)}</b>
-                  </span>
+                <p className="text-sm font-bold tabular-nums opacity-95">
+                  {formatCurrency(selectionSummary.totalPrice, selectionSummary.currency)}
                 </p>
               ) : (
-                <p className="text-xs text-rose-700">Selected services use incompatible currencies</p>
+                <p className="text-[11px] text-rose-300">Mixed currencies</p>
               )}
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedIds([])}
-                className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                aria-label={t.clear}
+                className="grid h-9 w-9 place-items-center rounded-xl bg-white/15 text-white hover:bg-white/25"
               >
-                {t.clear}
+                <X size={16} />
               </button>
               <button
                 type="button"
                 disabled={!selectionSummary}
                 onClick={() => setDrawerOpen(true)}
-                className="primary-button min-h-10 px-4 text-xs"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
               >
                 {t.continueBook}
+                <ArrowRight size={14} className="rtl:rotate-180" />
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Booking Drawer */}
+      {/* 2-STEP BOOKING DRAWER */}
       {drawerOpen && selectedServices.length > 0 && (
         <BookingModal
           provider={provider}
@@ -914,9 +1141,7 @@ export function StorefrontPage({
           igContextToken={igContextToken}
           initialDmChannel={dmChannel}
           lang={lang}
-          onClose={() => {
-            setDrawerOpen(false);
-          }}
+          onClose={() => setDrawerOpen(false)}
           onRemove={(id) =>
             setSelectedIds((prev) => {
               const next = prev.filter((i) => i !== id);
@@ -990,6 +1215,13 @@ function BookingModal({
   const effectiveStaffId =
     selectedStaffId !== 'any' && eligibleStaff.some((s) => s.id === selectedStaffId) ? selectedStaffId : 'any';
 
+  const todayYmd = useMemo(() => localTodayYmd(), []);
+  const quickDates = useMemo(
+    () => Array.from({ length: 14 }, (_, i) => addLocalDaysYmd(todayYmd, i)),
+    [todayYmd],
+  );
+
+  const [step, setStep] = useState<1 | 2>(1);
   const [currency, setCurrency] = useState<CurrencyCode>(() => currencyLines[0]?.currency ?? 'EGP');
   const [date, setDate] = useState(() => localTodayYmd());
   const [slots, setSlots] = useState<TimeSlotOption[]>([]);
@@ -1000,7 +1232,10 @@ function BookingModal({
   const [clientName, setClientName] = useState('');
   const [clientWhatsapp, setClientWhatsapp] = useState('');
   const [notes, setNotes] = useState('');
+  const [showNoteInput, setShowNoteInput] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState('');
+  const [copiedHandle, setCopiedHandle] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState<Booking | null>(null);
@@ -1009,6 +1244,16 @@ function BookingModal({
   const storeProActive = isProviderProActive(provider);
   const detailsTrackedRef = useRef(false);
   const slotTrackedRef = useRef(false);
+
+  useEffect(() => {
+    if (!receiptFile) {
+      setReceiptPreviewUrl('');
+      return;
+    }
+    const url = URL.createObjectURL(receiptFile);
+    setReceiptPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [receiptFile]);
 
   useEffect(() => {
     trackZahyaEvent({
@@ -1055,6 +1300,11 @@ function BookingModal({
 
   const isClosedDay = !isWorkingDayOpen(provider.workingDays, date);
   const receiptRequired = Boolean(provider.requireDepositReceipt && quote && quote.depositRequired > 0);
+  const paymentHandles = [
+    provider.instapayHandle ? { key: 'instapay', label: 'InstaPay', value: provider.instapayHandle } : null,
+    provider.vodafoneCashNumber ? { key: 'vodafone', label: 'Vodafone Cash', value: provider.vodafoneCashNumber } : null,
+    provider.bankakAccount ? { key: 'bankak', label: 'Bankak', value: provider.bankakAccount } : null,
+  ].filter((x): x is { key: string; label: string; value: string } => Boolean(x));
 
   useEffect(() => {
     if (!date || isClosedDay || staffMismatch) {
@@ -1086,11 +1336,20 @@ function BookingModal({
     };
   }, [date, effectiveStaffId, provider.slug, services, isClosedDay, selectedTime, staffMismatch]);
 
+  function copyPaymentHandle(key: string, val: string) {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(val).catch(() => {});
+    }
+    setCopiedHandle(key);
+    window.setTimeout(() => setCopiedHandle((cur) => (cur === key ? '' : cur)), 1800);
+  }
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!quote || submitting || staffMismatch) return;
     if (!selectedTime) {
-      setError('Pick an available time slot first.');
+      setStep(1);
+      setError(lang === 'ar' ? 'اختر الموعد أولاً' : 'Pick a time slot first');
       return;
     }
     if (receiptRequired && !receiptFile) {
@@ -1190,6 +1449,7 @@ function BookingModal({
 
   const shouldHideQrUntilApproved =
     Boolean(confirmed) && igAutoQrQueued && confirmed?.bookingStatus !== 'confirmed';
+  const pickedStaffObj = eligibleStaff.find((m) => m.id === effectiveStaffId);
 
   return (
     <div className="fixed inset-0 z-50">
@@ -1197,104 +1457,143 @@ function BookingModal({
       <aside
         role="dialog"
         aria-modal="true"
-        className="absolute bottom-0 end-0 flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-paper sm:top-0 sm:h-full sm:max-w-lg sm:rounded-none sm:border-s sm:border-stone-200"
+        className="absolute bottom-0 end-0 flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-paper shadow-2xl sm:top-0 sm:h-full sm:max-w-lg sm:rounded-none sm:border-s sm:border-stone-200"
       >
         <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-stone-300 sm:hidden" />
-        <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3.5 sm:px-5 sm:py-4">
-          <div>
-            <p className="eyebrow">{provider.name}</p>
-            <h2 className="font-display text-xl sm:text-2xl">
-              {confirmed
-                ? shouldHideQrUntilApproved
-                  ? lang === 'ar'
-                    ? 'تم إرسال طلب الحجز'
-                    : 'Booking Request Sent'
-                  : t.confirmedTitle
-                : t.bookNow}
-            </h2>
+
+        {/* Drawer Header */}
+        <div className="flex items-center justify-between border-b border-stone-200 bg-white px-4 py-3.5 sm:px-5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {!confirmed && step === 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStep(1);
+                  setError('');
+                }}
+                aria-label="Back"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-stone-200 text-ink hover:bg-stone-50"
+              >
+                <ArrowLeft size={16} className="rtl:rotate-180" />
+              </button>
+            )}
+            <div className="min-w-0">
+              <p className="truncate text-[11px] font-semibold text-stone-500">{provider.name}</p>
+              <h2 className="font-display text-lg font-medium leading-tight sm:text-xl">
+                {confirmed
+                  ? shouldHideQrUntilApproved
+                    ? lang === 'ar'
+                      ? 'تم الإرسال'
+                      : 'Request Sent'
+                    : t.confirmedTitle
+                  : step === 1
+                    ? lang === 'ar'
+                      ? 'اختر الموعد'
+                      : 'Choose Time'
+                    : lang === 'ar'
+                      ? 'بياناتك'
+                      : 'Your Details'}
+              </h2>
+            </div>
           </div>
-          <button type="button" onClick={onClose} aria-label={t.close} className="icon-button">
-            <X size={18} />
-          </button>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {!confirmed && (
+              <div className="flex items-center gap-1 rounded-full bg-stone-100 p-1 text-[10px] font-bold">
+                <span
+                  className={`rounded-full px-2 py-0.5 transition ${
+                    step === 1 ? 'bg-ink text-white' : 'text-stone-500'
+                  }`}
+                >
+                  1
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 transition ${
+                    step === 2 ? 'bg-ink text-white' : 'text-stone-500'
+                  }`}
+                >
+                  2
+                </span>
+              </div>
+            )}
+            <button type="button" onClick={onClose} aria-label={t.close} className="icon-button h-9 w-9">
+              <X size={17} />
+            </button>
+          </div>
         </div>
 
+        {/* CONFIRMED SCREENS */}
         {confirmed ? (
           shouldHideQrUntilApproved ? (
-            <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:p-6">
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center">
               <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-emerald-100 text-emerald-700">
                 <CheckCircle2 size={28} />
               </div>
-
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <h3 className="font-display text-2xl font-medium text-ink">
-                  {lang === 'ar' ? 'تم استلام طلب حجزك ✅' : 'Booking Request Sent ✅'}
+                  {lang === 'ar' ? 'تم استلام طلبك' : 'Request Received'}
                 </h3>
-                <p className="mx-auto max-w-sm text-xs leading-5 text-stone-600 sm:text-sm">
+                <p className="mx-auto max-w-xs text-xs text-stone-500">
                   {confirmedDmChannel === 'whatsapp'
                     ? lang === 'ar'
-                      ? 'أرسلنا لك رسالة تأكيد الانتظار على واتساب الآن. فور مراجعة الإدارة والموافقة، سيصلك كود الدخول (QR) تلقائياً في نفس محادثة واتساب.'
-                      : 'We sent your pending confirmation message on WhatsApp. As soon as the studio approves your booking, your QR Check-In Pass will arrive automatically on WhatsApp.'
+                      ? 'سيصلك كود الـ QR على واتساب فور التأكيد'
+                      : 'QR Pass will arrive on WhatsApp once approved'
                     : lang === 'ar'
-                      ? 'أرسلنا لك رسالة تأكيد الانتظار في محادثة إنستغرام الآن. فور مراجعة الإدارة والموافقة، سيصلك كود الدخول (QR) تلقائياً في نفس الشات.'
-                      : 'We sent your pending confirmation message inside your Instagram chat. As soon as the studio approves your booking, your QR Check-In Pass will arrive automatically in DM.'}
+                      ? 'سيصلك كود الـ QR في رسائل إنستغرام فور التأكيد'
+                      : 'QR Pass will arrive in Instagram DM once approved'}
                 </p>
               </div>
-
-              <div className="rounded-xl border border-stone-200 bg-white p-4 text-start text-xs space-y-1.5">
-                <p className="font-semibold text-sm">{confirmed.serviceSummary}</p>
-                <p>
+              <div className="surface-card p-4 text-start text-xs space-y-1.5">
+                <p className="font-semibold text-sm text-ink">{confirmed.serviceSummary}</p>
+                <p className="text-stone-600 tabular-nums">
                   {confirmed.bookingDate} · {confirmed.startTime}–{confirmed.endTime}
                 </p>
                 {confirmed.staffMemberName && (
-                  <p>
-                    {t.specialistAssigned}: <b>{confirmed.staffMemberName}</b>{' '}
-                    {confirmed.staffAssignmentMode === 'auto' ? `(${t.autoMatchedTag})` : ''}
+                  <p className="text-stone-600">
+                    {t.specialistAssigned}: <b>{confirmed.staffMemberName}</b>
                   </p>
                 )}
-                <p>
-                  {t.total}: <b>{formatCurrency(confirmed.totalPrice, confirmed.currency)}</b> · {t.deposit}:{' '}
-                  <b>{formatCurrency(confirmed.depositRequired, confirmed.currency)}</b>
+                <p className="text-stone-600 tabular-nums">
+                  {t.total}: <b>{formatCurrency(confirmed.totalPrice, confirmed.currency)}</b>
+                  {confirmed.depositRequired > 0
+                    ? ` · ${t.deposit}: ${formatCurrency(confirmed.depositRequired, confirmed.currency)}`
+                    : ''}
                 </p>
               </div>
-
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-center space-y-1.5">
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center space-y-1">
                 <p className="inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-emerald-950">
-                  <span>{lang === 'ar' ? 'يمكنك إغلاق هذه الصفحة الآن' : 'You can close this page now'}</span>
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-emerald-300 bg-white text-emerald-900"
-                  >
+                  <span>{lang === 'ar' ? 'أغلق هذه الصفحة' : 'Close this page'}</span>
+                  <span className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-emerald-300 bg-white text-emerald-900">
                     <X size={12} />
                   </span>
                 </p>
-                <p className="text-xs leading-5 text-emerald-900">
+                <p className="text-xs text-emerald-900">
                   {confirmedDmChannel === 'whatsapp'
                     ? lang === 'ar'
-                      ? 'اضغط على علامة ✕ في أعلى الشاشة لإغلاق هذه الصفحة والعودة مباشرة إلى محادثة واتساب.'
-                      : 'Tap the ✕ at the top of your screen to close this page and return straight to WhatsApp.'
+                      ? 'اضغط ✕ للعودة إلى واتساب'
+                      : 'Tap ✕ to return to WhatsApp'
                     : lang === 'ar'
-                      ? 'اضغط على علامة ✕ في أعلى الشاشة لإغلاق هذه الصفحة والعودة مباشرة إلى محادثة إنستغرام.'
-                      : 'Tap the ✕ at the top of your screen to close this page and go straight back to your Instagram chat.'}
+                      ? 'اضغط ✕ للعودة إلى إنستغرام'
+                      : 'Tap ✕ to return to Instagram'}
                 </p>
               </div>
             </div>
           ) : (
-            <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:p-6">
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center">
               {igAutoQrQueued && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-medium text-emerald-950">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
                   {confirmedDmChannel === 'whatsapp'
                     ? lang === 'ar'
-                      ? '📩 تم ربط الحجز بمحادثة واتساب — سيصلك كود الـ QR تلقائياً في الرسائل ✅'
-                      : '📩 Linked to WhatsApp — your QR Check-In Pass is sent to your WhatsApp chat automatically ✅'
+                      ? 'QR سيصلك في واتساب أيضاً ✓'
+                      : 'QR also sent to WhatsApp ✓'
                     : lang === 'ar'
-                      ? '📩 تم ربط الحجز بحسابك على إنستغرام — سيصلك كود الـ QR تلقائياً في الرسائل ✅'
-                      : '📩 Linked to your Instagram DM — your QR Check-In Pass is sent to your DM automatically ✅'}
+                      ? 'QR سيصلك في الخاص أيضاً ✓'
+                      : 'QR also sent to Instagram DM ✓'}
                 </div>
               )}
-              <p className="text-sm text-stone-600">{t.pendingDepositMsg}</p>
               <div className="flex flex-col items-center gap-2.5">
                 <QrCodeBox value={confirmed.qrToken} size={172} />
-                <p className="font-mono text-[11px] text-stone-500">{confirmed.qrToken}</p>
+                <p className="font-mono text-[11px] text-stone-400">{confirmed.qrToken}</p>
                 <DownloadQrButton
                   value={confirmed.qrToken}
                   storeName={provider.name}
@@ -1305,20 +1604,21 @@ function BookingModal({
                 />
               </div>
               {isGuest && <GuestQrWarningFlag lang={lang} />}
-              <div className="rounded-xl border border-stone-200 bg-white p-4 text-left text-xs space-y-1.5">
-                <p className="font-semibold text-sm">{confirmed.serviceSummary}</p>
-                <p>
+              <div className="surface-card p-4 text-start text-xs space-y-1">
+                <p className="font-semibold text-sm text-ink">{confirmed.serviceSummary}</p>
+                <p className="text-stone-600 tabular-nums">
                   {confirmed.bookingDate} · {confirmed.startTime}–{confirmed.endTime}
                 </p>
                 {confirmed.staffMemberName && (
-                  <p>
-                    {t.specialistAssigned}: <b>{confirmed.staffMemberName}</b>{' '}
-                    {confirmed.staffAssignmentMode === 'auto' ? `(${t.autoMatchedTag})` : ''}
+                  <p className="text-stone-600">
+                    {t.specialistAssigned}: <b>{confirmed.staffMemberName}</b>
                   </p>
                 )}
-                <p>
-                  {t.total}: <b>{formatCurrency(confirmed.totalPrice, confirmed.currency)}</b> · {t.deposit}:{' '}
-                  <b>{formatCurrency(confirmed.depositRequired, confirmed.currency)}</b>
+                <p className="text-stone-600 tabular-nums">
+                  {t.total}: <b>{formatCurrency(confirmed.totalPrice, confirmed.currency)}</b>
+                  {confirmed.depositRequired > 0
+                    ? ` · ${t.deposit}: ${formatCurrency(confirmed.depositRequired, confirmed.currency)}`
+                    : ''}
                 </p>
               </div>
               <div className="grid gap-2">
@@ -1331,341 +1631,508 @@ function BookingModal({
                   rel="noreferrer"
                   className="primary-button w-full"
                 >
-                  {t.sendWhatsapp}
+                  <MessageCircle size={15} /> {t.sendWhatsapp}
                 </a>
                 <button
                   type="button"
                   onClick={() => navigate(`/check-in/${confirmed.qrToken}`)}
-                  className="rounded-[10px] border border-stone-200 bg-white py-2.5 text-sm font-medium text-ink"
+                  className="secondary-button w-full text-xs"
                 >
                   {t.viewPass}
                 </button>
-                <p className="text-[11px] text-stone-500">
-                  {isGuest
-                    ? lang === 'ar'
-                      ? 'احتفظ بصورة رمز الـ QR الآن — الحجز كضيف لا يظهر في تبويب حجوزاتي بعد إغلاق الصفحة.'
-                      : 'Keep your downloaded QR image safe — guest bookings cannot be recovered from My Bookings after closing this page.'
-                    : lang === 'ar'
-                      ? 'يمكنك عرض بطاقة الدخول أو إلغاء الحجز من صفحة البطاقة أو من تبويب حجوزاتي.'
-                      : 'You can view your QR pass or cancel this booking anytime from the pass page or My Bookings.'}
-                </p>
                 {isSignedIn && (
                   <button
                     type="button"
                     onClick={onOpenBookingsTab}
-                    className="rounded-[10px] border border-stone-200 bg-stone-50 py-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                    className="rounded-xl border border-stone-200 bg-stone-50 py-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
                   >
-                    {lang === 'ar' ? 'عرض في تبويب حجوزاتي' : 'Open in My Bookings tab'}
+                    {lang === 'ar' ? 'حجوزاتي' : 'My Bookings'}
                   </button>
                 )}
               </div>
             </div>
           )
-        ) : (
-          <form onSubmit={onSubmit} className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-5">
-
-            <div className="rounded-xl border border-stone-200 bg-white p-4 space-y-2">
-              {services.map((s) => (
-                <div key={s.id} className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium truncate">
-                    {s.title} ({formatDurationLabel(s.durationMinutes)})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onRemove(s.id)}
-                    className="rounded p-1 text-stone-400 hover:bg-rose-50 hover:text-rose-700"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ))}
-              {currencyLines.length > 1 && (
-                <div className="flex items-center gap-2 border-t border-stone-100 pt-2">
-                  <span className="text-xs text-stone-500">{t.currency}:</span>
-                  {currencyLines.map((line) => (
-                    <button
-                      key={line.currency}
-                      type="button"
-                      onClick={() => setCurrency(line.currency)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
-                        quote?.currency === line.currency ? 'bg-ink text-white' : 'bg-stone-100 text-stone-700'
-                      }`}
+        ) : step === 1 ? (
+          /* STEP 1: TIME, DAY & SPECIALIST */
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+              {/* Selected Services Chips */}
+              <div className="surface-card p-3.5 space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {services.map((s) => (
+                    <span
+                      key={s.id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-semibold text-ink"
                     >
-                      {line.currency}
-                    </button>
+                      <span>{s.title}</span>
+                      <span className="text-stone-400">{formatDurationLabel(s.durationMinutes)}</span>
+                      {services.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => onRemove(s.id)}
+                          aria-label={`Remove ${s.title}`}
+                          className="text-stone-400 hover:text-rose-700"
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </span>
                   ))}
                 </div>
-              )}
-              {quote && (
-                <div className="flex items-center justify-between border-t border-stone-100 pt-2 text-xs">
-                  <span>
-                    {t.total}: <b>{formatCurrency(quote.totalPrice, quote.currency)}</b>
-                  </span>
-                  <span>
-                    {t.deposit}: <b>{formatCurrency(quote.depositRequired, quote.currency)}</b>
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2 text-xs">
+                  {currencyLines.length > 1 ? (
+                    <div className="flex items-center gap-1">
+                      {currencyLines.map((line) => (
+                        <button
+                          key={line.currency}
+                          type="button"
+                          onClick={() => setCurrency(line.currency)}
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                            quote?.currency === line.currency ? 'bg-ink text-white' : 'bg-stone-100 text-stone-600'
+                          }`}
+                        >
+                          {line.currency}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-stone-500">
+                      {quote ? formatDurationLabel(quote.totalDurationMinutes) : ''}
+                    </span>
+                  )}
+                  {quote && (
+                    <span className="font-bold text-ink tabular-nums">
+                      {formatCurrency(quote.totalPrice, quote.currency)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Specialist Picker */}
+              {eligibleStaff.length > 0 && (
+                <div className="space-y-2">
+                  <p className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+                    <UserCheck size={13} /> {t.specialistLabel}
+                  </p>
+                  <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStaffId('any')}
+                      className={`flex shrink-0 items-center gap-2 rounded-2xl border px-3 py-2 text-xs font-semibold transition ${
+                        effectiveStaffId === 'any'
+                          ? 'border-ink bg-ink text-white'
+                          : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+                      }`}
+                    >
+                      <Sparkles size={13} />
+                      <span>{t.anyAvailableStaff}</span>
+                    </button>
+                    {eligibleStaff.map((member) => {
+                      const active = effectiveStaffId === member.id;
+                      return (
+                        <button
+                          key={member.id}
+                          type="button"
+                          onClick={() => setSelectedStaffId(member.id)}
+                          className={`flex shrink-0 items-center gap-2 rounded-2xl border px-3 py-2 text-xs font-semibold transition ${
+                            active
+                              ? 'border-ink bg-ink text-white'
+                              : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+                          }`}
+                        >
+                          {member.avatarUrl ? (
+                            <img
+                              src={member.avatarUrl}
+                              alt={member.displayName}
+                              className="h-5 w-5 rounded-full object-cover"
+                            />
+                          ) : (
+                            <span className="grid h-5 w-5 place-items-center rounded-full bg-stone-200 text-[10px] font-bold text-ink">
+                              {member.displayName.slice(0, 1).toUpperCase()}
+                            </span>
+                          )}
+                          <span>{member.displayName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
-            </div>
 
-            {eligibleStaff.length > 0 && (
-              <div>
-                <label className="field-label flex items-center gap-1.5">
-                  <UserCheck size={13} /> {t.specialistLabel}
-                </label>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedStaffId('any')}
-                    className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-start transition ${
-                      effectiveStaffId === 'any'
-                        ? 'border-ink bg-ink text-white'
-                        : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
-                    }`}
-                  >
-                    <Sparkles size={15} className="shrink-0" />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-semibold leading-tight">{t.anyAvailableStaff}</span>
-                      <span className="block truncate text-[10px] opacity-80">{t.anyAvailableHint}</span>
-                    </span>
-                  </button>
-                  {eligibleStaff.map((member) => {
-                    const active = effectiveStaffId === member.id;
+              {staffMismatch && (
+                <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
+                  {t.specialistIncompatibleError}
+                </p>
+              )}
+
+              {/* 14-Day Horizontal Date Strip + Date Picker */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+                    <CalendarDays size={13} /> {t.dateLabel}
+                  </span>
+                  <input
+                    type="date"
+                    min={todayYmd}
+                    value={date}
+                    onChange={(e) => e.target.value && setDate(e.target.value)}
+                    aria-label={t.dateLabel}
+                    className="h-8 rounded-lg border border-stone-200 bg-white px-2 text-[11px] font-medium text-ink tabular-nums"
+                  />
+                </div>
+                <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                  {quickDates.map((ymd) => {
+                    const chip = formatDayChip(ymd, lang);
+                    const open = isWorkingDayOpen(provider.workingDays, ymd);
+                    const active = ymd === date;
                     return (
                       <button
-                        key={member.id}
+                        key={ymd}
                         type="button"
-                        onClick={() => setSelectedStaffId(member.id)}
-                        className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-start transition ${
+                        onClick={() => {
+                          setDate(ymd);
+                          setError('');
+                        }}
+                        className={`flex min-w-[58px] shrink-0 flex-col items-center rounded-2xl border py-2.5 px-2 transition ${
                           active
-                            ? 'border-ink bg-ink text-white'
-                            : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+                            ? 'border-ink bg-ink text-white shadow-sm'
+                            : open
+                              ? 'border-stone-200 bg-white text-ink hover:border-stone-400'
+                              : 'border-stone-200 bg-stone-100/70 text-stone-400 opacity-70'
                         }`}
                       >
-                        {member.avatarUrl ? (
-                          <img
-                            src={member.avatarUrl}
-                            alt={member.displayName}
-                            className="h-7 w-7 shrink-0 rounded-full object-cover"
-                          />
-                        ) : (
-                          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-stone-100 text-[11px] font-bold text-ink">
-                            {member.displayName.slice(0, 1).toUpperCase()}
-                          </span>
-                        )}
-                        <span className="min-w-0">
-                          <span className="block truncate text-xs font-semibold leading-tight">
-                            {member.displayName}
-                          </span>
-                          <span className="block truncate text-[10px] opacity-75">
-                            {member.specialty || member.roleName}
-                          </span>
+                        <span className="text-[10px] font-semibold uppercase">{chip.dow}</span>
+                        <span className="mt-0.5 font-display text-lg font-medium leading-none tabular-nums">
+                          {chip.dayNum}
                         </span>
+                        <span className="mt-0.5 text-[10px] opacity-80">{chip.month}</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
-            )}
 
-            {staffMismatch && (
-              <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-900">
-                {t.specialistIncompatibleError}
-              </p>
-            )}
-
-            <div>
-              <label className="field-label">{t.dateLabel}</label>
-              <input
-                type="date"
-                min={localTodayYmd()}
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className="field-input"
-              />
-            </div>
-
-            <div>
-              <label className="field-label">{t.timeLabel}</label>
-              {isClosedDay ? (
-                <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">{t.closedDay}</p>
-              ) : slotsLoading ? (
-                <p className="text-xs text-stone-500">Loading slots…</p>
-              ) : slots.filter((s) => s.available).length === 0 ? (
-                <p className="rounded-xl bg-stone-100 p-3 text-xs text-stone-600">{t.noSlots}</p>
-              ) : (
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {slots
-                    .filter((s) => s.available)
-                    .map((slot) => (
-                      <button
-                        key={slot.startTime}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTime(slot.startTime);
-                          if (!slotTrackedRef.current) {
-                            slotTrackedRef.current = true;
-                            trackZahyaEvent({
-                              eventType: 'booking_datetime',
-                              stepName: 'booking_datetime',
-                              storeSlug: provider.slug,
-                              scope: 'store',
-                              targetLabel: `${date} ${slot.startTime}`,
-                            });
-                          }
-                        }}
-                        className={`min-h-11 rounded-lg border py-2 text-xs font-semibold tabular-nums transition ${
-                          selectedTime === slot.startTime
-                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                            : 'border-stone-200 bg-white text-ink hover:border-stone-400'
-                        }`}
-                      >
-                        {slot.startTime}
-                      </button>
+              {/* Time Slots */}
+              <div className="space-y-2">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+                  <Clock3 size={13} /> {t.timeLabel}
+                </p>
+                {isClosedDay ? (
+                  <p className="rounded-xl bg-amber-50 p-3 text-center text-xs font-medium text-amber-900">
+                    {t.closedDay}
+                  </p>
+                ) : slotsLoading ? (
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {[1, 2, 3, 4, 5, 6].map((i) => (
+                      <div key={i} className="h-11 animate-pulse rounded-xl bg-stone-200/70" />
                     ))}
-                </div>
-              )}
-            </div>
-
-            {provider.offersHomeService && (
-              <div>
-                <label className="field-label">{t.locationLabel}</label>
-                <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => setLocationMode('studio')}
-                    className={`rounded-lg border py-2 ${
-                      locationMode === 'studio' ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white'
-                    }`}
-                  >
-                    {t.studioOpt}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLocationMode('home')}
-                    className={`rounded-lg border py-2 ${
-                      locationMode === 'home' ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white'
-                    }`}
-                  >
-                    {t.homeOpt}
-                  </button>
-                </div>
-                {locationMode === 'home' && (
-                  <input
-                    required
-                    value={clientAddress}
-                    onChange={(e) => setClientAddress(e.target.value)}
-                    placeholder={t.addressLabel}
-                    className="field-input mt-2"
-                  />
+                  </div>
+                ) : slots.filter((s) => s.available).length === 0 ? (
+                  <p className="rounded-xl bg-stone-100 p-3 text-center text-xs text-stone-600">{t.noSlots}</p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {slots
+                      .filter((s) => s.available)
+                      .map((slot) => (
+                        <button
+                          key={slot.startTime}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTime(slot.startTime);
+                            setError('');
+                            if (!slotTrackedRef.current) {
+                              slotTrackedRef.current = true;
+                              trackZahyaEvent({
+                                eventType: 'booking_datetime',
+                                stepName: 'booking_datetime',
+                                storeSlug: provider.slug,
+                                scope: 'store',
+                                targetLabel: `${date} ${slot.startTime}`,
+                              });
+                            }
+                          }}
+                          className={`min-h-11 rounded-xl border text-xs font-semibold tabular-nums transition ${
+                            selectedTime === slot.startTime
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
+                              : 'border-stone-200 bg-white text-ink hover:border-stone-400'
+                          }`}
+                        >
+                          {slot.startTime}
+                        </button>
+                      ))}
+                  </div>
                 )}
               </div>
-            )}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="field-label">{t.nameLabel}</label>
-                <input
-                  required
-                  value={clientName}
-                  onChange={(e) => setClientName(e.target.value)}
-                  className="field-input"
-                />
-              </div>
-              <div>
-                <label className="field-label">{t.whatsappLabel}</label>
-                <input
-                  required
-                  value={clientWhatsapp}
-                  onChange={(e) => setClientWhatsapp(e.target.value)}
-                  placeholder="012..."
-                  className="field-input"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="field-label">{t.notesLabel}</label>
-              <input value={notes} onChange={(e) => setNotes(e.target.value)} className="field-input" />
-            </div>
-
-            {(provider.instapayHandle || provider.vodafoneCashNumber || provider.bankakAccount) && (
-              <div className="rounded-xl bg-stone-50 p-3 text-xs text-stone-700 space-y-1">
-                <p className="font-semibold">{t.payUsing}</p>
-                {provider.instapayHandle && <p>• InstaPay: {provider.instapayHandle}</p>}
-                {provider.vodafoneCashNumber && <p>• Vodafone Cash: {provider.vodafoneCashNumber}</p>}
-                {provider.bankakAccount && <p>• Bankak: {provider.bankakAccount}</p>}
-              </div>
-            )}
-
-            <div>
-              <label className="field-label">
-                {receiptRequired ? t.receiptRequiredLabel : t.receiptLabel}
-              </label>
-              <label
-                className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed bg-white px-4 py-3 text-xs font-medium text-stone-700 hover:bg-stone-50 ${
-                  receiptRequired && !receiptFile ? 'border-amber-400 bg-amber-50/30' : 'border-stone-300'
-                }`}
-              >
-                <Upload size={14} />
-                <span>{receiptFile ? receiptFile.name : 'Choose screenshot'}</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="sr-only"
-                  onChange={(e) => {
-                    const nextFile = e.target.files?.[0] ?? null;
-                    setReceiptFile(nextFile);
-                    setError('');
-                    if (nextFile) {
-                      trackZahyaEvent({
-                        eventType: 'booking_receipt',
-                        stepName: 'booking_receipt',
-                        storeSlug: provider.slug,
-                        scope: 'store',
-                        targetLabel: nextFile.name,
-                      });
-                    }
-                  }}
-                />
-              </label>
-            </div>
-
-            <div className="rounded-xl border border-stone-200 bg-stone-50/80 px-3 py-2 text-[11px] text-stone-600">
-              {isSignedIn ? (
-                <span>
-                  {lang === 'ar'
-                    ? `مسجل كـ ${user?.primaryEmailAddress?.emailAddress || user?.fullName || 'عميل'} — سيتم حفظ الحجز في حجوزاتي.`
-                    : `Signed in${user?.primaryEmailAddress?.emailAddress ? ` as ${user.primaryEmailAddress.emailAddress}` : ''} — saved automatically to My Bookings.`}
-                </span>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    {lang === 'ar'
-                      ? 'الحجز كضيف متاح، أو سجل دخولك لحفظ سجل الحجوزات ورموز QR:'
-                      : 'Guest booking works without an account, or sign in to save order history:'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openScopedSignIn()}
-                    className="font-semibold text-ink underline underline-offset-2"
-                  >
-                    {lang === 'ar' ? 'تسجيل الدخول' : 'Sign in (optional)'}
-                  </button>
-                </div>
+              {error && (
+                <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                  {error}
+                </p>
               )}
             </div>
 
-            {error && (
-              <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
-                {error}
-              </p>
-            )}
+            <div className="border-t border-stone-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                disabled={!selectedTime || !quote || staffMismatch}
+                onClick={() => {
+                  setError('');
+                  setStep(2);
+                }}
+                className="primary-button w-full justify-between px-5"
+              >
+                <span className="truncate text-xs font-semibold opacity-95 tabular-nums">
+                  {selectedTime ? `${formatShortDate(date, lang)} · ${selectedTime}` : t.timeLabel}
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-sm">
+                  {lang === 'ar' ? 'التالي' : 'Next'}
+                  <ArrowRight size={15} className="rtl:rotate-180" />
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* STEP 2: DETAILS, DEPOSIT & CONFIRM */
+          <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col">
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+              {/* Appointment Summary Bar */}
+              <div className="surface-card flex items-center justify-between gap-2 p-3 text-xs">
+                <div className="min-w-0">
+                  <p className="font-semibold text-ink tabular-nums">
+                    {formatShortDate(date, lang)} · {selectedTime}
+                  </p>
+                  <p className="truncate text-[11px] text-stone-500">
+                    {quote?.titlesSummary}
+                    {pickedStaffObj ? ` · ${pickedStaffObj.displayName}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="shrink-0 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-stone-100"
+                >
+                  {lang === 'ar' ? 'تغيير' : 'Edit'}
+                </button>
+              </div>
 
-            <button type="submit" disabled={submitting || !quote || staffMismatch} className="primary-button w-full">
-              {submitting ? t.submitting : t.confirmBtn}
-            </button>
+              {/* Studio / Home Switcher */}
+              {provider.offersHomeService && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setLocationMode('studio')}
+                      className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl border transition ${
+                        locationMode === 'studio'
+                          ? 'border-ink bg-ink text-white'
+                          : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+                      }`}
+                    >
+                      <MapPin size={14} /> {t.studioOpt}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLocationMode('home')}
+                      className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl border transition ${
+                        locationMode === 'home'
+                          ? 'border-ink bg-ink text-white'
+                          : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+                      }`}
+                    >
+                      <Home size={14} /> {t.homeOpt}
+                    </button>
+                  </div>
+                  {locationMode === 'home' && (
+                    <input
+                      required
+                      value={clientAddress}
+                      onChange={(e) => setClientAddress(e.target.value)}
+                      placeholder={t.addressLabel}
+                      className="field-input"
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* Name & WhatsApp */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="field-label">{t.nameLabel}</label>
+                  <input
+                    required
+                    value={clientName}
+                    onChange={(e) => setClientName(e.target.value)}
+                    placeholder={lang === 'ar' ? 'الاسم' : 'Full name'}
+                    className="field-input"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">{t.whatsappLabel}</label>
+                  <input
+                    required
+                    type="tel"
+                    value={clientWhatsapp}
+                    onChange={(e) => setClientWhatsapp(e.target.value)}
+                    placeholder="012..."
+                    className="field-input"
+                  />
+                </div>
+              </div>
+
+              {/* Collapsible Note */}
+              {showNoteInput || notes ? (
+                <div>
+                  <label className="field-label">{t.notesLabel}</label>
+                  <input
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder={lang === 'ar' ? 'أي طلب خاص…' : 'Any special request…'}
+                    className="field-input"
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowNoteInput(true)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-stone-500 hover:text-ink"
+                >
+                  <Plus size={13} /> {lang === 'ar' ? 'إضافة ملاحظة' : 'Add note'}
+                </button>
+              )}
+
+              {/* Deposit Payment Handles & Receipt Upload */}
+              {quote && quote.depositRequired > 0 && (
+                <div className="surface-card p-3.5 space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-ink">{t.deposit}</span>
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-bold text-amber-950 tabular-nums">
+                      {formatCurrency(quote.depositRequired, quote.currency)}
+                    </span>
+                  </div>
+
+                  {paymentHandles.length > 0 && (
+                    <div className="space-y-1.5">
+                      {paymentHandles.map((item) => (
+                        <div
+                          key={item.key}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-semibold uppercase text-stone-400">{item.label}</span>
+                            <p className="truncate font-mono font-semibold text-ink">{item.value}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyPaymentHandle(item.key, item.value)}
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-semibold text-ink hover:bg-stone-100"
+                          >
+                            {copiedHandle === item.key ? (
+                              <>
+                                <Check size={12} className="text-emerald-600" /> {t.copied}
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={12} /> {lang === 'ar' ? 'نسخ' : 'Copy'}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <label
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl border border-dashed p-3 text-xs font-medium transition hover:bg-stone-50 ${
+                      receiptRequired && !receiptFile
+                        ? 'border-amber-400 bg-amber-50/40 text-amber-950'
+                        : 'border-stone-300 bg-white text-stone-700'
+                    }`}
+                  >
+                    {receiptPreviewUrl ? (
+                      <img
+                        src={receiptPreviewUrl}
+                        alt="Receipt preview"
+                        className="h-12 w-12 shrink-0 rounded-lg border border-stone-200 object-cover"
+                      />
+                    ) : (
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-stone-100 text-stone-600">
+                        <Upload size={16} />
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-semibold text-ink">
+                        {receiptFile ? receiptFile.name : receiptRequired ? t.receiptRequiredLabel : t.receiptLabel}
+                      </span>
+                      {receiptFile && (
+                        <span className="text-[10px] text-emerald-700 font-semibold">
+                          {lang === 'ar' ? 'اضغط لتغيير الصورة' : 'Tap to replace'}
+                        </span>
+                      )}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const nextFile = e.target.files?.[0] ?? null;
+                        setReceiptFile(nextFile);
+                        setError('');
+                        if (nextFile) {
+                          trackZahyaEvent({
+                            eventType: 'booking_receipt',
+                            stepName: 'booking_receipt',
+                            storeSlug: provider.slug,
+                            scope: 'store',
+                            targetLabel: nextFile.name,
+                          });
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* Compact Auth Line */}
+              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-stone-500">
+                {isSignedIn ? (
+                  <span className="truncate">
+                    ✓ {user?.primaryEmailAddress?.emailAddress || user?.fullName || (lang === 'ar' ? 'مسجل' : 'Signed in')}
+                  </span>
+                ) : (
+                  <>
+                    <span>{lang === 'ar' ? 'احفظ تذكرتك في حسابك' : 'Save QR in My Bookings'}</span>
+                    <button
+                      type="button"
+                      onClick={() => openScopedSignIn()}
+                      className="shrink-0 font-semibold text-ink underline underline-offset-2"
+                    >
+                      {lang === 'ar' ? 'دخول' : 'Sign in'}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {error && (
+                <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                  {error}
+                </p>
+              )}
+            </div>
+
+            <div className="border-t border-stone-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <button
+                type="submit"
+                disabled={submitting || !quote || staffMismatch}
+                className="primary-button w-full justify-between px-5"
+              >
+                <span className="text-sm">{submitting ? t.submitting : t.confirmBtn}</span>
+                {quote && (
+                  <span className="rounded-lg bg-white/20 px-2 py-0.5 text-xs font-bold tabular-nums">
+                    {formatCurrency(quote.totalPrice, quote.currency)}
+                  </span>
+                )}
+              </button>
+            </div>
           </form>
         )}
       </aside>

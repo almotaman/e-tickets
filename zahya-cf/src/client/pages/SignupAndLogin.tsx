@@ -108,10 +108,7 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
           <ScopedUserMenu />
         </div>
 
-        <h1 className="mt-3 font-display text-3xl font-medium">Create your free booking page</h1>
-        <p className="mt-1.5 text-sm text-stone-600">
-          Set up services, clickable lookbook photos, AI assistant access, and live slot bookings in 1 minute.
-        </p>
+        <h1 className="mt-3 font-display text-3xl font-medium">Create your booking page</h1>
 
         {!isLoaded || checking ? (
           <div className="mt-6 h-64 animate-pulse rounded-2xl bg-stone-100" />
@@ -276,9 +273,6 @@ export function AdminLoginPage({ navigate }: { navigate: (to: string) => void })
         </div>
 
         <h1 className="mt-3 font-display text-3xl font-medium">Business Login</h1>
-        <p className="mt-1.5 text-sm text-stone-600">
-          Manage your services, photos, client bookings, and AI assistant connection.
-        </p>
 
         {!isLoaded || checking ? (
           <div className="mt-6 h-64 animate-pulse rounded-2xl bg-stone-100" />

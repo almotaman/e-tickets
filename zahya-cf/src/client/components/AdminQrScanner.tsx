@@ -99,62 +99,38 @@ export function CheckedInQueuePanel({
   }
 
   return (
-    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-950">
-          <CheckCircle2 size={15} className="text-emerald-700 shrink-0" />
-          <span>Checked-In Queue ({bookings.length})</span>
-        </div>
-        <span className="text-[11px] text-emerald-900/80">
-          Clients stay queued here until marked completed
-        </span>
+    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+      <div className="flex items-center gap-2 text-xs font-bold text-emerald-950">
+        <CheckCircle2 size={14} className="shrink-0 text-emerald-700" />
+        <span>Checked-In ({bookings.length})</span>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         {bookings.map((bk, idx) => {
           const isHighlighted = Boolean(highlightBookingId && highlightBookingId === bk.id);
           const isCompleting = completingId === bk.id;
           return (
             <div
               key={bk.id}
-              className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border bg-white px-3 py-2.5 text-xs shadow-xs ${
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white px-3 py-2 text-xs ${
                 isHighlighted ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-emerald-100'
               }`}
             >
-              <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex min-w-0 items-center gap-2.5">
                 <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-emerald-100 text-[11px] font-bold text-emerald-900 tabular-nums">
                   {idx + 1}
                 </span>
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onSelectBooking?.(bk.id)}
-                      className="font-semibold text-ink hover:underline text-left"
-                    >
-                      {bk.clientName || 'Client'}
-                    </button>
-                    {bk.igUsername && (
-                      <span className="font-mono text-[10px] text-indigo-700">{bk.igUsername}</span>
-                    )}
-                    {isHighlighted && (
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                        Just scanned
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-[11.5px] font-medium text-stone-700 truncate">
-                    {bk.serviceSummary}
-                  </p>
-                  <p className="text-[11px] text-stone-500 tabular-nums">
-                    {bk.bookingDate} ({bk.startTime}–{bk.endTime})
+                  <button
+                    type="button"
+                    onClick={() => onSelectBooking?.(bk.id)}
+                    className="truncate font-semibold text-ink hover:underline"
+                  >
+                    {bk.clientName || 'Client'}
+                  </button>
+                  <p className="truncate text-[11px] text-stone-500 tabular-nums">
+                    {bk.serviceSummary} · {bk.startTime}–{bk.endTime}
                     {bk.staffMemberName ? ` · ${bk.staffMemberName}` : ''}
-                    {' · Deposit '}
-                    {formatCurrency(bk.depositRequired, bk.currency)} (
-                    <b className={bk.depositStatus === 'verified' ? 'text-emerald-700' : 'text-amber-700'}>
-                      {bk.depositStatus}
-                    </b>
-                    )
                   </p>
                 </div>
               </div>
@@ -164,9 +140,9 @@ export function CheckedInQueuePanel({
                   type="button"
                   disabled={Boolean(completingId)}
                   onClick={() => void handleComplete(bk.id)}
-                  className="shrink-0 rounded-lg bg-indigo-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+                  className="shrink-0 rounded-xl bg-ink px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
                 >
-                  {isCompleting ? 'Completing…' : 'Mark Completed & Free Slot'}
+                  {isCompleting ? 'Saving…' : 'Complete'}
                 </button>
               )}
             </div>

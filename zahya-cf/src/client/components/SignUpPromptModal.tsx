@@ -91,51 +91,28 @@ export function SignUpPromptModal({
         </button>
 
         <div className="pe-8">
-          <p className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-semibold text-stone-700">
-            <Sparkles size={12} />
-            {providerName
-              ? isAr
-                ? `${providerName} · زاهية`
-                : `${providerName} · Zahya`
-              : isAr
-                ? 'حساب زاهية المجاني'
-                : 'Free Zahya Account'}
-          </p>
           <h2
             id="signup-prompt-heading"
-            className="mt-2.5 font-display text-2xl font-medium leading-snug text-ink"
+            className="font-display text-2xl font-medium leading-snug text-ink"
           >
             {providerName
               ? isAr
                 ? `احفظ حجوزاتك في ${providerName}`
-                : `Create your free account to book ${providerName}`
+                : `Save your bookings`
               : isAr
-                ? 'سجّل حسابك المجاني على زاهية'
-                : 'Create your free Zahya account'}
+                ? 'حساب زاهية المجاني'
+                : 'Free Zahya account'}
           </h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-stone-600 sm:text-sm">
-            {isAr
-              ? 'أنشئ حساباً في ثوانٍ لحفظ تذاكر الـ QR الخاصة بك، متابعة مواعيدك، وإعادة الحجز بسرعة بدون فقدان أي حجز.'
-              : 'Sign up in seconds so you never lose a booking QR pass, can check My Bookings anytime, and check out faster.'}
-          </p>
         </div>
 
-        <ul className="mt-4 space-y-2 rounded-xl border border-stone-200 bg-stone-50/80 p-3 text-xs text-stone-700">
-          <li className="flex items-center gap-2">
-            <Ticket size={14} className="shrink-0 text-stone-500" />
-            <span>
-              {isAr
-                ? 'حفظ تلقائي لجميع بطاقات الـ QR في تبويب حجوزاتي'
-                : 'All QR passes & receipts saved in My Bookings'}
-            </span>
+        <ul className="mt-4 space-y-2 rounded-2xl border border-stone-200 bg-stone-50/80 p-3.5 text-xs font-medium text-stone-700">
+          <li className="flex items-center gap-2.5">
+            <Ticket size={15} className="shrink-0 text-stone-500" />
+            <span>{isAr ? 'حفظ رموز الـ QR تلقائياً' : 'All QR passes saved in one place'}</span>
           </li>
-          <li className="flex items-center gap-2">
-            <ShieldCheck size={14} className="shrink-0 text-stone-500" />
-            <span>
-              {isAr
-                ? 'تعديل أو إلغاء وإعادة تفعيل الحجز بسهولة'
-                : 'Manage, cancel, or check in with one tap'}
-            </span>
+          <li className="flex items-center gap-2.5">
+            <ShieldCheck size={15} className="shrink-0 text-stone-500" />
+            <span>{isAr ? 'إدارة وإلغاء بضغطة واحدة' : 'Manage or reschedule in one tap'}</span>
           </li>
         </ul>
 

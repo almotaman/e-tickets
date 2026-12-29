@@ -11,6 +11,7 @@ import {
   Inbox,
   Link2,
   LogOut,
+  MoreHorizontal,
   Pencil,
   Plus,
   Scissors,
@@ -51,7 +52,7 @@ import {
   resolvePortfolioLinkedServices,
 } from '../../shared/portfolioLinks.ts';
 import { formatCurrency, formatDurationLabel, getServicePriceLines, parseCurrencyMode } from '../../shared/pricing.ts';
-import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../../shared/proPlan.ts';
+import { isProviderProActive } from '../../shared/proPlan.ts';
 import type {
   Booking,
   CurrencyMode,
@@ -77,6 +78,41 @@ type Tab =
   | 'ai'
   | 'settings';
 type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+const ACCENT_PRESETS = ['#8b5e68', '#1c1917', '#0f766e', '#4f46e5', '#b45309', '#be185d'];
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="flex w-full items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-stone-50/70 px-4 py-3 text-start transition hover:bg-stone-100/70"
+    >
+      <span className="text-sm font-semibold text-ink">{label}</span>
+      <span
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+          checked ? 'bg-ink' : 'bg-stone-300'
+        }`}
+      >
+        <span
+          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+            checked ? 'translate-x-6' : 'translate-x-1'
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
 
 export function AdminDashboard({ navigate }: { navigate: (to: string) => void }) {
   const { isLoaded, isSignedIn, getToken, signOutScope, user } = useScopedAuth();
@@ -180,6 +216,19 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     [getToken],
   );
 
+  const switchAdminTab = useCallback((nextTab: Tab) => {
+    setTab(nextTab);
+    try {
+      const url = new URL(window.location.href);
+      if (nextTab === 'bookings') url.searchParams.delete('tab');
+      else url.searchParams.set('tab', nextTab);
+      window.history.replaceState({}, '', url.pathname + url.search);
+    } catch {
+      // Ignore history errors.
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!isLoaded) return;
@@ -240,8 +289,8 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             for (const b of added) seenBookingIdsRef.current.add(b.id);
             setNotice(
               added.length === 1
-                ? `New booking from ${added[0].clientName} (${added[0].bookingDate} ${added[0].startTime})`
-                : `${added.length} new bookings received!`,
+                ? `New booking: ${added[0].clientName} (${added[0].startTime})`
+                : `${added.length} new bookings`,
             );
           }
         }
@@ -314,7 +363,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
 
   useEffect(() => {
     if (igCallback || waCallback) {
-      setNotice(waCallback ? 'WhatsApp Business connected successfully!' : 'Instagram connected successfully!');
+      setNotice(waCallback ? 'WhatsApp connected!' : 'Instagram connected!');
       const url = new URL(window.location.href);
       for (const k of ['ig', 'wa', 'profileId', 'accountId', 'username', 'status']) {
         url.searchParams.delete(k);
@@ -325,13 +374,11 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
 
   useEffect(() => {
     if (!notice) return;
-    const t = window.setTimeout(() => setNotice(''), 4500);
+    const t = window.setTimeout(() => setNotice(''), 4000);
     return () => window.clearTimeout(t);
   }, [notice]);
 
-  const activeBookingsCount = bookings.filter(
-    (b) => b.bookingStatus !== 'cancelled' && b.bookingStatus !== 'completed',
-  ).length;
+  const pendingReviewCount = bookings.filter((b) => b.bookingStatus === 'pending').length;
 
   const can = useCallback(
     (perm: StorePermission): boolean => {
@@ -342,38 +389,46 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     [access],
   );
 
-  const availableTabs = useMemo(() => {
-    const crmLabel = crmNeedsHumanCount > 0 ? `CRM (${crmNeedsHumanCount})` : 'CRM';
-    const items: Array<[Tab, string, typeof CalendarDays]> = [];
-    if (can('view_schedule') || can('manage_bookings')) {
-      items.push(['bookings', `Schedule (${activeBookingsCount})`, CalendarDays]);
-    }
-    items.push(['crm', crmLabel, Inbox]);
-    if (can('manage_settings')) {
-      items.push(['analytics', 'Analytics', BarChart3]);
-    }
+  const catalogTabs = useMemo(() => {
+    const items: Array<{ id: Tab; label: string; count: number; Icon: typeof Scissors }> = [];
     if (can('manage_services')) {
-      items.push(['services', `Services (${services.length})`, Scissors]);
-      items.push(['offers', `Offers (${offers.length})`, Gift]);
+      items.push({ id: 'services', label: 'Services', count: services.length, Icon: Scissors });
+      items.push({ id: 'offers', label: 'Offers', count: offers.length, Icon: Gift });
     }
     if (can('manage_portfolio')) {
-      items.push(['portfolio', `Photos (${portfolio.length})`, Images]);
-    }
-    if (can('manage_team')) {
-      items.push(['team', `Team (${team.length})`, Users]);
-    }
-    if (can('manage_settings')) {
-      items.push(['ai', 'Connect AI', Bot]);
-      items.push(['settings', 'Settings', Settings]);
+      items.push({ id: 'portfolio', label: 'Lookbook', count: portfolio.length, Icon: Images });
     }
     return items;
-  }, [activeBookingsCount, can, crmNeedsHumanCount, offers.length, portfolio.length, services.length, team.length]);
+  }, [can, offers.length, portfolio.length, services.length]);
+
+  const moreTabs = useMemo(() => {
+    const items: Array<{ id: Tab; label: string; Icon: typeof Users }> = [];
+    if (can('manage_team')) items.push({ id: 'team', label: 'Team', Icon: Users });
+    if (can('manage_settings')) {
+      items.push({ id: 'ai', label: 'Connect AI', Icon: Bot });
+      items.push({ id: 'settings', label: 'Settings', Icon: Settings });
+    }
+    return items;
+  }, [can]);
+
+  const allAllowedTabIds = useMemo(() => {
+    const ids: Tab[] = [];
+    if (can('view_schedule') || can('manage_bookings')) ids.push('bookings');
+    ids.push('crm');
+    if (can('manage_settings')) ids.push('analytics');
+    for (const c of catalogTabs) ids.push(c.id);
+    for (const m of moreTabs) ids.push(m.id);
+    return ids;
+  }, [can, catalogTabs, moreTabs]);
 
   useEffect(() => {
-    if (availableTabs.length > 0 && !availableTabs.some(([id]) => id === tab)) {
-      setTab(availableTabs[0][0]);
+    if (allAllowedTabIds.length > 0 && !allAllowedTabIds.includes(tab)) {
+      setTab(allAllowedTabIds[0]);
     }
-  }, [availableTabs, tab]);
+  }, [allAllowedTabIds, tab]);
+
+  const isCatalogTab = tab === 'services' || tab === 'offers' || tab === 'portfolio';
+  const isMoreTab = tab === 'team' || tab === 'ai' || tab === 'settings';
 
   function broadcastLiveChange() {
     if (typeof BroadcastChannel === 'undefined') return;
@@ -415,7 +470,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   if (noStoreForClerk || !provider) {
     return (
       <main className="grid min-h-screen place-items-center bg-paper px-5 py-10 text-ink">
-        <div className="w-full max-w-lg rounded-2xl border border-stone-200 bg-white p-6 shadow-sm sm:p-8 space-y-5">
+        <div className="w-full max-w-md space-y-5 rounded-3xl border border-stone-200 bg-white p-7 shadow-sm">
           <div className="flex items-center justify-between">
             <a
               href="/"
@@ -423,33 +478,31 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 e.preventDefault();
                 navigate('/');
               }}
-              className="text-xs font-medium text-stone-500 hover:text-ink"
+              className="text-xs font-semibold text-stone-500 hover:text-ink"
             >
-              ← Back to Zahya
+              ← Zahya
             </a>
             <ScopedUserMenu />
           </div>
           <div>
-            <h1 className="font-display text-3xl font-medium">No studio linked yet</h1>
-            <p className="mt-1.5 text-sm text-stone-600">
-              Signed in as <b>{user?.primaryEmailAddress?.emailAddress || 'Clerk account'}</b>. Only store owners can open a store admin dashboard.
-            </p>
+            <h1 className="font-display text-2xl font-medium">No studio linked</h1>
+            <p className="mt-1 text-xs text-stone-500">{user?.primaryEmailAddress?.emailAddress || ''}</p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid gap-2">
             <button type="button" onClick={() => navigate('/signup')} className="primary-button bg-ink text-xs">
-              <Store size={14} /> Create booking page
+              <Store size={14} /> Create Studio
             </button>
             <button
               type="button"
               onClick={() => navigate('/my-bookings')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 px-4 py-2 text-xs font-semibold text-ink hover:bg-stone-50"
+              className="secondary-button text-xs"
             >
-              <Ticket size={14} /> Open My Bookings (Customer)
+              <Ticket size={14} /> My Bookings
             </button>
             <button
               type="button"
               onClick={() => void logout()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 px-4 py-2 text-xs font-medium text-stone-600 hover:bg-stone-50"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-stone-200 text-xs font-medium text-stone-600 hover:bg-stone-50"
             >
               <LogOut size={13} /> Sign out
             </button>
@@ -469,7 +522,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(data.error || 'Could not assign staff.');
-      setNotice('Specialist assignment updated!');
+      setNotice('Specialist updated!');
       broadcastLiveChange();
       await load({ silent: true });
     } catch (err) {
@@ -489,14 +542,14 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       if (!res.ok) throw new Error(data.error || 'Could not update booking.');
       const msg =
         action === 'complete'
-          ? 'Marked completed & removed from schedule — time slot is now free!'
+          ? 'Completed & slot freed'
           : action === 'cancel'
-            ? 'Booking cancelled & slot freed — kept for 48h in case you reactivate it.'
+            ? 'Cancelled (kept 48h)'
             : action === 'reactivate'
-              ? 'Booking reactivated and placed back on the schedule!'
+              ? 'Booking reactivated'
               : action === 'delete'
-                ? 'Cancelled booking permanently deleted.'
-                : 'Booking updated!';
+                ? 'Deleted'
+                : 'Booking updated';
       setNotice(msg);
       broadcastLiveChange();
       await load({ silent: true });
@@ -514,7 +567,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(data.error || 'Could not resume AI replies.');
       setDmHandoffs((cur) => cur.filter((h) => h.id !== threadId));
-      setNotice('AI DM booking assistant resumed for this thread!');
+      setNotice('AI resumed');
       broadcastLiveChange();
       await load({ silent: true });
     } catch (err) {
@@ -539,7 +592,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       if (!res.ok) {
         return {
           ok: false,
-          error: data.error || `Failed to send DM reply (${res.status}).`,
+          error: data.error || `Failed to send DM (${res.status}).`,
         };
       }
       if (data.thread) {
@@ -551,7 +604,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Network error sending Instagram DM.',
+        error: err instanceof Error ? err.message : 'Network error.',
       };
     }
   }
@@ -578,7 +631,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           conflicts: data.conflicts ?? [],
         };
       }
-      setNotice('Manual booking added to your calendar!');
+      setNotice('Booking added!');
       broadcastLiveChange();
       await load({ silent: true });
       return {
@@ -589,7 +642,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Network error creating manual booking.',
+        error: err instanceof Error ? err.message : 'Network error.',
       };
     }
   }
@@ -610,7 +663,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
         setError(msg);
         return { ok: false, booking: data.booking, error: msg };
       }
-      setNotice(`Checked in ${data.booking?.clientName || 'client'}!`);
+      setNotice(`Checked in ${data.booking?.clientName || 'client'}`);
       broadcastLiveChange();
       await load({ silent: true });
       return { ok: true, booking: data.booking };
@@ -622,14 +675,177 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   }
 
   const publicUrl = `${window.location.origin}/${provider.slug}`;
+  const isPro = isProviderProActive(provider);
+  const canSchedule = can('view_schedule') || can('manage_bookings');
+  const canAnalytics = can('manage_settings');
+
+  const navButtonClass = (active: boolean) =>
+    `flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${
+      active ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:bg-stone-100 hover:text-ink'
+    }`;
 
   return (
-    <main className="min-h-screen bg-paper text-ink pb-16">
-      <header className="border-b border-stone-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8">
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen bg-paper text-ink lg:flex">
+      {/* DESKTOP LEFT SIDEBAR */}
+      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:justify-between lg:border-e lg:border-stone-200 lg:bg-white lg:p-4">
+        <div className="space-y-5 overflow-y-auto">
+          {/* Brand Block */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-2.5 px-1">
+              <span
+                className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-xl font-display text-lg text-white shadow-sm"
+                style={{ backgroundColor: provider.accentColor || '#8b5e68' }}
+              >
+                {provider.logoUrl ? (
+                  <img src={provider.logoUrl} alt={provider.name} className="h-full w-full object-cover" />
+                ) : (
+                  provider.name.charAt(0).toUpperCase()
+                )}
+              </span>
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate font-display text-base font-medium leading-tight text-ink">
+                  {provider.name}
+                </h1>
+                <p className="truncate text-[11px] text-stone-400">
+                  {access && !access.isOwner ? access.roleName : email}
+                </p>
+              </div>
+            </div>
+
+            {can('manage_settings') && (
+              <button
+                type="button"
+                onClick={() => navigate('/admin/upgrade')}
+                className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-bold transition ${
+                  isPro
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                }`}
+              >
+                <Crown size={12} />
+                {isPro ? 'Zahya Pro' : 'Upgrade to Pro'}
+              </button>
+            )}
+          </div>
+
+          {/* Primary Nav */}
+          <nav className="space-y-1" aria-label="Admin navigation">
+            {canSchedule && (
+              <button type="button" onClick={() => switchAdminTab('bookings')} className={navButtonClass(tab === 'bookings')}>
+                <span className="flex items-center gap-2.5">
+                  <CalendarDays size={17} /> Schedule
+                </span>
+                {pendingReviewCount > 0 && (
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${tab === 'bookings' ? 'bg-amber-400 text-amber-950' : 'bg-amber-100 text-amber-900'}`}>
+                    {pendingReviewCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button type="button" onClick={() => switchAdminTab('crm')} className={navButtonClass(tab === 'crm')}>
+              <span className="flex items-center gap-2.5">
+                <Inbox size={17} /> CRM
+              </span>
+              {crmNeedsHumanCount > 0 && (
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${tab === 'crm' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-800'}`}>
+                  {crmNeedsHumanCount}
+                </span>
+              )}
+            </button>
+
+            {catalogTabs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => switchAdminTab(isCatalogTab ? tab : catalogTabs[0].id)}
+                className={navButtonClass(isCatalogTab)}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Scissors size={17} /> Catalog
+                </span>
+              </button>
+            )}
+
+            {canAnalytics && (
+              <button type="button" onClick={() => switchAdminTab('analytics')} className={navButtonClass(tab === 'analytics')}>
+                <span className="flex items-center gap-2.5">
+                  <BarChart3 size={17} /> Analytics
+                </span>
+              </button>
+            )}
+
+            {moreTabs.length > 0 && (
+              <div className="my-3 border-t border-stone-100 pt-3 space-y-1">
+                {moreTabs.map(({ id, label, Icon }) => (
+                  <button key={id} type="button" onClick={() => switchAdminTab(id)} className={navButtonClass(tab === id)}>
+                    <span className="flex items-center gap-2.5">
+                      <Icon size={17} /> {label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </nav>
+        </div>
+
+        {/* Sidebar Footer */}
+        <div className="space-y-2 border-t border-stone-100 pt-3">
+          {isSuperadmin && (
+            <button
+              type="button"
+              onClick={() => navigate('/superadmin')}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              <ShieldCheck size={14} /> Superadmin
+            </button>
+          )}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(publicUrl);
+                setCopiedLink(true);
+                setTimeout(() => setCopiedLink(false), 1800);
+              }}
+              className="inline-flex h-9 items-center justify-center gap-1 rounded-xl border border-stone-200 bg-stone-50 text-xs font-semibold text-ink hover:bg-stone-100"
+            >
+              {copiedLink ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+              {copiedLink ? 'Copied' : 'Link'}
+            </button>
+            <a
+              href={`/${provider.slug}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center justify-center gap-1 rounded-xl bg-ink text-xs font-semibold text-white hover:bg-stone-800"
+            >
+              Store <ExternalLink size={12} />
+            </a>
+          </div>
+          <div className="flex items-center justify-between px-1 pt-1">
+            <div className="flex items-center gap-2">
+              <ThemeButton />
+              <ScopedUserMenu />
+            </div>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              aria-label="Sign out"
+              title="Sign out"
+              className="grid h-9 w-9 place-items-center rounded-xl border border-stone-200 text-stone-500 hover:bg-stone-50 hover:text-ink"
+            >
+              <LogOut size={15} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* MAIN CONTENT AREA */}
+      <div className="min-w-0 flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-12">
+        {/* MOBILE TOP BAR */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-stone-200/80 bg-white/95 px-3.5 backdrop-blur-xl lg:hidden">
+          <div className="flex min-w-0 items-center gap-2">
             <span
-              className="grid h-10 w-10 place-items-center overflow-hidden rounded-xl font-display text-lg text-white"
+              className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-lg font-display text-sm text-white"
               style={{ backgroundColor: provider.accentColor || '#8b5e68' }}
             >
               {provider.logoUrl ? (
@@ -638,56 +854,23 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 provider.name.charAt(0).toUpperCase()
               )}
             </span>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-xl font-medium">{provider.name}</h1>
-                {access && !access.isOwner && (
-                  <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[10px] font-bold text-stone-700">
-                    {access.roleName}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-stone-500">{email}</p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <ThemeButton />
-            <ScopedUserMenu />
-            {isSuperadmin && (
+            <span className="truncate font-display text-base font-medium">{provider.name}</span>
+            {can('manage_settings') && (
               <button
                 type="button"
-                onClick={() => navigate('/superadmin')}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                onClick={() => navigate('/admin/upgrade')}
+                aria-label="Pro Plan"
+                className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-bold ${
+                  isPro
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-amber-300 bg-amber-50 text-amber-950'
+                }`}
               >
-                <ShieldCheck size={13} /> Superadmin
+                <Crown size={10} /> {isPro ? 'Pro' : 'Free'}
               </button>
             )}
-            {can('manage_settings') && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => navigate('/admin/upgrade')}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold ${
-                    isProviderProActive(provider)
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                  }`}
-                >
-                  <Crown size={13} />
-                  {isProviderProActive(provider)
-                    ? 'Pro Active'
-                    : `Upgrade Pro (${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP)`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('ai')}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 text-xs font-medium hover:bg-stone-100"
-                >
-                  <Bot size={13} /> Connect AI
-                </button>
-              </>
-            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -695,233 +878,357 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 setCopiedLink(true);
                 setTimeout(() => setCopiedLink(false), 1800);
               }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 text-xs font-medium hover:bg-stone-100"
+              aria-label="Copy store link"
+              className="grid h-9 w-9 place-items-center rounded-xl border border-stone-200 bg-stone-50 text-ink"
             >
-              {copiedLink ? <Check size={13} /> : <Copy size={13} />}
-              {copiedLink ? 'Copied link' : 'Copy store link'}
+              {copiedLink ? <Check size={15} className="text-emerald-600" /> : <Copy size={15} />}
             </button>
             <a
               href={`/${provider.slug}`}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink px-3.5 text-xs font-medium text-white hover:bg-stone-800"
+              aria-label="View store"
+              className="grid h-9 w-9 place-items-center rounded-xl bg-ink text-white"
             >
-              View store <ExternalLink size={12} />
+              <ExternalLink size={15} />
             </a>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 px-3 text-xs font-medium text-stone-600 hover:bg-stone-50"
-            >
-              <LogOut size={13} /> Sign out
-            </button>
+            <ThemeButton />
+            <ScopedUserMenu />
           </div>
-        </div>
+        </header>
 
-        <div className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 sm:px-8">
-          {availableTabs.map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-4 py-3 text-xs font-semibold transition-colors ${
-                tab === id
-                  ? 'border-ink text-ink'
-                  : 'border-transparent text-stone-500 hover:text-ink'
-              }`}
-            >
-              <Icon size={14} /> {label}
-            </button>
-          ))}
-        </div>
-      </header>
+        <main className="mx-auto max-w-6xl space-y-5 px-3.5 pt-4 sm:px-6 lg:px-8 lg:pt-6">
+          {allAllowedTabIds.length === 0 && (
+            <div className="surface-card p-8 text-center text-sm text-stone-600">
+              No tabs enabled for {access?.roleName || 'your role'}.
+            </div>
+          )}
 
-      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-8">
-        {availableTabs.length === 0 && (
-          <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-600">
-            Your team profile ({access?.roleName || 'Staff'}) has no admin tabs enabled right now. Ask your store owner to grant permissions in Team &amp; Roles.
-          </div>
-        )}
+          {/* UNIFIED CATALOG SWITCHER */}
+          {isCatalogTab && catalogTabs.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex w-full rounded-2xl border border-stone-200 bg-white p-1 sm:w-auto">
+                {catalogTabs.map(({ id, label, count, Icon }) => {
+                  const active = tab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => switchAdminTab(id)}
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-initial ${
+                        active ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
+                      }`}
+                    >
+                      <Icon size={14} />
+                      <span>{label}</span>
+                      <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'}`}>
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-        {tab === 'bookings' && (can('view_schedule') || can('manage_bookings')) && (
-          <AdminScheduleCalendar
-            provider={provider}
-            bookings={bookings}
-            services={[...offers, ...services]}
-            staffMembers={team}
-            dmHandoffs={dmHandoffs}
-            canManageBookings={can('manage_bookings')}
-            syncStatus={{ syncing, lastSyncedAt }}
-            onManualRefresh={() => void load({ silent: true })}
-            onMutateBooking={mutateBooking}
-            onCreateManualBooking={createManualBooking}
-            onAssignStaff={assignBookingStaff}
-            onResumeDmHandoff={resumeDmHandoff}
-            onSendDmHandoffReply={sendDmHandoffReply}
-            onRedeemQr={redeemQrToken}
-            externalManualPrefill={externalManualPrefill}
-            onOpenCrmInbox={() => {
-              setCrmSubTab('inbox');
-              setTab('crm');
-            }}
-          />
-        )}
+          {/* MOBILE "MORE" SUB-SWITCHER */}
+          {isMoreTab && (
+            <div className="space-y-2 lg:hidden">
+              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-0.5">
+                {moreTabs.map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => switchAdminTab(id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                      tab === id ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white text-stone-700'
+                    }`}
+                  >
+                    <Icon size={13} /> {label}
+                  </button>
+                ))}
+                {isSuperadmin && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/superadmin')}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900"
+                  >
+                    <ShieldCheck size={13} /> Superadmin
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-stone-600"
+                >
+                  <LogOut size={13} /> Sign out
+                </button>
+              </div>
+            </div>
+          )}
 
-        {tab === 'crm' && (
-          <AdminCrmTab
-            provider={provider}
-            services={services}
-            offers={offers}
-            teamMembers={team}
-            canManageSettings={can('manage_settings')}
-            canManageBookings={can('manage_bookings')}
-            syncPulseKey={syncPulseKey}
-            initialSubTab={crmSubTab}
-            initialPlatform={crmPlatform}
-            igCallback={igCallback}
-            waCallback={waCallback}
-            igSyncQuery={igSyncQuery}
-            igRuleDraft={igRuleDraft}
-            onClearIgRuleDraft={() => setIgRuleDraft(null)}
-            onOpenUpgrade={(feature) =>
-              navigate(feature ? `/admin/upgrade?feature=${encodeURIComponent(feature)}` : '/admin/upgrade')
-            }
-            adminFetch={adminFetch}
-            onMutateBooking={mutateBooking}
-            onBookFromCrm={(prefill) => {
-              setExternalManualPrefill({ ...prefill, nonce: Date.now() });
-              setTab('bookings');
-            }}
-            onSaved={async (msg) => {
-              setIgCallback(false);
-              setWaCallback(false);
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-            onNeedsHumanCountChange={setCrmNeedsHumanCount}
-          />
-        )}
+          {tab === 'bookings' && canSchedule && (
+            <AdminScheduleCalendar
+              provider={provider}
+              bookings={bookings}
+              services={[...offers, ...services]}
+              staffMembers={team}
+              dmHandoffs={dmHandoffs}
+              canManageBookings={can('manage_bookings')}
+              syncStatus={{ syncing, lastSyncedAt }}
+              onManualRefresh={() => void load({ silent: true })}
+              onMutateBooking={mutateBooking}
+              onCreateManualBooking={createManualBooking}
+              onAssignStaff={assignBookingStaff}
+              onResumeDmHandoff={resumeDmHandoff}
+              onSendDmHandoffReply={sendDmHandoffReply}
+              onRedeemQr={redeemQrToken}
+              externalManualPrefill={externalManualPrefill}
+              onOpenCrmInbox={() => {
+                setCrmSubTab('inbox');
+                switchAdminTab('crm');
+              }}
+            />
+          )}
 
-        {tab === 'analytics' && can('manage_settings') && (
-          <AdminAnalyticsTab
-            provider={provider}
-            isPro={isProviderProActive(provider)}
-            adminFetch={adminFetch}
-            onOpenUpgrade={() => navigate('/admin/upgrade?feature=analytics')}
-            onSaved={async (msg) => {
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-          />
-        )}
+          {tab === 'crm' && (
+            <AdminCrmTab
+              provider={provider}
+              services={services}
+              offers={offers}
+              teamMembers={team}
+              canManageSettings={can('manage_settings')}
+              canManageBookings={can('manage_bookings')}
+              syncPulseKey={syncPulseKey}
+              initialSubTab={crmSubTab}
+              initialPlatform={crmPlatform}
+              igCallback={igCallback}
+              waCallback={waCallback}
+              igSyncQuery={igSyncQuery}
+              igRuleDraft={igRuleDraft}
+              onClearIgRuleDraft={() => setIgRuleDraft(null)}
+              onOpenUpgrade={(feature) =>
+                navigate(feature ? `/admin/upgrade?feature=${encodeURIComponent(feature)}` : '/admin/upgrade')
+              }
+              adminFetch={adminFetch}
+              onMutateBooking={mutateBooking}
+              onBookFromCrm={(prefill) => {
+                setExternalManualPrefill({ ...prefill, nonce: Date.now() });
+                switchAdminTab('bookings');
+              }}
+              onSaved={async (msg) => {
+                setIgCallback(false);
+                setWaCallback(false);
+                setNotice(msg);
+                broadcastLiveChange();
+                await load({ silent: true });
+              }}
+              onError={setError}
+              onNeedsHumanCountChange={setCrmNeedsHumanCount}
+            />
+          )}
 
-        {tab === 'services' && can('manage_services') && (
-          <ServicesTab
-            provider={provider}
-            services={services}
-            staffMembers={team.filter((m) => m.isStaff && m.isActive)}
-            adminFetch={adminFetch}
-            uploadMedia={uploadMediaFile}
-            onSaved={async (msg) => {
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-          />
-        )}
+          {tab === 'analytics' && canAnalytics && (
+            <AdminAnalyticsTab
+              provider={provider}
+              isPro={isPro}
+              adminFetch={adminFetch}
+              onOpenUpgrade={() => navigate('/admin/upgrade?feature=analytics')}
+              onSaved={async (msg) => {
+                setNotice(msg);
+                broadcastLiveChange();
+                await load({ silent: true });
+              }}
+              onError={setError}
+            />
+          )}
 
-        {tab === 'offers' && can('manage_services') && (
-          <AdminOffersTab
-            provider={provider}
-            offers={offers}
-            services={services}
-            staffMembers={team.filter((m) => m.isStaff && m.isActive)}
-            adminFetch={adminFetch}
-            uploadMedia={uploadMediaFile}
-            onSaved={async (msg) => {
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-            onLaunchIgPromo={(offer, triggerType) => {
-              setIgRuleDraft({ offer, triggerType, nonce: Date.now() });
-              setCrmSubTab('automation');
-              setCrmPlatform('instagram');
-              setTab('crm');
-            }}
-          />
-        )}
+          {tab === 'services' && can('manage_services') && (
+            <ServicesTab
+              provider={provider}
+              services={services}
+              staffMembers={team.filter((m) => m.isStaff && m.isActive)}
+              adminFetch={adminFetch}
+              uploadMedia={uploadMediaFile}
+              onSaved={async (msg) => {
+                setNotice(msg);
+                broadcastLiveChange();
+                await load({ silent: true });
+              }}
+              onError={setError}
+            />
+          )}
 
-        {tab === 'portfolio' && can('manage_portfolio') && (
-          <PortfolioTab
-            provider={provider}
-            services={[...services, ...offers]}
-            portfolio={portfolio}
-            adminFetch={adminFetch}
-            uploadMedia={uploadMediaFile}
-            onSaved={async (msg) => {
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-          />
-        )}
+          {tab === 'offers' && can('manage_services') && (
+            <AdminOffersTab
+              provider={provider}
+              offers={offers}
+              services={services}
+              staffMembers={team.filter((m) => m.isStaff && m.isActive)}
+              adminFetch={adminFetch}
+              uploadMedia={uploadMediaFile}
+              onSaved={async (msg) => {
+                setNotice(msg);
+                broadcastLiveChange();
+                await load({ silent: true });
+              }}
+              onError={setError}
+              onLaunchIgPromo={(offer, triggerType) => {
+                setIgRuleDraft({ offer, triggerType, nonce: Date.now() });
+                setCrmSubTab('automation');
+                setCrmPlatform('instagram');
+                switchAdminTab('crm');
+              }}
+            />
+          )}
 
-        {tab === 'team' && can('manage_team') && (
-          <AdminTeamTab
-            storeName={provider.name}
-            roles={roles}
-            team={team}
-            adminFetch={adminFetch}
-            uploadMedia={uploadMediaFile}
-            onSaved={async (msg) => {
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-          />
-        )}
+          {tab === 'portfolio' && can('manage_portfolio') && (
+            <PortfolioTab
+              provider={provider}
+              services={[...services, ...offers]}
+              portfolio={portfolio}
+              adminFetch={adminFetch}
+              uploadMedia={uploadMediaFile}
+              onSaved={async (msg) => {
+                setNotice(msg);
+                broadcastLiveChange();
+                await load({ silent: true });
+              }}
+              onError={setError}
+            />
+          )}
 
-        {tab === 'ai' && can('manage_settings') && (
-          <AiConnectPanel
-            storeName={provider.name}
-            mcpUrl={
-              window.location.hostname === 'zahya.tech'
-                ? 'https://www.zahya.tech/mcp'
-                : `${window.location.origin}/mcp`
-            }
-          />
-        )}
+          {tab === 'team' && can('manage_team') && (
+            <AdminTeamTab
+              storeName={provider.name}
+              roles={roles}
+              team={team}
+              adminFetch={adminFetch}
+              uploadMedia={uploadMediaFile}
+              onSaved={async (msg) => {
+                setNotice(msg);
+                broadcastLiveChange();
+                await load({ silent: true });
+              }}
+              onError={setError}
+            />
+          )}
 
-        {tab === 'settings' && can('manage_settings') && (
-          <SettingsTab
-            provider={provider}
-            adminFetch={adminFetch}
-            uploadMedia={uploadMediaFile}
-            onSaved={async (msg) => {
-              setNotice(msg);
-              broadcastLiveChange();
-              await load({ silent: true });
-            }}
-            onError={setError}
-          />
-        )}
+          {tab === 'ai' && can('manage_settings') && (
+            <AiConnectPanel
+              storeName={provider.name}
+              mcpUrl={
+                window.location.hostname === 'zahya.tech'
+                  ? 'https://www.zahya.tech/mcp'
+                  : `${window.location.origin}/mcp`
+              }
+            />
+          )}
+
+          {tab === 'settings' && can('manage_settings') && (
+            <SettingsTab
+              provider={provider}
+              adminFetch={adminFetch}
+              uploadMedia={uploadMediaFile}
+              onSaved={async (msg) => {
+                setNotice(msg);
+                broadcastLiveChange();
+                await load({ silent: true });
+              }}
+              onError={setError}
+            />
+          )}
+        </main>
       </div>
 
+      {/* MOBILE BOTTOM TAB BAR */}
+      <nav
+        aria-label="Mobile admin navigation"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-stone-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
+      >
+        <div className="mx-auto flex h-16 max-w-md items-center justify-around px-1">
+          {canSchedule && (
+            <button
+              type="button"
+              onClick={() => switchAdminTab('bookings')}
+              className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
+                tab === 'bookings' ? 'text-ink' : 'text-stone-400'
+              }`}
+            >
+              <CalendarDays size={20} strokeWidth={tab === 'bookings' ? 2.4 : 1.8} />
+              <span>Schedule</span>
+              {pendingReviewCount > 0 && (
+                <span className="absolute top-0.5 end-[24%] grid h-4 min-w-[16px] place-items-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
+                  {pendingReviewCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => switchAdminTab('crm')}
+            className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
+              tab === 'crm' ? 'text-ink' : 'text-stone-400'
+            }`}
+          >
+            <Inbox size={20} strokeWidth={tab === 'crm' ? 2.4 : 1.8} />
+            <span>CRM</span>
+            {crmNeedsHumanCount > 0 && (
+              <span className="absolute top-0.5 end-[24%] grid h-4 min-w-[16px] place-items-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                {crmNeedsHumanCount}
+              </span>
+            )}
+          </button>
+
+          {catalogTabs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => switchAdminTab(isCatalogTab ? tab : catalogTabs[0].id)}
+              className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
+                isCatalogTab ? 'text-ink' : 'text-stone-400'
+              }`}
+            >
+              <Scissors size={20} strokeWidth={isCatalogTab ? 2.4 : 1.8} />
+              <span>Catalog</span>
+            </button>
+          )}
+
+          {canAnalytics && (
+            <button
+              type="button"
+              onClick={() => switchAdminTab('analytics')}
+              className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
+                tab === 'analytics' ? 'text-ink' : 'text-stone-400'
+              }`}
+            >
+              <BarChart3 size={20} strokeWidth={tab === 'analytics' ? 2.4 : 1.8} />
+              <span>Stats</span>
+            </button>
+          )}
+
+          {moreTabs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => switchAdminTab(isMoreTab ? tab : moreTabs[moreTabs.length - 1].id)}
+              className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
+                isMoreTab ? 'text-ink' : 'text-stone-400'
+              }`}
+            >
+              <MoreHorizontal size={20} strokeWidth={isMoreTab ? 2.4 : 1.8} />
+              <span>More</span>
+            </button>
+          )}
+        </div>
+      </nav>
+
+      {/* TOASTS */}
       {(notice || error) && (
-        <div className="fixed bottom-5 end-5 z-50 flex w-[min(26rem,calc(100vw-2.5rem))] flex-col gap-2">
+        <div className="fixed bottom-20 end-4 z-50 flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2 lg:bottom-5 lg:end-5">
           {error && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-950 shadow-lg"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-950 shadow-lg"
             >
               <span className="flex-1">{error}</span>
               <button type="button" onClick={() => setError('')} aria-label="Dismiss error">
@@ -932,7 +1239,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           {notice && (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-950 shadow-lg"
+              className="flex items-start gap-2.5 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-950 shadow-lg"
             >
               <Check size={15} className="mt-0.5 shrink-0 text-emerald-700" />
               <span className="flex-1">{notice}</span>
@@ -943,7 +1250,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           )}
         </div>
       )}
-    </main>
+    </div>
   );
 }
 
@@ -1065,26 +1372,26 @@ function ServicesTab({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isActive: !svc.isActive }),
     });
-    await onSaved(svc.isActive ? 'Service paused.' : 'Service activated.');
+    await onSaved(svc.isActive ? 'Service paused' : 'Service active');
   }
 
   async function remove(svc: Service) {
     await adminFetch(`/api/admin/services/${encodeURIComponent(svc.id)}`, { method: 'DELETE' });
-    await onSaved('Service deleted.');
+    await onSaved('Service deleted');
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="font-display text-2xl">Services Menu</h2>
-        <button type="button" onClick={openNew} className="primary-button bg-ink text-xs">
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-display text-2xl font-medium">Services</h2>
+        <button type="button" onClick={openNew} className="primary-button min-h-10 bg-ink px-4 text-xs">
           <Plus size={15} /> Add Service
         </button>
       </div>
 
       {showForm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setShowForm(false)}
@@ -1092,24 +1399,19 @@ function ServicesTab({
           <form
             onSubmit={save}
             onClick={(e) => e.stopPropagation()}
-            className="grid max-h-[90vh] w-full max-w-2xl gap-4 overflow-y-auto rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl sm:grid-cols-2 sm:p-6"
+            className="grid max-h-[92vh] w-full max-w-2xl gap-4 overflow-y-auto rounded-t-3xl border border-stone-200 bg-white p-5 shadow-2xl sm:grid-cols-2 sm:rounded-3xl sm:p-6"
           >
             <div className="flex items-center justify-between gap-3 border-b border-stone-100 pb-3 sm:col-span-2">
-              <h3 className="font-display text-2xl font-medium">
-                {editing ? `Edit: ${editing.title}` : 'Add Service'}
+              <h3 className="font-display text-xl font-medium">
+                {editing ? editing.title : 'New Service'}
               </h3>
-              <button
-                type="button"
-                onClick={() => setShowForm(false)}
-                className="rounded-lg border border-stone-200 p-1.5 text-stone-600 hover:bg-stone-100"
-                aria-label="Close"
-              >
+              <button type="button" onClick={() => setShowForm(false)} className="icon-button h-9 w-9" aria-label="Close">
                 <X size={16} />
               </button>
             </div>
 
             <div>
-              <label className="field-label">Service Title</label>
+              <label className="field-label">Title</label>
               <input required value={title} onChange={(e) => setTitle(e.target.value)} className="field-input" />
             </div>
             <div>
@@ -1118,12 +1420,11 @@ function ServicesTab({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="field-label">Currencies for this service</label>
+              <label className="field-label">Currencies</label>
               <CurrencyPicker
                 value={currencyMode}
                 onChange={setCurrencyMode}
                 extraSuggestedCodes={parseCurrencyMode(provider.currencyMode)}
-                helperText="Toggle currencies or add any world/custom currency code for this service."
               />
             </div>
 
@@ -1145,7 +1446,7 @@ function ServicesTab({
             ))}
 
             <div>
-              <label className="field-label">Duration (minutes)</label>
+              <label className="field-label">Duration (min)</label>
               <input
                 type="number"
                 min="15"
@@ -1155,9 +1456,7 @@ function ServicesTab({
               />
             </div>
             <div>
-              <label className="field-label">
-                Deposit Amount ({activeServiceCurrencies[0] || 'EGP'} · 0 = store {provider.depositPercent}%)
-              </label>
+              <label className="field-label">Deposit ({activeServiceCurrencies[0] || 'EGP'} · 0 = {provider.depositPercent}%)</label>
               <input
                 type="number"
                 min="0"
@@ -1174,25 +1473,20 @@ function ServicesTab({
             </div>
 
             {staffMembers.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 sm:col-span-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="field-label mb-0">Staff for this service</label>
+              <div className="space-y-2 sm:col-span-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="field-label mb-0">Assigned Staff</label>
                   <button
                     type="button"
                     onClick={() => setStaffIds([])}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
-                      staffIds.length === 0
-                        ? 'border-ink bg-ink text-white'
-                        : 'border-stone-200 bg-white text-stone-700'
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                      staffIds.length === 0 ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white text-stone-700'
                     }`}
                   >
-                    All active staff ({staffMembers.length})
+                    All ({staffMembers.length})
                   </button>
                 </div>
-                <p className="text-[11px] text-stone-500">
-                  Leave &ldquo;All active staff&rdquo; selected so any available specialist can perform it, or pick specific specialists below.
-                </p>
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex flex-wrap gap-1.5">
                   {staffMembers.map((member) => {
                     const selected = staffIds.includes(member.id);
                     return (
@@ -1204,10 +1498,8 @@ function ServicesTab({
                             cur.includes(member.id) ? cur.filter((x) => x !== member.id) : [...cur, member.id],
                           )
                         }
-                        className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                          selected
-                            ? 'border-ink bg-ink text-white'
-                            : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+                        className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold ${
+                          selected ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white text-stone-700'
                         }`}
                       >
                         {selected && <Check size={12} />}
@@ -1224,12 +1516,12 @@ function ServicesTab({
                 <img
                   src={imageUrl}
                   alt={title || 'Service'}
-                  className="h-12 w-12 shrink-0 rounded-lg border border-stone-200 bg-stone-50 object-contain"
+                  className="h-12 w-12 shrink-0 rounded-xl border border-stone-200 object-cover"
                 />
               )}
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-stone-200 px-3 py-2 text-xs font-medium">
+              <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-stone-200 px-3.5 text-xs font-semibold hover:bg-stone-50">
                 <Upload size={13} />
-                <span>{uploading ? 'Uploading…' : 'Upload image'}</span>
+                <span>{uploading ? 'Uploading…' : 'Upload Photo'}</span>
                 <input
                   type="file"
                   accept="image/*"
@@ -1248,20 +1540,16 @@ function ServicesTab({
               <input
                 value={imageUrl}
                 onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="Or paste image URL…"
+                placeholder="Image URL…"
                 className="field-input flex-1 text-xs"
               />
             </div>
 
             <div className="flex gap-2 border-t border-stone-100 pt-3 sm:col-span-2">
-              <button type="submit" disabled={saving || uploading} className="primary-button bg-ink">
+              <button type="submit" disabled={saving || uploading} className="primary-button flex-1 bg-ink sm:flex-initial">
                 {saving ? 'Saving…' : 'Save Service'}
               </button>
-              <button
-                type="button"
-                onClick={() => setShowForm(false)}
-                className="rounded-[10px] border border-stone-200 px-4 text-sm font-medium hover:bg-stone-50"
-              >
+              <button type="button" onClick={() => setShowForm(false)} className="secondary-button">
                 Cancel
               </button>
             </div>
@@ -1269,63 +1557,74 @@ function ServicesTab({
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {services.map((svc) => (
-          <article key={svc.id} className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-4">
-            <div>
-              {svc.imageUrl && (
-                <img
-                  src={svc.imageUrl}
-                  alt={svc.title}
-                  className="mb-3 aspect-[1.4/1] w-full rounded-xl bg-stone-50 object-contain p-1"
-                />
-              )}
-              <span className="rounded bg-stone-100 px-2 py-0.5 text-[11px] font-medium">{svc.category}</span>
-              <h3 className="mt-1.5 font-display text-lg">{svc.title}</h3>
-              <p className="mt-1 text-xs text-stone-500">
-                {formatDurationLabel(svc.durationMinutes)} ·{' '}
-                {getServicePriceLines(provider, svc)
-                  .map((l) => formatCurrency(l.amount, l.currency))
-                  .join(' / ')}
-              </p>
-              {staffMembers.length > 0 && (
-                <p className="mt-1 text-[11px] text-stone-500">
-                  Staff:{' '}
-                  {svc.staffIds?.length > 0
-                    ? staffMembers
-                        .filter((m) => svc.staffIds.includes(m.id))
-                        .map((m) => m.displayName)
-                        .join(', ') || 'None selected'
-                    : `All active (${staffMembers.length})`}
-                </p>
-              )}
-            </div>
-            <div className="mt-4 flex gap-2 border-t border-stone-100 pt-3">
-              <button
-                type="button"
-                onClick={() => openEdit(svc)}
-                className="flex-1 rounded-lg border border-stone-200 py-1.5 text-xs font-medium hover:bg-stone-50"
-              >
-                <Pencil size={12} className="inline me-1" /> Edit
-              </button>
-              <button
-                type="button"
-                onClick={() => void toggleActive(svc)}
-                className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium"
-              >
-                {svc.isActive ? 'Pause' : 'Activate'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void remove(svc)}
-                className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs text-rose-700 hover:bg-rose-50"
-              >
-                <Trash2 size={13} />
-              </button>
-            </div>
-          </article>
-        ))}
-      </div>
+      {services.length === 0 ? (
+        <div className="surface-card p-10 text-center space-y-3">
+          <Scissors size={28} className="mx-auto text-stone-300" />
+          <p className="text-sm font-semibold text-ink">No services yet</p>
+          <button type="button" onClick={openNew} className="primary-button bg-ink text-xs">
+            <Plus size={14} /> Add Service
+          </button>
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {services.map((svc) => (
+            <article key={svc.id} className="surface-card flex flex-col justify-between overflow-hidden">
+              <div>
+                <div className="relative aspect-[16/10] w-full overflow-hidden bg-stone-100">
+                  {svc.imageUrl ? (
+                    <img src={svc.imageUrl} alt={svc.title} className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="grid h-full place-items-center text-xs font-semibold uppercase tracking-wide text-stone-400">
+                      {svc.category}
+                    </div>
+                  )}
+                  <span
+                    className={`absolute top-2.5 end-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold backdrop-blur-sm ${
+                      svc.isActive ? 'bg-emerald-600/90 text-white' : 'bg-stone-800/80 text-white'
+                    }`}
+                  >
+                    {svc.isActive ? 'Active' : 'Paused'}
+                  </span>
+                </div>
+                <div className="p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-stone-400">{svc.category}</p>
+                  <h3 className="mt-0.5 font-display text-lg font-medium text-ink">{svc.title}</h3>
+                  <p className="mt-1 text-xs font-semibold text-stone-600 tabular-nums">
+                    {formatDurationLabel(svc.durationMinutes)} ·{' '}
+                    {getServicePriceLines(provider, svc)
+                      .map((l) => formatCurrency(l.amount, l.currency))
+                      .join(' / ')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex gap-2 border-t border-stone-100 px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => openEdit(svc)}
+                  className="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-xl border border-stone-200 text-xs font-semibold hover:bg-stone-50"
+                >
+                  <Pencil size={12} /> Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleActive(svc)}
+                  className="h-9 rounded-xl border border-stone-200 px-3 text-xs font-semibold hover:bg-stone-50"
+                >
+                  {svc.isActive ? 'Pause' : 'Resume'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void remove(svc)}
+                  aria-label="Delete service"
+                  className="grid h-9 w-9 place-items-center rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1347,6 +1646,7 @@ function PortfolioTab({
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
 }) {
+  const [showModal, setShowModal] = useState(false);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState(provider.serviceCategories[0] || 'General');
   const [imageUrl, setImageUrl] = useState('');
@@ -1378,6 +1678,7 @@ function PortfolioTab({
       setImageUrl('');
       setFeatured(false);
       setLinkedIds([]);
+      setShowModal(false);
       await onSaved('Photo added!');
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Save failed.');
@@ -1394,186 +1695,235 @@ function PortfolioTab({
     });
     if (res.ok) {
       setEditId(null);
-      await onSaved('Photo links updated!');
+      await onSaved('Links updated!');
     }
   }
 
   return (
-    <div className="space-y-6">
-      <form onSubmit={addPhoto} className="grid gap-4 rounded-2xl border border-dashed border-stone-300 bg-white p-5 sm:grid-cols-2">
-        <h2 className="font-display text-xl sm:col-span-2">Add Lookbook Photo</h2>
-        <div>
-          <label className="field-label">Photo Name</label>
-          <input required value={title} onChange={(e) => setTitle(e.target.value)} className="field-input" />
-        </div>
-        <div>
-          <label className="field-label">Category</label>
-          <input required value={category} onChange={(e) => setCategory(e.target.value)} className="field-input" />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-ink px-4 py-2 text-xs font-medium text-white">
-            <Upload size={13} />
-            <span>{uploading ? 'Uploading…' : 'Upload Photo'}</span>
-            <input
-              type="file"
-              accept="image/*"
-              className="sr-only"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                setUploading(true);
-                void uploadMedia(file)
-                  .then(setImageUrl)
-                  .catch((err: unknown) => onError(err instanceof Error ? err.message : 'Upload failed'))
-                  .finally(() => setUploading(false));
-              }}
-            />
-          </label>
-          <input
-            required
-            value={imageUrl}
-            onChange={(e) => setImageUrl(e.target.value)}
-            placeholder="Or paste image URL…"
-            className="field-input flex-1 text-xs"
-          />
-        </div>
-
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 sm:col-span-2">
-          <p className="flex items-center gap-1.5 text-xs font-semibold text-stone-800">
-            <Link2 size={13} className="text-emerald-700" /> Link services to this photo (optional — tap photo to book)
-          </p>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            {services.map((s) => {
-              const on = linkedIds.includes(s.id);
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() =>
-                    setLinkedIds((cur) => (cur.includes(s.id) ? cur.filter((x) => x !== s.id) : [...cur, s.id]))
-                  }
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                    on ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white text-stone-700'
-                  }`}
-                >
-                  {on && <Check size={11} className="inline me-1" />}
-                  {s.title}
-                </button>
-              );
-            })}
-          </div>
-          {hasDisjointPortfolioCurrencies(provider, selectedServiceObjs) && (
-            <p className="mt-2 text-xs text-amber-800">
-              Warning: selected services do not share a common currency.
-            </p>
-          )}
-        </div>
-
-        <label className="flex items-center gap-2 text-xs sm:col-span-2">
-          <input type="checkbox" checked={featured} onChange={(e) => setFeatured(e.target.checked)} />
-          Show this photo first
-        </label>
-
-        <button type="submit" disabled={saving || uploading} className="primary-button bg-ink sm:col-span-2">
-          {saving ? 'Adding…' : 'Add Photo'}
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-display text-2xl font-medium">Lookbook</h2>
+        <button type="button" onClick={() => setShowModal(true)} className="primary-button min-h-10 bg-ink px-4 text-xs">
+          <Plus size={15} /> Add Photo
         </button>
-      </form>
+      </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {portfolio.map((item) => {
-          const linked = resolvePortfolioLinkedServices(item, services, true);
-          return (
-            <article key={item.id} className="overflow-hidden rounded-2xl border border-stone-200 bg-white">
-              <img src={item.imageUrl} alt={item.title} className="aspect-square w-full object-cover" />
-              <div className="p-4 space-y-2">
-                <span className="rounded bg-stone-100 px-2 py-0.5 text-[11px] font-medium">{item.category}</span>
-                <h3 className="font-display text-lg">{item.title}</h3>
-                {linked.length > 0 ? (
-                  <p className="inline-flex flex-wrap items-center gap-1 rounded bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-900">
-                    <Link2 size={11} /> Click-to-book: {linked.map((s) => s.title).join(' + ')}
-                  </p>
-                ) : (
-                  <p className="text-[11px] text-stone-500">View only (no linked service)</p>
+      {showModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setShowModal(false)}
+        >
+          <form
+            onSubmit={addPhoto}
+            onClick={(e) => e.stopPropagation()}
+            className="grid max-h-[92vh] w-full max-w-lg gap-4 overflow-y-auto rounded-t-3xl border border-stone-200 bg-white p-5 shadow-2xl sm:rounded-3xl sm:p-6"
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <h3 className="font-display text-xl font-medium">Add Photo</h3>
+              <button type="button" onClick={() => setShowModal(false)} className="icon-button h-9 w-9" aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="field-label">Title</label>
+                <input required value={title} onChange={(e) => setTitle(e.target.value)} className="field-input" />
+              </div>
+              <div>
+                <label className="field-label">Category</label>
+                <input required value={category} onChange={(e) => setCategory(e.target.value)} className="field-input" />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {imageUrl && (
+                <img src={imageUrl} alt={title || 'Preview'} className="h-14 w-14 shrink-0 rounded-xl border border-stone-200 object-cover" />
+              )}
+              <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-ink px-4 text-xs font-semibold text-white">
+                <Upload size={13} />
+                <span>{uploading ? 'Uploading…' : 'Upload'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploading(true);
+                    void uploadMedia(file)
+                      .then(setImageUrl)
+                      .catch((err: unknown) => onError(err instanceof Error ? err.message : 'Upload failed'))
+                      .finally(() => setUploading(false));
+                  }}
+                />
+              </label>
+              <input
+                required
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                placeholder="Image URL…"
+                className="field-input flex-1 text-xs"
+              />
+            </div>
+
+            {services.length > 0 && (
+              <div className="space-y-2">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+                  <Link2 size={13} className="text-emerald-700" /> Tap-to-book services
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {services.map((s) => {
+                    const on = linkedIds.includes(s.id);
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() =>
+                          setLinkedIds((cur) => (cur.includes(s.id) ? cur.filter((x) => x !== s.id) : [...cur, s.id]))
+                        }
+                        className={`rounded-full border px-3 py-1 text-xs font-semibold ${
+                          on ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white text-stone-700'
+                        }`}
+                      >
+                        {on && <Check size={11} className="inline me-1" />}
+                        {s.title}
+                      </button>
+                    );
+                  })}
+                </div>
+                {hasDisjointPortfolioCurrencies(provider, selectedServiceObjs) && (
+                  <p className="text-[11px] font-semibold text-amber-800">Mixed currencies selected</p>
                 )}
+              </div>
+            )}
 
-                <div className="flex gap-2 pt-2">
+            <ToggleSwitch checked={featured} onChange={setFeatured} label="Feature first" />
+
+            <div className="flex gap-2 border-t border-stone-100 pt-3">
+              <button type="submit" disabled={saving || uploading} className="primary-button flex-1 bg-ink">
+                {saving ? 'Adding…' : 'Save Photo'}
+              </button>
+              <button type="button" onClick={() => setShowModal(false)} className="secondary-button">
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {portfolio.length === 0 ? (
+        <div className="surface-card p-10 text-center space-y-3">
+          <Images size={28} className="mx-auto text-stone-300" />
+          <p className="text-sm font-semibold text-ink">No photos yet</p>
+          <button type="button" onClick={() => setShowModal(true)} className="primary-button bg-ink text-xs">
+            <Plus size={14} /> Add Photo
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
+          {portfolio.map((item) => {
+            const linked = resolvePortfolioLinkedServices(item, services, true);
+            return (
+              <article key={item.id} className="surface-card overflow-hidden">
+                <div className="relative aspect-square w-full overflow-hidden bg-stone-100">
+                  <img src={item.imageUrl} alt={item.title} className="h-full w-full object-cover" />
                   <button
                     type="button"
+                    aria-label="Toggle featured"
                     onClick={async () => {
                       await adminFetch(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ featured: !item.featured }),
                       });
-                      await onSaved('Updated featured status!');
+                      await onSaved('Updated!');
                     }}
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs ${
-                      item.featured ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-stone-200'
+                    className={`absolute top-2.5 end-2.5 grid h-8 w-8 place-items-center rounded-full backdrop-blur-sm transition ${
+                      item.featured ? 'bg-amber-400 text-amber-950' : 'bg-black/45 text-white hover:bg-black/65'
                     }`}
                   >
-                    <Star size={12} fill={item.featured ? 'currentColor' : 'none'} className="inline" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditId(editId === item.id ? null : item.id);
-                      setEditIds(parsePortfolioServiceIds(item));
-                    }}
-                    className="flex-1 rounded-lg border border-stone-200 py-1.5 text-xs font-medium"
-                  >
-                    Link services
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await adminFetch(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-                      await onSaved('Photo deleted.');
-                    }}
-                    className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs text-rose-700"
-                  >
-                    <Trash2 size={12} />
+                    <Star size={14} fill={item.featured ? 'currentColor' : 'none'} />
                   </button>
                 </div>
-
-                {editId === item.id && (
-                  <div className="space-y-2 border-t border-stone-100 pt-3">
-                    <div className="flex flex-wrap gap-1.5">
-                      {services.map((s) => {
-                        const on = editIds.includes(s.id);
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() =>
-                              setEditIds((cur) => (cur.includes(s.id) ? cur.filter((x) => x !== s.id) : [...cur, s.id]))
-                            }
-                            className={`rounded border px-2.5 py-1 text-[11px] font-medium ${
-                              on ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-stone-50'
-                            }`}
-                          >
-                            {s.title}
-                          </button>
-                        );
-                      })}
-                    </div>
+                <div className="space-y-2.5 p-3 sm:p-4">
+                  <div>
+                    <p className="truncate font-display text-base font-medium text-ink">{item.title}</p>
+                    <p className="truncate text-[11px] text-stone-400">{item.category}</p>
+                  </div>
+                  {linked.length > 0 && (
+                    <p className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                      <Link2 size={10} className="shrink-0" />
+                      <span className="truncate">{linked.map((s) => s.title).join(' + ')}</span>
+                    </p>
+                  )}
+                  <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() => void saveEditLinks(item)}
-                      className="w-full rounded-lg bg-ink py-1.5 text-xs font-medium text-white"
+                      onClick={() => {
+                        setEditId(editId === item.id ? null : item.id);
+                        setEditIds(parsePortfolioServiceIds(item));
+                      }}
+                      className="h-8 flex-1 rounded-xl border border-stone-200 text-[11px] font-semibold hover:bg-stone-50"
                     >
-                      Save Links
+                      <Link2 size={11} className="inline me-1" /> Link
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Delete photo"
+                      onClick={async () => {
+                        await adminFetch(`/api/admin/portfolio/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+                        await onSaved('Deleted');
+                      }}
+                      className="grid h-8 w-8 place-items-center rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50"
+                    >
+                      <Trash2 size={13} />
                     </button>
                   </div>
-                )}
-              </div>
-            </article>
-          );
-        })}
-      </div>
+
+                  {editId === item.id && (
+                    <div className="space-y-2 border-t border-stone-100 pt-2.5">
+                      <div className="flex flex-wrap gap-1">
+                        {services.map((s) => {
+                          const on = editIds.includes(s.id);
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() =>
+                                setEditIds((cur) => (cur.includes(s.id) ? cur.filter((x) => x !== s.id) : [...cur, s.id]))
+                              }
+                              className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                                on ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-stone-50'
+                              }`}
+                            >
+                              {s.title}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void saveEditLinks(item)}
+                        className="w-full rounded-xl bg-ink py-1.5 text-[11px] font-semibold text-white"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
+
+type SettingsSection = 'brand' | 'hours' | 'payments' | 'tracking';
 
 function SettingsTab({
   provider,
@@ -1588,6 +1938,7 @@ function SettingsTab({
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
 }) {
+  const [section, setSection] = useState<SettingsSection>('brand');
   const [name, setName] = useState(provider.name);
   const [tagline, setTagline] = useState(provider.tagline);
   const [logoUrl, setLogoUrl] = useState(provider.logoUrl);
@@ -1650,145 +2001,216 @@ function SettingsTab({
   }
 
   return (
-    <form onSubmit={save} className="grid gap-4 rounded-2xl border border-stone-200 bg-white p-6 sm:grid-cols-2">
-      <div>
-        <label className="field-label">Shop Name</label>
-        <input required value={name} onChange={(e) => setName(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">Accent Color</label>
-        <input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} className="h-10 w-24 rounded border border-stone-200" />
-      </div>
-      <div className="sm:col-span-2">
-        <label className="field-label">Tagline</label>
-        <input value={tagline} onChange={(e) => setTagline(e.target.value)} className="field-input" />
-      </div>
-      <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
-        <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-stone-200 px-3 py-2 text-xs font-medium">
-          <Upload size={13} /> Upload Logo
-          <input
-            type="file"
-            accept="image/*"
-            className="sr-only"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              void uploadMedia(file).then(setLogoUrl).catch((err: unknown) => onError(err instanceof Error ? err.message : 'Upload failed'));
-            }}
-          />
-        </label>
-        <input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="Logo URL…" className="field-input flex-1 text-xs" />
+    <form onSubmit={save} className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-display text-2xl font-medium">Settings</h2>
+        <button type="submit" disabled={saving} className="primary-button min-h-10 bg-ink px-5 text-xs">
+          {saving ? 'Saving…' : 'Save Changes'}
+        </button>
       </div>
 
-      <div>
-        <label className="field-label">Studio Address</label>
-        <input value={studioAddress} onChange={(e) => setStudioAddress(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">Google Maps Link</label>
-        <input value={studioMapsUrl} onChange={(e) => setStudioMapsUrl(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">WhatsApp Number</label>
-        <input value={whatsappNumber} onChange={(e) => setWhatsappNumber(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">Instagram Username</label>
-        <input value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">
-          Meta Pixel ID {!isProviderProActive(provider) ? '(Pro)' : '(Optional)'}
-        </label>
-        <input
-          value={metaPixelId}
-          onChange={(e) => setMetaPixelId(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
-          disabled={!isProviderProActive(provider)}
-          placeholder={isProviderProActive(provider) ? '123456789012345' : 'Upgrade to Pro to enable'}
-          className="field-input disabled:bg-stone-50 disabled:text-stone-400"
-        />
-      </div>
-      <div>
-        <label className="field-label">InstaPay Handle</label>
-        <input value={instapayHandle} onChange={(e) => setInstapayHandle(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">Vodafone Cash Number</label>
-        <input value={vodafoneCashNumber} onChange={(e) => setVodafoneCashNumber(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">Bankak Account</label>
-        <input value={bankakAccount} onChange={(e) => setBankakAccount(e.target.value)} className="field-input" />
-      </div>
-      <div>
-        <label className="field-label">Default Deposit %</label>
-        <input type="number" min="0" max="100" value={depositPercent} onChange={(e) => setDepositPercent(Number(e.target.value) || 0)} className="field-input" />
-      </div>
-      <div className="sm:col-span-2">
-        <label className="field-label">Accepted Store Currencies</label>
-        <CurrencyPicker
-          value={currencyMode}
-          onChange={setCurrencyMode}
-          helperText="Pick or add any currencies your studio accepts (e.g. EGP, SDG, USD, SAR, AED, EUR, GBP, TRY…)."
-        />
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <label className="field-label">Open Hour (0-22)</label>
-          <input type="number" min="0" max="22" value={openHour} onChange={(e) => setOpenHour(Number(e.target.value) || 10)} className="field-input" />
-        </div>
-        <div>
-          <label className="field-label">Close Hour (1-24)</label>
-          <input type="number" min="1" max="24" value={closeHour} onChange={(e) => setCloseHour(Number(e.target.value) || 22)} className="field-input" />
-        </div>
+      {/* Section Pill Switcher */}
+      <div className="no-scrollbar flex gap-2 overflow-x-auto pb-0.5">
+        {(
+          [
+            ['brand', 'Brand'],
+            ['hours', 'Hours & Location'],
+            ['payments', 'Payments'],
+            ['tracking', 'Tracking'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSection(id)}
+            className={`shrink-0 rounded-full border px-4 py-2 text-xs font-semibold transition ${
+              section === id ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-white text-stone-600 hover:text-ink'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      <div className="sm:col-span-2">
-        <label className="field-label">Working Days</label>
-        <div className="flex flex-wrap gap-2">
-          {DAYS_OF_WEEK.map((day) => {
-            const active = workingDays.includes(day);
-            return (
-              <button
-                key={day}
-                type="button"
-                onClick={() =>
-                  setWorkingDays((cur) => (cur.includes(day) ? cur.filter((d) => d !== day) : [...cur, day]))
-                }
-                className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                  active ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-stone-50'
-                }`}
+      <div className="surface-card p-5 sm:p-6">
+        {section === 'brand' && (
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div className="flex items-center gap-4 sm:col-span-2">
+              <div
+                className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-2xl font-display text-2xl text-white"
+                style={{ backgroundColor: accentColor || '#8b5e68' }}
               >
-                {day}
-              </button>
-            );
-          })}
-        </div>
+                {logoUrl ? <img src={logoUrl} alt={name} className="h-full w-full object-cover" /> : (name || 'Z').charAt(0).toUpperCase()}
+              </div>
+              <div className="flex flex-1 flex-wrap items-center gap-2">
+                <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3.5 text-xs font-semibold hover:bg-stone-100">
+                  <Upload size={13} /> Upload Logo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void uploadMedia(file).then(setLogoUrl).catch((err: unknown) => onError(err instanceof Error ? err.message : 'Upload failed'));
+                    }}
+                  />
+                </label>
+                <input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="Logo URL…" className="field-input flex-1 text-xs" />
+              </div>
+            </div>
+
+            <div>
+              <label className="field-label">Studio Name</label>
+              <input required value={name} onChange={(e) => setName(e.target.value)} className="field-input" />
+            </div>
+
+            <div>
+              <label className="field-label">Tagline</label>
+              <input value={tagline} onChange={(e) => setTagline(e.target.value)} placeholder="Short 1-line bio" className="field-input" />
+            </div>
+
+            <div className="sm:col-span-2 space-y-2">
+              <label className="field-label">Accent Color</label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {ACCENT_PRESETS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`Color ${hex}`}
+                    onClick={() => setAccentColor(hex)}
+                    className={`h-9 w-9 rounded-full border-2 transition ${
+                      accentColor.toLowerCase() === hex ? 'scale-110 border-ink ring-2 ring-ink/20' : 'border-white shadow-sm'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  value={accentColor}
+                  onChange={(e) => setAccentColor(e.target.value)}
+                  className="h-9 w-12 cursor-pointer rounded-lg border border-stone-200 bg-white p-0.5"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {section === 'hours' && (
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="field-label">Working Days</label>
+              <div className="flex flex-wrap gap-2">
+                {DAYS_OF_WEEK.map((day) => {
+                  const active = workingDays.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() =>
+                        setWorkingDays((cur) => (cur.includes(day) ? cur.filter((d) => d !== day) : [...cur, day]))
+                      }
+                      className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                        active ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-stone-50 text-stone-600'
+                      }`}
+                    >
+                      {day.slice(0, 3)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="field-label">Open Hour (0–22)</label>
+              <input type="number" min="0" max="22" value={openHour} onChange={(e) => setOpenHour(Number(e.target.value) || 10)} className="field-input" />
+            </div>
+            <div>
+              <label className="field-label">Close Hour (1–24)</label>
+              <input type="number" min="1" max="24" value={closeHour} onChange={(e) => setCloseHour(Number(e.target.value) || 22)} className="field-input" />
+            </div>
+
+            <div>
+              <label className="field-label">Address</label>
+              <input value={studioAddress} onChange={(e) => setStudioAddress(e.target.value)} className="field-input" />
+            </div>
+            <div>
+              <label className="field-label">Google Maps Link</label>
+              <input value={studioMapsUrl} onChange={(e) => setStudioMapsUrl(e.target.value)} className="field-input" />
+            </div>
+
+            <div>
+              <label className="field-label">WhatsApp Number</label>
+              <input value={whatsappNumber} onChange={(e) => setWhatsappNumber(e.target.value)} className="field-input" />
+            </div>
+            <div>
+              <label className="field-label">Instagram Username</label>
+              <input value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value)} className="field-input" />
+            </div>
+
+            <div className="sm:col-span-2">
+              <ToggleSwitch
+                checked={offersHomeService}
+                onChange={setOffersHomeService}
+                label="Accept home / on-site visits"
+              />
+            </div>
+          </div>
+        )}
+
+        {section === 'payments' && (
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="field-label">Accepted Currencies</label>
+              <CurrencyPicker value={currencyMode} onChange={setCurrencyMode} />
+            </div>
+
+            <div>
+              <label className="field-label">Default Deposit %</label>
+              <input type="number" min="0" max="100" value={depositPercent} onChange={(e) => setDepositPercent(Number(e.target.value) || 0)} className="field-input" />
+            </div>
+
+            <div>
+              <label className="field-label">InstaPay Handle</label>
+              <input value={instapayHandle} onChange={(e) => setInstapayHandle(e.target.value)} className="field-input" />
+            </div>
+            <div>
+              <label className="field-label">Vodafone Cash</label>
+              <input value={vodafoneCashNumber} onChange={(e) => setVodafoneCashNumber(e.target.value)} className="field-input" />
+            </div>
+            <div>
+              <label className="field-label">Bankak Account</label>
+              <input value={bankakAccount} onChange={(e) => setBankakAccount(e.target.value)} className="field-input" />
+            </div>
+
+            <div className="sm:col-span-2">
+              <ToggleSwitch
+                checked={requireDepositReceipt}
+                onChange={setRequireDepositReceipt}
+                label="Require deposit receipt screenshot"
+              />
+            </div>
+          </div>
+        )}
+
+        {section === 'tracking' && (
+          <div className="max-w-md space-y-2">
+            <label className="field-label flex items-center gap-2">
+              <span>Meta Pixel ID</span>
+              {!isProviderProActive(provider) && (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">Pro</span>
+              )}
+            </label>
+            <input
+              value={metaPixelId}
+              onChange={(e) => setMetaPixelId(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
+              disabled={!isProviderProActive(provider)}
+              placeholder={isProviderProActive(provider) ? '123456789012345' : 'Upgrade to Pro'}
+              className="field-input disabled:bg-stone-50 disabled:text-stone-400"
+            />
+          </div>
+        )}
       </div>
-
-      <label className="flex items-start gap-2.5 rounded-xl border border-stone-200 bg-stone-50/70 p-3 text-xs sm:col-span-2">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={requireDepositReceipt}
-          onChange={(e) => setRequireDepositReceipt(e.target.checked)}
-        />
-        <span>
-          <span className="block font-semibold text-ink">Require deposit receipt photo before booking</span>
-          <span className="mt-0.5 block text-[11px] text-stone-600">
-            Blocks unverified slot holds whenever a deposit is due — clients must upload a transfer screenshot to submit.
-          </span>
-        </span>
-      </label>
-
-      <label className="flex items-center gap-2 text-xs sm:col-span-2">
-        <input type="checkbox" checked={offersHomeService} onChange={(e) => setOffersHomeService(e.target.checked)} />
-        Accept on-site / home visit bookings
-      </label>
-
-      <button type="submit" disabled={saving} className="primary-button bg-ink sm:col-span-2">
-        {saving ? 'Saving…' : 'Save Settings'}
-      </button>
     </form>
   );
 }

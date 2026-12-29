@@ -342,13 +342,15 @@ export function AdminScheduleCalendar({
   onOpenCrmInbox?: () => void;
 }) {
   const [cairoNow, setCairoNow] = useState(cairoTodayInfo);
-  const [view, setView] = useState<CalendarViewMode>('week');
+  const [view, setView] = useState<CalendarViewMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 'day' : 'week',
+  );
   const [cursorDate, setCursorDate] = useState(() => cairoTodayInfo().date);
   const [showHistory, setShowHistory] = useState(false);
   const [staffFilter, setStaffFilter] = useState('all');
   const [listFilter, setListFilter] = useState<'all' | 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled'>('all');
   const [showQrScanner, setShowQrScanner] = useState(false);
-  const [showCancelledRecovery, setShowCancelledRecovery] = useState(true);
+  const [showCancelledRecovery, setShowCancelledRecovery] = useState(false);
   const [resumingThreadId, setResumingThreadId] = useState('');
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [sendingThreadId, setSendingThreadId] = useState('');
@@ -660,9 +662,109 @@ export function AdminScheduleCalendar({
     : 'Connecting…';
 
   return (
-    <section className="space-y-4">
-      {/* 1. Action Strip (inspired by Zahya Admin + Live Indicator) */}
-      <div className="grid gap-3 sm:grid-cols-3">
+    <section className="space-y-3.5">
+      {/* 1. Unified Command Header */}
+      <div className="surface-card flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Previous"
+              onClick={() => navigatePeriod(-1)}
+              className="icon-button h-9 w-9"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCursorDate(cairoNow.date)}
+              className="h-9 rounded-xl border border-stone-200 bg-white px-3 text-xs font-semibold text-ink hover:bg-stone-50"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              aria-label="Next"
+              onClick={() => navigatePeriod(1)}
+              className="icon-button h-9 w-9"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+
+          <h2 className="ms-1 font-display text-lg font-medium text-ink tabular-nums sm:text-xl">
+            {view === 'list' ? `Bookings (${listFiltered.length})` : rangeTitle}
+          </h2>
+
+          <button
+            type="button"
+            onClick={onManualRefresh}
+            title={`Live sync · ${lastSyncLabel}`}
+            aria-label="Sync now"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+            <RefreshCw size={10} className={syncStatus.syncing ? 'animate-spin' : ''} />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex flex-1 rounded-xl border border-stone-200 bg-stone-50 p-0.5 sm:flex-initial"
+            role="group"
+            aria-label="Calendar view"
+          >
+            {(
+              [
+                ['day', 'Day'],
+                ['week', 'Week'],
+                ['month', 'Month'],
+                ['list', 'List'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setView(id)}
+                className={`inline-flex flex-1 items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors sm:flex-initial sm:px-3 ${
+                  view === id ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
+                }`}
+              >
+                {id === 'list' && <LayoutList size={12} />}
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowQrScanner((v) => !v)}
+              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                showQrScanner
+                  ? 'border-ink bg-ink text-white'
+                  : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+              }`}
+            >
+              <QrCode size={14} />
+              <span className="hidden sm:inline">{showQrScanner ? 'Close QR' : 'Scan QR'}</span>
+            </button>
+
+            {canManageBookings && onCreateManualBooking && (
+              <button
+                type="button"
+                onClick={() => openManualModal()}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-ink px-3.5 text-xs font-semibold text-white transition-colors hover:bg-stone-800"
+              >
+                <Plus size={14} /> Book
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Compact Status Pills & Quick Filters */}
+      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap">
         <button
           type="button"
           onClick={() => {
@@ -673,18 +775,15 @@ export function AdminScheduleCalendar({
               setListFilter('pending');
             }
           }}
-          className={`flex items-center justify-between rounded-2xl border p-4 text-start transition-colors ${
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
             needsReviewBookings.length > 0
               ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
-              : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+              : 'border-stone-200 bg-white text-stone-600'
           }`}
         >
-          <div>
-            <p className="text-xs font-medium opacity-75">Needs review</p>
-            <p className="mt-1 font-display text-2xl tabular-nums">{needsReviewBookings.length}</p>
-          </div>
-          <span className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800">
-            {needsReviewBookings.length > 0 ? 'Review next' : 'All clear'}
+          <span>Review</span>
+          <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${needsReviewBookings.length > 0 ? 'bg-amber-500 text-white' : 'bg-stone-100 text-stone-600'}`}>
+            {needsReviewBookings.length}
           </span>
         </button>
 
@@ -694,61 +793,87 @@ export function AdminScheduleCalendar({
             setCursorDate(cairoNow.date);
             setView('day');
           }}
-          className="flex items-center justify-between rounded-2xl border border-stone-200 bg-white p-4 text-start transition-colors hover:bg-stone-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-stone-50"
         >
-          <div>
-            <p className="text-xs font-medium text-stone-500">Today&apos;s visits ({cairoNow.date})</p>
-            <p className="mt-1 font-display text-2xl tabular-nums">{todayBookings.length}</p>
-          </div>
-          <span className="rounded-lg bg-stone-100 px-3 py-1.5 text-xs font-semibold text-ink">
-            Show today
+          <span>Today</span>
+          <span className="rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] font-bold text-stone-700 tabular-nums">
+            {todayBookings.length}
           </span>
         </button>
 
-        <div className="flex items-center justify-between rounded-2xl border border-stone-200 bg-white p-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-600" />
-                </span>
-                Live Sync
-              </span>
-              <button
-                type="button"
-                onClick={onManualRefresh}
-                title="Sync now"
-                className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-ink"
-              >
-                <RefreshCw size={11} className={syncStatus.syncing ? 'animate-spin' : ''} />
-                {lastSyncLabel}
-              </button>
-            </div>
-            <p className="mt-1 text-xs text-stone-500">Updates automatically with no refresh</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {canManageBookings && onCreateManualBooking && (
-              <button
-                type="button"
-                onClick={() => openManualModal()}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-stone-800"
-              >
-                <Plus size={14} /> Manual Booking
-              </button>
+        {dmHandoffs.length > 0 && onOpenCrmInbox && (
+          <button
+            type="button"
+            onClick={onOpenCrmInbox}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-900 hover:bg-rose-100"
+          >
+            {dmHandoffs.some((h) => h.platform === 'whatsapp') ? (
+              <WhatsAppBrandIcon size={13} />
+            ) : (
+              <InstagramBrandIcon size={13} />
             )}
-            <button
-              type="button"
-              onClick={() => setShowQrScanner((v) => !v)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                showQrScanner
-                  ? 'border-ink bg-ink text-white'
-                  : 'border-stone-200 bg-stone-50 text-ink hover:bg-stone-100'
-              }`}
+            <span>CRM</span>
+            <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+              {dmHandoffs.length}
+            </span>
+          </button>
+        )}
+
+        {recentCancelledBookings.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowCancelledRecovery((v) => !v)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+              showCancelledRecovery
+                ? 'border-rose-400 bg-rose-600 text-white'
+                : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100'
+            }`}
+          >
+            <span>Cancelled 48h</span>
+            <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${showCancelledRecovery ? 'bg-white/25 text-white' : 'bg-rose-200/80 text-rose-900'}`}>
+              {recentCancelledBookings.length}
+            </span>
+          </button>
+        )}
+
+        <div className="ms-auto flex shrink-0 items-center gap-1.5">
+          {view !== 'list' && (
+            <input
+              type="date"
+              aria-label="Jump to date"
+              value={cursorDate}
+              onChange={(e) => e.target.value && setCursorDate(e.target.value)}
+              className="h-8 rounded-full border border-stone-200 bg-white px-2.5 text-[11px] font-medium text-ink tabular-nums"
+            />
+          )}
+
+          {activeStaff.length > 0 && (
+            <select
+              aria-label="Filter by staff"
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+              className="h-8 rounded-full border border-stone-200 bg-white px-2.5 text-[11px] font-semibold text-ink"
             >
-              <QrCode size={14} /> {showQrScanner ? 'Close scanner' : 'Scan QR'}
-            </button>
-          </div>
+              <option value="all">All staff</option>
+              {activeStaff.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.displayName}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            className={`h-8 shrink-0 rounded-full border px-3 text-[11px] font-semibold transition ${
+              showHistory
+                ? 'border-ink bg-ink text-white'
+                : 'border-stone-200 bg-white text-stone-600 hover:text-ink'
+            }`}
+          >
+            History
+          </button>
         </div>
       </div>
 
@@ -776,55 +901,12 @@ export function AdminScheduleCalendar({
         )
       )}
 
-      {dmHandoffs.length > 0 && onOpenCrmInbox && (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex -space-x-1.5 shrink-0">
-              {dmHandoffs.some((h) => h.platform === 'whatsapp') && (
-                <span className="rounded-full bg-white p-1 shadow-xs ring-1 ring-amber-200">
-                  <WhatsAppBrandIcon size={16} />
-                </span>
-              )}
-              {dmHandoffs.some((h) => h.platform !== 'whatsapp') && (
-                <span className="rounded-full bg-white p-1 shadow-xs ring-1 ring-amber-200">
-                  <InstagramBrandIcon size={16} />
-                </span>
-              )}
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-amber-950">
-                {dmHandoffs.length} {dmHandoffs.length === 1 ? 'chat needs' : 'chats need'} human reply in CRM Inbox
-              </p>
-              <p className="truncate text-[11px] text-amber-900/80">
-                {dmHandoffs
-                  .slice(0, 3)
-                  .map((h) => h.senderName)
-                  .join(', ')}
-                {dmHandoffs.length > 3 ? ` +${dmHandoffs.length - 3} more` : ''}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenCrmInbox}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-ink px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800"
-          >
-            Open CRM Inbox
-          </button>
-        </div>
-      )}
-
       {dmHandoffs.length > 0 && !onOpenCrmInbox && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50/60 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
-                <InstagramBrandIcon size={14} /> Live DM Chats ({dmHandoffs.length}) · Staff Active
-              </p>
-              <p className="text-[11px] text-amber-900/80">
-                Chat back and forth live here (new client replies appear automatically every 2s). Book directly from chat or click &ldquo;Resume AI&rdquo; when done.
-              </p>
-            </div>
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
+              <InstagramBrandIcon size={14} /> Live DM Chats ({dmHandoffs.length})
+            </p>
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
@@ -870,7 +952,7 @@ export function AdminScheduleCalendar({
                               ...prev,
                               [thread.id]: {
                                 kind: 'success',
-                                text: 'Sent DM · AI stays paused.',
+                                text: 'Sent · AI paused',
                               },
                             }));
                           } else {
@@ -920,236 +1002,108 @@ export function AdminScheduleCalendar({
         </div>
       )}
 
-      {recentCancelledBookings.length > 0 && (
+      {showCancelledRecovery && recentCancelledBookings.length > 0 && (
         <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-xs font-semibold text-rose-900">
-                Recently Cancelled ({recentCancelledBookings.length}) · 48h Follow-Up Window
-              </p>
-              <p className="text-[11px] text-stone-600">
-                Freed on calendar immediately. Contact clients via WhatsApp, review feedback, or reactivate within 2 days before automatic deletion.
-              </p>
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-rose-900">
+              Cancelled ({recentCancelledBookings.length}) · 48h Window
+            </p>
             <button
               type="button"
-              onClick={() => setShowCancelledRecovery((v) => !v)}
-              className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
+              onClick={() => setShowCancelledRecovery(false)}
+              className="grid h-7 w-7 place-items-center rounded-lg border border-rose-200 bg-white text-rose-900 hover:bg-rose-50"
+              aria-label="Close"
             >
-              {showCancelledRecovery ? 'Hide list' : `Show (${recentCancelledBookings.length})`}
+              <X size={14} />
             </button>
           </div>
-
-          {showCancelledRecovery && (
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              {recentCancelledBookings.map((b) => {
-                const remaining = formatCancelledRemaining(b.cancelledAt);
-                const busy = busyBookingId === b.id;
-                return (
-                  <div
-                    key={b.id}
-                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-stone-200 bg-white p-3.5 text-xs"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span className="font-display text-base font-medium text-ink">{b.clientName}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
-                            {b.cancelledBy === 'client' ? 'By Client' : b.cancelledBy === 'admin' ? 'By Admin' : 'Cancelled'}
-                          </span>
-                          {remaining && (
-                            <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-800">
-                              {remaining}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <p className="text-[11px] text-stone-600 tabular-nums">
-                        {b.serviceSummary} · {b.bookingDate} ({b.startTime}–{b.endTime})
-                      </p>
-                      {b.cancellationReason && (
-                        <p className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-[11px] text-stone-700">
-                          <b>Feedback:</b> &ldquo;{b.cancellationReason}&rdquo;
-                        </p>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {recentCancelledBookings.map((b) => {
+              const remaining = formatCancelledRemaining(b.cancelledAt);
+              const busy = busyBookingId === b.id;
+              return (
+                <div
+                  key={b.id}
+                  className="flex flex-col justify-between gap-2.5 rounded-xl border border-stone-200 bg-white p-3.5 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-display text-base font-medium text-ink">{b.clientName}</span>
+                      {remaining && (
+                        <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-800">
+                          {remaining}
+                        </span>
                       )}
                     </div>
+                    <p className="text-[11px] text-stone-600 tabular-nums">
+                      {b.serviceSummary} · {b.bookingDate} ({b.startTime}–{b.endTime})
+                    </p>
+                    {b.cancellationReason && (
+                      <p className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-[11px] text-stone-700">
+                        &ldquo;{b.cancellationReason}&rdquo;
+                      </p>
+                    )}
+                  </div>
 
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      <a
-                        href={bookingWhatsAppUrl(
-                          b.clientWhatsapp,
-                          buildBookingWhatsAppMessage(b, b.serviceSummary, provider, 'providerToClient'),
-                        )}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:brightness-95"
-                      >
-                        <MessageCircle size={12} /> WhatsApp
-                      </a>
-                      {canManageBookings && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleAction(b.id, 'reactivate')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-ink px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
-                        >
-                          <RotateCcw size={12} /> Reactivate
-                        </button>
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <a
+                      href={bookingWhatsAppUrl(
+                        b.clientWhatsapp,
+                        buildBookingWhatsAppMessage(b, b.serviceSummary, provider, 'providerToClient'),
                       )}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:brightness-95"
+                    >
+                      <MessageCircle size={12} /> WhatsApp
+                    </a>
+                    {canManageBookings && (
                       <button
                         type="button"
-                        onClick={() => setSelectedBookingId(b.id)}
-                        className="rounded-lg border border-stone-200 px-2.5 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-stone-50"
+                        disabled={busy}
+                        onClick={() => void handleAction(b.id, 'reactivate')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-ink px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
                       >
-                        Details
+                        <RotateCcw size={12} /> Reactivate
                       </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBookingId(b.id)}
+                      className="rounded-lg border border-stone-200 px-2.5 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-stone-50"
+                    >
+                      Details
+                    </button>
                   </div>
-                );
-              })}
-            </div>
-          )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* 2. Google Calendar-style Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1">
-            <button
-              type="button"
-              aria-label="Previous"
-              onClick={() => navigatePeriod(-1)}
-              className="icon-button h-9 w-9"
-            >
-              <ChevronLeft size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setCursorDate(cairoNow.date)}
-              className="h-9 rounded-lg border border-stone-200 px-3 text-xs font-semibold text-ink hover:bg-stone-50"
-            >
-              Today
-            </button>
-            <button
-              type="button"
-              aria-label="Next"
-              onClick={() => navigatePeriod(1)}
-              className="icon-button h-9 w-9"
-            >
-              <ChevronRight size={16} />
-            </button>
-          </div>
-
-          <h2 className="ms-1 font-display text-lg font-medium text-ink tabular-nums sm:text-xl">
-            {view === 'list' ? `All Bookings (${listFiltered.length})` : rangeTitle}
-          </h2>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {view !== 'list' && (
-            <input
-              type="date"
-              aria-label="Jump to date"
-              value={cursorDate}
-              onChange={(e) => e.target.value && setCursorDate(e.target.value)}
-              className="h-9 rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-ink tabular-nums"
-            />
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowHistory((v) => !v)}
-            className={`h-9 rounded-lg border px-3 text-xs font-medium transition-colors ${
-              showHistory
-                ? 'border-stone-400 bg-stone-100 text-ink'
-                : 'border-stone-200 bg-white text-stone-600 hover:bg-stone-50'
-            }`}
-          >
-            {showHistory ? 'Showing history' : 'Show history'}
-          </button>
-
-          <div
-            className="inline-flex rounded-xl border border-stone-200 bg-stone-50 p-1"
-            role="group"
-            aria-label="Calendar view"
-          >
-            {(
-              [
-                ['day', 'Day'],
-                ['week', 'Week'],
-                ['month', 'Month'],
-                ['list', 'List'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setView(id)}
-                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  view === id ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
-                }`}
-              >
-                {id === 'list' && <LayoutList size={12} />}
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Color-Coded Legend & Staff Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-[11px] font-medium text-stone-700">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          {(
-            [
-              STATUS_THEMES.waiting_deposit,
-              STATUS_THEMES.check_receipt,
-              STATUS_THEMES.confirmed,
-              STATUS_THEMES.checked_in,
-              ...(showHistory ? [STATUS_THEMES.completed, STATUS_THEMES.cancelled] : []),
-            ] as const
-          ).map((t) => (
-            <span key={t.label} className="inline-flex items-center gap-1.5">
-              <span className={`h-2.5 w-2.5 rounded-sm border ${t.swatch}`} />
-              {t.label}
-            </span>
-          ))}
-        </div>
-
-        {activeStaff.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-stone-500">Staff:</span>
-            <button
-              type="button"
-              onClick={() => setStaffFilter('all')}
-              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                staffFilter === 'all' ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-stone-50 text-stone-700'
-              }`}
-            >
-              All
-            </button>
-            {activeStaff.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setStaffFilter(s.id)}
-                className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                  staffFilter === s.id ? 'border-ink bg-ink text-white' : 'border-stone-200 bg-stone-50 text-stone-700'
-                }`}
-              >
-                {s.displayName}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <span className="ms-auto hidden items-center gap-3 text-stone-500 sm:inline-flex">
+      {/* Compact color legend dots */}
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 px-1 text-[10px] font-semibold text-stone-500">
+        {(
+          [
+            STATUS_THEMES.waiting_deposit,
+            STATUS_THEMES.check_receipt,
+            STATUS_THEMES.confirmed,
+            STATUS_THEMES.checked_in,
+            ...(showHistory ? [STATUS_THEMES.completed, STATUS_THEMES.cancelled] : []),
+          ] as const
+        ).map((t) => (
+          <span key={t.label} className="inline-flex items-center gap-1">
+            <span className={`h-2 w-2 rounded-full border ${t.swatch}`} />
+            {t.label}
+          </span>
+        ))}
+        <span className="ms-auto hidden items-center gap-2.5 sm:inline-flex">
           <span className="inline-flex items-center gap-1">
-            <Store size={12} /> Studio
+            <Store size={11} /> Studio
           </span>
           <span className="inline-flex items-center gap-1 text-violet-700">
-            <Home size={12} /> Home Visit
+            <Home size={11} /> Home
           </span>
         </span>
       </div>

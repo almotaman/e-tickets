@@ -204,15 +204,12 @@ export function ServiceDetailView({
               )}
             </div>
 
-            {/* Full Description */}
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                {t.serviceDetailsLabel}
+            {/* Description (hidden when empty) */}
+            {service.description && (
+              <p className="whitespace-pre-line text-sm leading-6 text-stone-600">
+                {service.description}
               </p>
-              <p className="whitespace-pre-line text-sm leading-6 text-stone-700">
-                {service.description || t.noDescription}
-              </p>
-            </div>
+            )}
 
             {/* Time, Location & Hours Grid */}
             <div className="grid gap-2.5 sm:grid-cols-2">
@@ -320,7 +317,7 @@ export function ServiceDetailView({
                 {t.bookThisService}
               </button>
 
-              <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={onToggleSelect}

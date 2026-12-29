@@ -197,36 +197,17 @@ export function InstagramConnectCard({
                 </span>
               )}
             </div>
-            <p className="mt-1 text-xs leading-5 text-stone-600">
+            <p className="mt-0.5 text-xs text-stone-500">
               {hqMode
-                ? `Automate merchant onboarding messages and interactive menus directly from Zahya’s official ${platName} account.`
+                ? `Official ${platName} automation`
                 : isWhatsapp
-                  ? (
-                    <>
-                      Link your existing WhatsApp Business app via Coexistence QR for <b>{storeName}</b>. Customers keep calling and texting your usual number while Zahya automates 3-button menus, cancel/reschedule, and QR passes.
-                      {!effectiveIsPro && (
-                        <span className="ml-1 font-semibold text-amber-900">
-                          Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) and submit your receipt to unlock (includes Meta&apos;s 1,000 free monthly service messages counter).
-                        </span>
-                      )}
-                    </>
-                  )
-                  : (
-                    <>
-                      Automate DMs, Comment-to-DM replies, Story Reply Offer promos, and Instagram Ice Breakers for <b>{storeName}</b>.
-                      {!effectiveIsPro && (
-                        <span className="ml-1 font-semibold text-amber-900">
-                          Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/month) and submit your receipt to unlock.
-                        </span>
-                      )}
-                    </>
-                  )}
+                  ? isConnected
+                    ? `Active on ${storeName}`
+                    : 'Scan QR in WhatsApp Business app (v2.24.17+)'
+                  : isConnected
+                    ? `Active on ${storeName}`
+                    : 'DMs, Comment-to-DM, Story replies & Ice Breakers'}
             </p>
-            {isWhatsapp && !isConnected && effectiveIsPro && (
-              <p className="mt-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] leading-4 text-emerald-950">
-                Requires the <b>WhatsApp Business mobile app (v2.24.17+)</b> and a Meta Business Portfolio. When onboarding opens, scan the QR code shown inside Meta&apos;s window from your WhatsApp Business phone app.
-              </p>
-            )}
           </div>
         </div>
 
@@ -390,19 +371,15 @@ export function InstagramConnectCard({
                 {syncedLabel && <span className="text-stone-500">Meta synced {syncedLabel}</span>}
               </div>
 
-              {quotaTierState !== 'healthy' ? (
+              {quotaTierState !== 'healthy' && (
                 <p
-                  className={`text-[11px] leading-4 font-medium ${
+                  className={`text-[11px] font-semibold ${
                     quotaTierState === 'critical' ? 'text-rose-900' : 'text-amber-900'
                   }`}
                 >
                   {quotaTierState === 'critical'
-                    ? 'You have used all 1,000 free monthly service replies. Make sure a valid card is added in Meta Business Suite so Meta continues delivering automated replies.'
-                    : 'Approaching Meta’s 1,000 free monthly replies limit. Add/verify a payment method in Meta Business Suite before hitting 1,000 to prevent delivery pauses.'}
-                </p>
-              ) : (
-                <p className="text-[11px] leading-4 text-stone-500">
-                  Meta grants 1,000 free service replies per calendar month per WhatsApp Business number inside 24-hour customer windows (incoming client messages &amp; mobile app replies stay free).
+                    ? '1,000/1,000 used — add a card in Meta Business Suite.'
+                    : 'Near 1,000 monthly free limit — verify Meta billing.'}
                 </p>
               )}
             </>

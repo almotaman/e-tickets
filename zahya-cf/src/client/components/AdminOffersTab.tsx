@@ -203,14 +203,9 @@ export function AdminOffersTab({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-2xl">Offers &amp; Packages</h2>
-          <p className="mt-0.5 text-xs text-stone-600">
-            Create special promos &amp; bundled packages, display savings on your storefront, and link any offer directly to Instagram Comment &amp; Story auto-DMs.
-          </p>
-        </div>
-        <button type="button" onClick={openNew} className="primary-button bg-ink text-xs">
-          <Plus size={15} /> Add Offer / Package
+        <h2 className="font-display text-2xl font-medium">Offers &amp; Packages</h2>
+        <button type="button" onClick={openNew} className="primary-button min-h-10 bg-ink px-4 text-xs">
+          <Plus size={15} /> Add Offer
         </button>
       </div>
 
@@ -553,7 +548,7 @@ export function AdminOffersTab({
                     <img
                       src={offer.imageUrl}
                       alt={offer.title}
-                      className="mb-3 aspect-[1.4/1] w-full rounded-xl bg-stone-50 object-contain p-1"
+                      className="mb-3 aspect-[16/10] w-full rounded-xl bg-stone-100 object-cover"
                     />
                   )}
                   <div className="flex flex-wrap items-center gap-1.5">

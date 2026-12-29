@@ -144,17 +144,11 @@ export function MyBookingsPanel({
       {!isSignedIn ? (
         <section className="mx-auto grid w-full max-w-4xl grid-cols-1 items-center gap-6 overflow-hidden rounded-2xl border border-stone-200/80 bg-white p-4 sm:gap-8 sm:p-8 lg:grid-cols-[minmax(0,1fr)_auto]">
           <div className="min-w-0">
-            <p className="eyebrow">{isAr ? 'سجل الحجوزات ورموز الدخول' : 'Order & QR Pass History'}</p>
-            <h2 className="mt-2 font-display text-2xl font-medium leading-tight sm:mt-3 sm:text-4xl">
+            <h2 className="font-display text-2xl font-medium leading-tight sm:text-3xl">
               {isAr
-                ? 'احتفظ بكل حجوزاتك وبطاقات الدخول في مكان واحد.'
-                : 'Keep every booking & check-in pass in one place.'}
+                ? 'كل حجوزاتك ورموز QR في مكان واحد'
+                : 'All bookings & QR passes'}
             </h2>
-            <p className="mt-3 text-sm leading-6 text-stone-600">
-              {isAr
-                ? 'سجّل دخولك لعرض حجوزاتك القادمة، حالة تأكيد العربون، الإيصالات، ورموز QR عبر كل متاجر زاهية. الحجز كضيف متاح دائماً.'
-                : 'Sign in to view your upcoming appointments, deposit verification status, receipts, and instant check-in QR passes across every Zahya store. Booking as a guest always remains available too.'}
-            </p>
             <div className="mt-4 flex flex-wrap gap-2.5 sm:hidden">
               <button
                 type="button"
@@ -262,17 +256,12 @@ export function MyBookingsPanel({
             <h2 className="mt-3 font-display text-2xl font-medium">
               {scope === 'this_store' && currentProviderName
                 ? isAr
-                  ? `لا توجد حجوزات في ${currentProviderName} بعد`
-                  : `No bookings at ${currentProviderName} yet`
+                  ? `لا توجد حجوزات في ${currentProviderName}`
+                  : `No bookings at ${currentProviderName}`
                 : isAr
                   ? 'لا توجد حجوزات بعد'
                   : 'No bookings yet'}
             </h2>
-            <p className="mx-auto mt-1.5 max-w-md text-sm text-stone-600">
-              {isAr
-                ? 'عند الحجز وأنت مسجل دخولك، سيظهر الإيصال وحالة العربون وبطاقة الدخول QR هنا تلقائياً.'
-                : 'When you reserve a slot while signed in, your booking receipt, deposit status, and QR check-in pass will appear right here automatically.'}
-            </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               {scope === 'this_store' && bookings.length > 0 && (
                 <button

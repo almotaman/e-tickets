@@ -93,16 +93,11 @@ export function AiConnectPanel({
 
   return (
     <section id="connect-ai" className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 space-y-5">
-      <div className="flex items-start gap-3">
+      <div className="flex items-center gap-3">
         <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-stone-100 text-ink">
           <Bot size={18} />
         </span>
-        <div>
-          <h2 className="font-display text-2xl font-medium">Connect Your AI Assistant</h2>
-          <p className="mt-1 text-xs leading-5 text-stone-600">
-            Pick your AI app below and follow the 3 steps to check bookings, verify payment receipts, and manage hours by chatting.
-          </p>
-        </div>
+        <h2 className="font-display text-2xl font-medium">Connect AI</h2>
       </div>
 
       <div className="grid gap-2.5 sm:grid-cols-3" role="tablist" aria-label="Choose AI assistant">

@@ -234,6 +234,8 @@ export function AdminCrmTab({
   const [assigneeFilter, setAssigneeFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
+  const [mobilePane, setMobilePane] = useState<'list' | 'chat'>('list');
+  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
   const [draftText, setDraftText] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -307,6 +309,7 @@ export function AdminCrmTab({
 
   const handleSelectThread = async (item: CrmConversationItem) => {
     setSelectedId(item.id);
+    setMobilePane('chat');
     setComposerFeedback(null);
     if (item.unreadCount > 0) {
       setInboxData((cur) =>
@@ -451,126 +454,91 @@ export function AdminCrmTab({
 
   return (
     <div className="space-y-5">
-      {/* Unified CRM Top Header & Organized Sub-Tabs */}
-      <section className="rounded-2xl border border-stone-200 bg-white p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="flex -space-x-2 pt-0.5">
-              <span className="rounded-xl bg-white p-1 shadow-sm ring-1 ring-stone-200">
-                <WhatsAppBrandIcon size={22} />
+      {/* Clean Compact CRM Header & Sub-Tabs */}
+      <section className="surface-card p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSubTab('inbox')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              subTab === 'inbox'
+                ? 'bg-ink text-white shadow-sm'
+                : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+            }`}
+          >
+            <Inbox size={14} />
+            <span>Inbox</span>
+            {counts.needsHuman > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                  subTab === 'inbox' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-800'
+                }`}
+              >
+                {counts.needsHuman}
               </span>
-              <span className="rounded-xl bg-white p-1 shadow-sm ring-1 ring-stone-200">
-                <InstagramBrandIcon size={22} />
-              </span>
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-xl font-medium text-ink">CRM &amp; Messaging Hub</h2>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                    isPro
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-amber-300 bg-amber-50 text-amber-900'
-                  }`}
-                >
-                  {isPro ? <Crown size={11} /> : <Lock size={11} />}
-                  {isPro ? 'Pro · Shared Team Access' : `Zahya Pro · ${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo`}
-                </span>
-              </div>
-              <p className="mt-0.5 text-xs text-stone-600">
-                Manage Instagram &amp; WhatsApp chats together — clear labels show which chats need staff vs. which ones automation is handling.
-              </p>
-            </div>
-          </div>
+            )}
+          </button>
 
-          {/* Connected Channel Status Pills */}
-          {inboxData?.connectedChannels && (
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 font-medium text-ink">
-                <WhatsAppBrandIcon size={14} />
-                <span>WhatsApp:</span>
-                <b className={inboxData.connectedChannels.whatsapp.connected ? 'text-emerald-700' : 'text-stone-500'}>
-                  {inboxData.connectedChannels.whatsapp.connected
-                    ? inboxData.connectedChannels.whatsapp.igHandle || 'Connected'
-                    : 'Not connected'}
-                </b>
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 font-medium text-ink">
-                <InstagramBrandIcon size={14} />
-                <span>Instagram:</span>
-                <b className={inboxData.connectedChannels.instagram.connected ? 'text-emerald-700' : 'text-stone-500'}>
-                  {inboxData.connectedChannels.instagram.connected
-                    ? inboxData.connectedChannels.instagram.igHandle || 'Connected'
-                    : 'Not connected'}
-                </b>
-              </span>
-            </div>
+          {canManageSettings && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSubTab('connections')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                  subTab === 'connections'
+                    ? 'bg-ink text-white shadow-sm'
+                    : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                }`}
+              >
+                <Link2 size={14} />
+                <span>Channels</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('automation')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                  subTab === 'automation'
+                    ? 'bg-ink text-white shadow-sm'
+                    : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                }`}
+              >
+                <MessageSquareText size={14} />
+                <span>Automation</span>
+              </button>
+            </>
           )}
         </div>
 
-        {/* CRM Sub-Tab Navigation */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-3">
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSubTab('inbox')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                subTab === 'inbox'
-                  ? 'bg-ink text-white shadow-sm'
-                  : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
-              }`}
-            >
-              <Inbox size={14} />
-              <span>Unified Inbox</span>
-              {counts.needsHuman > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                    subTab === 'inbox' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-800'
-                  }`}
-                >
-                  {counts.needsHuman} needs staff
-                </span>
-              )}
-            </button>
-
-            {canManageSettings && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setSubTab('connections')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                    subTab === 'connections'
-                      ? 'bg-ink text-white shadow-sm'
-                      : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  <Link2 size={14} />
-                  <span>Connected Accounts &amp; Quotas</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSubTab('automation')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                    subTab === 'automation'
-                      ? 'bg-ink text-white shadow-sm'
-                      : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  <MessageSquareText size={14} />
-                  <span>Messages &amp; Automation</span>
-                </button>
-              </>
-            )}
-          </div>
+        <div className="flex items-center gap-2">
+          {inboxData?.connectedChannels && (
+            <div className="hidden items-center gap-1.5 sm:flex">
+              <span
+                title={inboxData.connectedChannels.whatsapp.connected ? 'WhatsApp Connected' : 'WhatsApp Off'}
+                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2 py-1 text-[10px] font-semibold"
+              >
+                <WhatsAppBrandIcon size={13} />
+                <span className={`h-1.5 w-1.5 rounded-full ${inboxData.connectedChannels.whatsapp.connected ? 'bg-emerald-500' : 'bg-stone-300'}`} />
+              </span>
+              <span
+                title={inboxData.connectedChannels.instagram.connected ? 'Instagram Connected' : 'Instagram Off'}
+                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2 py-1 text-[10px] font-semibold"
+              >
+                <InstagramBrandIcon size={13} />
+                <span className={`h-1.5 w-1.5 rounded-full ${inboxData.connectedChannels.instagram.connected ? 'bg-emerald-500' : 'bg-stone-300'}`} />
+              </span>
+            </div>
+          )}
 
           {subTab === 'inbox' && isPro && (
             <button
               type="button"
               onClick={() => void loadInbox()}
               disabled={inboxLoading}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+              aria-label="Sync Inbox"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
             >
-              <RefreshCw size={13} className={inboxLoading ? 'animate-spin' : ''} /> Sync Inbox
+              <RefreshCw size={13} className={inboxLoading ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">Sync</span>
             </button>
           )}
         </div>
@@ -771,10 +739,10 @@ export function AdminCrmTab({
             </div>
           </div>
 
-          {/* 3-Pane Split Workspace */}
+          {/* 3-Pane Split Workspace (Single-pane drilldown on mobile) */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[310px_minmax(0,1fr)_270px]">
             {/* LEFT PANE: CONVERSATIONS LIST */}
-            <div className="rounded-2xl border border-stone-200 bg-white overflow-hidden flex flex-col max-h-[680px]">
+            <div className={`${mobilePane === 'chat' ? 'hidden lg:flex' : 'flex'} rounded-2xl border border-stone-200 bg-white overflow-hidden flex-col max-h-[680px]`}>
               <div className="border-b border-stone-100 bg-stone-50/70 px-3.5 py-2.5 flex items-center justify-between text-[11px] font-semibold text-stone-600">
                 <span>Conversations ({conversations.length})</span>
                 {counts.unreadTotal > 0 && (
@@ -866,7 +834,7 @@ export function AdminCrmTab({
             </div>
 
             {/* CENTER PANE: LIVE CONVERSATION & SAFE COMPOSER */}
-            <div className="rounded-2xl border border-stone-200 bg-white flex flex-col max-h-[680px] min-h-[460px] overflow-hidden">
+            <div className={`${mobilePane === 'list' ? 'hidden lg:flex' : 'flex'} rounded-2xl border border-stone-200 bg-white flex-col max-h-[75dvh] min-h-[460px] overflow-hidden lg:max-h-[680px]`}>
               {!selected ? (
                 <div className="grid flex-1 place-items-center p-8 text-center text-xs text-stone-500">
                   <div className="space-y-2 max-w-xs">
@@ -886,8 +854,15 @@ export function AdminCrmTab({
                   return (
                     <>
                       {/* Thread Header */}
-                      <div className="border-b border-stone-200 bg-stone-50/60 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="border-b border-stone-200 bg-stone-50/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:px-4 sm:py-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setMobilePane('list')}
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 text-[11px] font-semibold text-ink lg:hidden"
+                          >
+                            ← Chats
+                          </button>
                           <ChannelAvatarWithBadge
                             name={selected.senderName}
                             platform={selected.platform}
@@ -915,6 +890,13 @@ export function AdminCrmTab({
 
                         {/* Actions & 24h Clock */}
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setMobileDetailsOpen(true)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-semibold text-ink lg:hidden"
+                          >
+                            <UserCheck size={12} /> Info
+                          </button>
                           <span
                             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
                               windowStatus.expired
@@ -1200,8 +1182,21 @@ export function AdminCrmTab({
               )}
             </div>
 
-            {/* RIGHT PANE: CUSTOMER & BOOKING INSPECTOR */}
-            <aside className="rounded-2xl border border-stone-200 bg-white p-4 space-y-4 max-h-[680px] overflow-y-auto">
+            {/* RIGHT PANE: CUSTOMER & BOOKING INSPECTOR (Drawer on mobile) */}
+            <aside className={`${mobileDetailsOpen ? 'fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 max-h-[80dvh] shadow-2xl' : 'hidden lg:block lg:max-h-[680px]'} rounded-2xl border border-stone-200 bg-white p-4 space-y-4 overflow-y-auto`}>
+              {mobileDetailsOpen && (
+                <div className="flex items-center justify-between border-b border-stone-100 pb-2 lg:hidden">
+                  <span className="text-xs font-bold text-ink">Client Info</span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileDetailsOpen(false)}
+                    className="grid h-7 w-7 place-items-center rounded-lg border border-stone-200 text-ink"
+                    aria-label="Close"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
               {!selected ? (
                 <p className="text-xs text-stone-400 text-center py-6">
                   Select a thread to view client details, assign staff, manage tags, or confirm bookings.
@@ -1463,66 +1458,36 @@ export function AdminCrmTab({
       {subTab === 'automation' && canManageSettings && (
         <div className="space-y-5">
           {/* Clean Platform Switcher */}
-          <div className="rounded-2xl border border-stone-200 bg-white p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-stone-700">
-              <Settings2 size={15} />
-              <span>Choose platform to customize automated replies &amp; rules:</span>
-            </div>
-            <div className="inline-flex rounded-xl border border-stone-200 bg-stone-50 p-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex w-full rounded-2xl border border-stone-200 bg-white p-1 sm:w-auto">
               <button
                 type="button"
                 onClick={() => setSetupChannel('whatsapp')}
-                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-initial ${
                   setupChannel === 'whatsapp'
                     ? 'bg-emerald-700 text-white shadow-sm'
-                    : 'text-stone-700 hover:bg-white'
+                    : 'text-stone-700 hover:bg-stone-50'
                 }`}
               >
-                <WhatsAppBrandIcon size={16} /> WhatsApp Flow &amp; Replies
+                <WhatsAppBrandIcon size={16} /> WhatsApp
               </button>
               <button
                 type="button"
                 onClick={() => setSetupChannel('instagram')}
-                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-initial ${
                   setupChannel === 'instagram'
                     ? 'bg-pink-600 text-white shadow-sm'
-                    : 'text-stone-700 hover:bg-white'
+                    : 'text-stone-700 hover:bg-stone-50'
                 }`}
               >
-                <InstagramBrandIcon size={16} /> Instagram DM &amp; Growth
+                <InstagramBrandIcon size={16} /> Instagram
               </button>
             </div>
           </div>
 
           {setupChannel === 'whatsapp' ? (
-            <div className="space-y-6">
-              <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 space-y-3">
-                <h3 className="flex items-center gap-2 font-display text-lg font-medium">
-                  <WhatsAppBrandIcon size={20} /> How WhatsApp Business Automation Works
-                </h3>
-                <div className="grid gap-3 text-xs text-stone-600 sm:grid-cols-3">
-                  <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-                    <p className="font-semibold text-ink">1. 3 Green Buttons → Direct Booking</p>
-                    <p>
-                      Clients get 3 WhatsApp Quick Reply buttons (<b>Book Now</b> opens your Zahya booking page, plus <b>Questions</b> and <b>Cancel / Reschedule</b>).
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-                    <p className="font-semibold text-ink">2. Auto Submission &amp; QR Button</p>
-                    <p>
-                      When a client submits a booking or sends a receipt, they get confirmation right in WhatsApp — and once approved, Zahya sends their <b>Open QR Pass</b> button.
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-1">
-                    <p className="font-semibold text-ink">3. Mobile Phone Coexistence</p>
-                    <p>
-                      Replies typed from your WhatsApp Business phone app sync right into the CRM Inbox and pause the bot automatically so staff never clash with AI.
-                    </p>
-                  </div>
-                </div>
-              </section>
-
-              <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 space-y-6">
+            <div className="space-y-5">
+              <section className="surface-card p-4 sm:p-6 space-y-5">
                 <DmMessageEditorCard
                   embedded
                   channel="whatsapp"
@@ -1531,26 +1496,19 @@ export function AdminCrmTab({
                   onError={onError}
                 />
 
-                <form onSubmit={(e) => void saveDelay(e, 'WhatsApp')} className="border-t border-stone-200 pt-5 space-y-3 text-xs">
-                  <div>
-                    <label className="block text-sm font-semibold text-ink">
-                      WhatsApp no-reply handoff alert delay (minutes)
-                    </label>
-                    <p className="mt-1 text-xs leading-5 text-stone-600">
-                      When a client receives the greeting menu and does not pick an option within this many minutes, Zahya flags them in <b>CRM → Needs Staff</b> (set to 0 to turn off).
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
+                <form onSubmit={(e) => void saveDelay(e, 'WhatsApp')} className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 text-xs">
+                  <span className="font-semibold text-ink">No-reply alert delay (min)</span>
+                  <div className="flex items-center gap-2">
                     <input
                       type="number"
                       min={0}
                       max={1440}
                       value={greetingFollowupMinutes}
                       onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-                      className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-2 text-ink"
+                      className="h-9 w-24 rounded-xl border border-stone-200 bg-white px-3 text-ink tabular-nums"
                     />
-                    <button type="submit" disabled={savingDelay} className="primary-button bg-ink text-xs">
-                      {savingDelay ? 'Saving…' : 'Save Alert Delay'}
+                    <button type="submit" disabled={savingDelay} className="primary-button min-h-9 bg-ink px-4 text-xs">
+                      {savingDelay ? 'Saving…' : 'Save'}
                     </button>
                   </div>
                 </form>
@@ -1569,26 +1527,19 @@ export function AdminCrmTab({
               onSaved={onSaved}
               onError={onError}
               autoMessagesExtra={
-                <form onSubmit={(e) => void saveDelay(e, 'Instagram DM')} className="border-t border-stone-200 pt-5 space-y-3 text-xs">
-                  <div>
-                    <label className="block text-sm font-semibold text-ink">
-                      Instagram DM no-reply handoff alert delay (minutes)
-                    </label>
-                    <p className="mt-1 text-xs leading-5 text-stone-600">
-                      When a client receives the greeting menu on Instagram DM and does not pick an option within this many minutes, Zahya flags them in <b>CRM → Needs Staff</b> (set to 0 to turn off).
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
+                <form onSubmit={(e) => void saveDelay(e, 'Instagram DM')} className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 text-xs">
+                  <span className="font-semibold text-ink">No-reply alert delay (min)</span>
+                  <div className="flex items-center gap-2">
                     <input
                       type="number"
                       min={0}
                       max={1440}
                       value={greetingFollowupMinutes}
                       onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-                      className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-2 text-ink"
+                      className="h-9 w-24 rounded-xl border border-stone-200 bg-white px-3 text-ink tabular-nums"
                     />
-                    <button type="submit" disabled={savingDelay} className="primary-button bg-ink text-xs">
-                      {savingDelay ? 'Saving…' : 'Save Alert Delay'}
+                    <button type="submit" disabled={savingDelay} className="primary-button min-h-9 bg-ink px-4 text-xs">
+                      {savingDelay ? 'Saving…' : 'Save'}
                     </button>
                   </div>
                 </form>

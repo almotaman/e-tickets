@@ -36,6 +36,7 @@ export function AdminAnalyticsTab({
   const [loading, setLoading] = useState(true);
   const [pixelInput, setPixelInput] = useState(provider.metaPixelId || '');
   const [savingPixel, setSavingPixel] = useState(false);
+  const [pixelModalOpen, setPixelModalOpen] = useState(false);
 
   useEffect(() => {
     setPixelInput(provider.metaPixelId || '');
@@ -84,7 +85,8 @@ export function AdminAnalyticsTab({
         return;
       }
       if (!res.ok) throw new Error(payload.error || 'Could not save Meta Pixel ID.');
-      await onSaved(check.value ? 'Meta Pixel ID saved & active on your booking page!' : 'Meta Pixel removed.');
+      await onSaved(check.value ? 'Meta Pixel saved!' : 'Meta Pixel removed');
+      setPixelModalOpen(false);
       await load();
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Failed to save Meta Pixel.');
@@ -96,8 +98,66 @@ export function AdminAnalyticsTab({
   const maxDailyViews = Math.max(1, ...(data?.basic.dailySeries ?? []).map((d) => Math.max(d.views, d.bookings)));
 
   return (
-    <div className="space-y-6">
-      <AnalyticsRangeBar range={range} onChangeRange={setRange} loading={loading} onRefresh={() => void load()} />
+    <div className="space-y-5">
+      <AnalyticsRangeBar
+        range={range}
+        onChangeRange={setRange}
+        loading={loading}
+        onRefresh={() => void load()}
+        extra={
+          <button
+            type="button"
+            onClick={() => (isPro ? setPixelModalOpen(true) : onOpenUpgrade())}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+              isPro && data?.metaPixelId
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+            }`}
+          >
+            {isPro ? (
+              <span className={`h-2 w-2 rounded-full ${data?.metaPixelId ? 'bg-emerald-500' : 'bg-stone-300'}`} />
+            ) : (
+              <Lock size={12} className="text-amber-700" />
+            )}
+            <span>Meta Pixel</span>
+          </button>
+        }
+      />
+
+      {pixelModalOpen && isPro && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPixelModalOpen(false)}
+        >
+          <form
+            onSubmit={saveMetaPixel}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm space-y-4 rounded-3xl border border-stone-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-xl font-medium">Meta Pixel</h3>
+              <button
+                type="button"
+                onClick={() => setPixelModalOpen(false)}
+                className="rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-semibold hover:bg-stone-50"
+              >
+                Close
+              </button>
+            </div>
+            <input
+              value={pixelInput}
+              onChange={(e) => setPixelInput(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
+              placeholder="123456789012345"
+              className="field-input text-xs"
+            />
+            <button type="submit" disabled={savingPixel} className="primary-button w-full bg-ink text-xs">
+              {savingPixel ? 'Saving…' : 'Save Pixel ID'}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* FREE TIER: Basic Store Analytics */}
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -196,76 +256,17 @@ export function AdminAnalyticsTab({
         </div>
       )}
 
-      {/* PRO TIER: Meta Pixel + Funnel, Attribution, Clicks, Exits & Journeys */}
-      <section className="rounded-2xl border border-stone-200 bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-ink">Meta / Facebook Pixel Integration</h3>
-              {isPro ? (
-                data?.metaPixelId ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                    <CheckCircle2 size={11} /> Active ({data.metaPixelId})
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-semibold text-stone-700">
-                    <Sparkles size={11} /> Pro Ready
-                  </span>
-                )
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
-                  <Lock size={10} /> Zahya Pro
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-xs text-stone-600">
-              Connect your Meta Pixel ID to fire standard <code className="rounded bg-stone-100 px-1">PageView</code>,{' '}
-              <code className="rounded bg-stone-100 px-1">ViewContent</code>,{' '}
-              <code className="rounded bg-stone-100 px-1">InitiateCheckout</code>, and{' '}
-              <code className="rounded bg-stone-100 px-1">Purchase</code> events on your booking page for Instagram &amp; Facebook Ads.
-            </p>
-          </div>
-          {!isPro && (
-            <button type="button" onClick={onOpenUpgrade} className="primary-button bg-ink text-xs">
-              <Crown size={14} /> Unlock Pro
-            </button>
-          )}
-        </div>
-
-        <form onSubmit={saveMetaPixel} className="flex flex-wrap items-center gap-3">
-          <input
-            value={pixelInput}
-            onChange={(e) => setPixelInput(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
-            disabled={!isPro}
-            placeholder="Meta Pixel ID (e.g. 123456789012345)"
-            className="field-input max-w-sm text-xs disabled:bg-stone-50 disabled:text-stone-400"
-          />
-          {isPro && (
-            <button type="submit" disabled={savingPixel} className="primary-button bg-ink text-xs">
-              {savingPixel ? 'Saving…' : 'Save Pixel ID'}
-            </button>
-          )}
-        </form>
-      </section>
-
       {!isPro ? (
-        <section className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-white p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-display text-xl font-medium text-ink">
-                  Full Pixel Funnel, Traffic Sources &amp; Drop-off Insights
-                </h3>
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
-                  <Lock size={10} /> Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
-                </span>
-              </div>
-              <p className="max-w-2xl text-xs leading-5 text-stone-600">
-                Upgrade to Zahya Pro to unlock exact traffic source attribution (Story Replies, Comment-to-DM, IG Bio, WhatsApp), step-by-step booking drop-off rates, click &amp; exit hotspots, live visitor session journeys, IG automation ROI, and Meta Pixel integration.
-              </p>
+        <section className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-white p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display text-xl font-medium text-ink">Funnel, Sources &amp; Pixel</h3>
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                <Lock size={10} /> Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
+              </span>
             </div>
-            <button type="button" onClick={onOpenUpgrade} className="primary-button bg-ink text-xs">
-              <Crown size={14} /> Unlock Full Analytics
+            <button type="button" onClick={onOpenUpgrade} className="primary-button min-h-10 bg-ink px-4 text-xs">
+              <Crown size={14} /> Unlock Pro
             </button>
           </div>
         </section>

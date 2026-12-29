@@ -215,8 +215,7 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
               <ArrowLeft size={14} /> Back to Admin
             </button>
             <div>
-              <h1 className="font-display text-xl font-medium">Zahya Pro Plan</h1>
-              <p className="text-[11px] text-stone-500">Monthly Pro subscription &amp; receipt verification</p>
+              <h1 className="font-display text-xl font-medium">Zahya Pro</h1>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -270,11 +269,14 @@ export function ProUpgradePage({ navigate }: { navigate: (to: string) => void })
             </div>
             <h2 className="font-display text-2xl font-medium">
               {priceEgp.toLocaleString('en-US')} EGP{' '}
-              <span className="font-sans text-sm font-normal text-stone-500">/ month</span>
+              <span className="font-sans text-sm font-normal text-stone-500">/ mo</span>
             </h2>
-            <p className="text-xs leading-5 text-stone-600">
-              Unlocks the <b>Instagram &amp; WhatsApp Business Suite</b>: 24/7 AI booking &amp; QR Coexistence connect, <b>Comment-to-DM</b> offer replies, <b>Story Reply Auto-DMs</b>, up to 4 <b>Instagram Ice Breakers</b>, custom message editor, and live staff inbox.
-            </p>
+            <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-semibold text-stone-700">
+              <span className="rounded-full bg-stone-100 px-2.5 py-0.5">WhatsApp &amp; IG Automation</span>
+              <span className="rounded-full bg-stone-100 px-2.5 py-0.5">Unified CRM Inbox</span>
+              <span className="rounded-full bg-stone-100 px-2.5 py-0.5">Comment &amp; Story DM</span>
+              <span className="rounded-full bg-stone-100 px-2.5 py-0.5">Meta Pixel &amp; Funnel</span>
+            </div>
           </div>
 
           {isProActive && (
