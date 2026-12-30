@@ -11,7 +11,6 @@ import {
   Globe,
   Home,
   Images,
-  Instagram,
   MapPin,
   MessageCircle,
   Plus,
@@ -37,6 +36,7 @@ import {
 } from '../components/MotionPrimitives.tsx';
 import { evaluateBookingInputRequirements } from '../../shared/microinteractions.ts';
 import { MyBookingsPanel } from '../components/MyBookingsPanel.tsx';
+import { InstagramBrandIcon, WhatsAppBrandIcon } from '../components/PlatformIcons.tsx';
 import { DownloadQrButton, GuestQrWarningFlag, QrCodeBox } from '../components/QrCodeBox.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ServiceDetailView } from '../components/ServiceDetailView.tsx';
@@ -117,6 +117,55 @@ function formatShortDate(ymd: string, lang: UiLang): string {
 function formatHourRange(openHour: number, closeHour: number): string {
   const fmt = (h: number) => `${String(h).padStart(2, '0')}:00`;
   return `${fmt(openHour)}–${fmt(closeHour)}`;
+}
+
+function ServiceThumbnailFrame({
+  imageUrl,
+  alt,
+  category,
+  accentColor,
+  durationLabel,
+}: {
+  imageUrl?: string;
+  alt: string;
+  category: string;
+  accentColor: string;
+  durationLabel: string;
+}) {
+  return (
+    <div className="relative aspect-video w-full overflow-hidden bg-stone-100">
+      {imageUrl ? (
+        <>
+          <img
+            src={imageUrl}
+            alt=""
+            aria-hidden="true"
+            loading="lazy"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-70 blur-xl saturate-125"
+          />
+          <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/[0.05]" />
+          <img
+            src={imageUrl}
+            alt={alt}
+            loading="lazy"
+            className="relative z-10 h-full w-full object-contain transition duration-300 group-hover:scale-[1.02]"
+          />
+        </>
+      ) : (
+        <div
+          className="grid h-full place-items-center p-4 text-center"
+          style={{ backgroundColor: `${accentColor}14` }}
+        >
+          <span className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+            {category}
+          </span>
+        </div>
+      )}
+      <span className="absolute bottom-2.5 end-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
+        <Clock3 size={11} /> {durationLabel}
+      </span>
+    </div>
+  );
 }
 
 function readStorefrontTabFromUrl(): 'store' | 'bookings' {
@@ -562,13 +611,13 @@ export function StorefrontPage({
           </section>
         )
       ) : (
-        <div className="mx-auto max-w-6xl space-y-6 px-3.5 pt-4 sm:space-y-8 sm:px-6 sm:pt-6">
-          {/* STUDIO PROFILE HERO */}
-          <section className="surface-card p-4 sm:p-6">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-3.5 sm:gap-4">
+        <div className="mx-auto max-w-6xl space-y-4 px-3.5 pt-3 sm:space-y-6 sm:px-6 sm:pt-5">
+          {/* COMPACT STUDIO PROFILE HERO */}
+          <section className="surface-card p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
                 <div
-                  className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-2xl font-display text-2xl font-semibold text-white shadow-sm sm:h-20 sm:w-20 sm:text-3xl"
+                  className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl font-display text-lg font-semibold text-white shadow-sm sm:h-12 sm:w-12 sm:text-xl"
                   style={{ backgroundColor: provider.accentColor || '#8b5e68' }}
                 >
                   {provider.logoUrl ? (
@@ -578,58 +627,29 @@ export function StorefrontPage({
                   )}
                 </div>
                 <div className="min-w-0">
-                  <h1 className="font-display text-2xl font-medium leading-tight tracking-[-0.02em] sm:text-3xl">
+                  <h1 className="truncate font-display text-lg font-medium leading-tight tracking-[-0.015em] sm:text-xl">
                     {provider.name}
                   </h1>
                   {provider.tagline && (
-                    <p className="mt-1 line-clamp-2 text-xs text-stone-500 sm:line-clamp-none sm:text-sm">
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-stone-500 sm:text-xs">
                       {provider.tagline}
                     </p>
                   )}
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700">
-                      <Clock3 size={11} className="text-stone-500" />
-                      {formatHourRange(provider.openHour, provider.closeHour)}
-                    </span>
-                    {provider.studioAddress &&
-                      (provider.studioMapsUrl ? (
-                        <a
-                          href={provider.studioMapsUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700 hover:border-stone-400 hover:text-ink"
-                        >
-                          <MapPin size={11} className="shrink-0 text-stone-500" />
-                          <span className="truncate">{provider.studioAddress}</span>
-                        </a>
-                      ) : (
-                        <span className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700">
-                          <MapPin size={11} className="shrink-0 text-stone-500" />
-                          <span className="truncate">{provider.studioAddress}</span>
-                        </span>
-                      ))}
-                    {provider.offersHomeService && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium text-stone-700">
-                        <Home size={11} className="text-stone-500" />
-                        {t.homeOpt}
-                      </span>
-                    )}
-                  </div>
                 </div>
               </div>
 
               {(waHref || igHref) && (
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
                   {waHref && (
                     <a
                       href={waHref}
                       target="_blank"
                       rel="noreferrer"
                       aria-label="WhatsApp"
-                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-800 transition hover:brightness-95"
+                      title="WhatsApp"
+                      className="grid h-9 w-9 place-items-center rounded-xl border border-stone-200/90 bg-white transition hover:border-emerald-300 hover:bg-stone-50"
                     >
-                      <MessageCircle size={15} />
-                      <span>WhatsApp</span>
+                      <WhatsAppBrandIcon size={18} />
                     </a>
                   )}
                   {igHref && (
@@ -638,30 +658,57 @@ export function StorefrontPage({
                       target="_blank"
                       rel="noreferrer"
                       aria-label="Instagram"
-                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-semibold text-ink transition hover:bg-stone-50"
+                      title={`@${provider.instagramHandle.replace(/^@+/, '')}`}
+                      className="grid h-9 w-9 place-items-center rounded-xl border border-stone-200/90 bg-white transition hover:border-stone-300 hover:bg-stone-50"
                     >
-                      <Instagram size={15} />
-                      <span className="max-w-[110px] truncate">
-                        @{provider.instagramHandle.replace(/^@+/, '')}
-                      </span>
+                      <InstagramBrandIcon size={18} />
                     </a>
                   )}
                 </div>
               )}
             </div>
 
-            {igContextToken && (
-              <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-900">
-                <CheckCircle2 size={13} className="shrink-0 text-emerald-700" />
-                {dmChannel === 'whatsapp'
-                  ? lang === 'ar'
-                    ? 'متصل بواتساب · QR سيصلك في المحادثة'
-                    : 'WhatsApp linked · QR sent to chat'
-                  : lang === 'ar'
-                    ? 'متصل بإنستغرام · QR سيصلك في الخاص'
-                    : 'Instagram linked · QR sent to DM'}
-              </div>
-            )}
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-stone-100 pt-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-stone-200/80 bg-stone-50 px-2 py-0.5 text-[10.5px] font-medium text-stone-600">
+                <Clock3 size={10} className="text-stone-500" />
+                {formatHourRange(provider.openHour, provider.closeHour)}
+              </span>
+              {provider.studioAddress &&
+                (provider.studioMapsUrl ? (
+                  <a
+                    href={provider.studioMapsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex max-w-[175px] items-center gap-1 truncate rounded-full border border-stone-200/80 bg-stone-50 px-2 py-0.5 text-[10.5px] font-medium text-stone-600 hover:border-stone-400 hover:text-ink sm:max-w-[260px]"
+                  >
+                    <MapPin size={10} className="shrink-0 text-stone-500" />
+                    <span className="truncate">{provider.studioAddress}</span>
+                  </a>
+                ) : (
+                  <span className="inline-flex max-w-[175px] items-center gap-1 truncate rounded-full border border-stone-200/80 bg-stone-50 px-2 py-0.5 text-[10.5px] font-medium text-stone-600 sm:max-w-[260px]">
+                    <MapPin size={10} className="shrink-0 text-stone-500" />
+                    <span className="truncate">{provider.studioAddress}</span>
+                  </span>
+                ))}
+              {provider.offersHomeService && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-stone-200/80 bg-stone-50 px-2 py-0.5 text-[10.5px] font-medium text-stone-600">
+                  <Home size={10} className="text-stone-500" />
+                  {t.homeOpt}
+                </span>
+              )}
+              {igContextToken && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800">
+                  <CheckCircle2 size={10} className="shrink-0 text-emerald-700" />
+                  {dmChannel === 'whatsapp'
+                    ? lang === 'ar'
+                      ? 'متصل بواتساب · QR في المحادثة'
+                      : 'WhatsApp linked · QR in chat'
+                    : lang === 'ar'
+                      ? 'متصل بإنستغرام · QR في الخاص'
+                      : 'IG linked · QR in DM'}
+                </span>
+              )}
+            </div>
           </section>
 
           {/* SECTION SWITCHER (ONLY WHEN LOOKBOOK EXISTS) */}
@@ -747,18 +794,31 @@ export function StorefrontPage({
               })}
             </section>
           ) : (
-            <div className="space-y-8">
-              {/* OFFERS */}
+            <div className="space-y-5 sm:space-y-7">
+              {/* OFFERS (Compact Promo Cards) */}
               {offers.length > 0 && (
-                <section className="space-y-4">
-                  <div className="flex items-center gap-2">
-                    <Gift size={18} className="text-amber-700" />
-                    <h2 className="font-display text-xl font-medium sm:text-2xl">
-                      {lang === 'ar' ? 'العروض' : 'Offers'}
-                    </h2>
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Gift size={16} className="text-amber-700" />
+                      <h2 className="font-display text-lg font-medium sm:text-xl">
+                        {lang === 'ar' ? 'العروض' : 'Offers'}
+                      </h2>
+                    </div>
+                    {offers.length > 1 && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                        {offers.length}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div
+                    className={
+                      offers.length > 1
+                        ? 'no-scrollbar -mx-3.5 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3.5 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 lg:grid-cols-3'
+                        : 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'
+                    }
+                  >
                     {offers.map((offer) => {
                       const isSelected = selectedIds.includes(offer.id);
                       const lines = getServicePriceLines(provider, offer);
@@ -769,108 +829,135 @@ export function StorefrontPage({
                         ? resolveDepositForService(provider, offer, mainLine.amount, mainLine.currency)
                         : 0;
                       const detailHref = serviceDetailHref(offer.id);
+                      const includedNames = (offer.includedServiceIds ?? [])
+                        .map((id) => services.find((s) => s.id === id)?.title)
+                        .filter((x): x is string => Boolean(x));
+                      const detailSummary = [
+                        includedNames.length > 0
+                          ? `${lang === 'ar' ? 'يشمل' : 'Includes'}: ${includedNames.join(' + ')}`
+                          : '',
+                        offer.description,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
 
                       return (
                         <article
                           key={offer.id}
-                          className={`group flex flex-col justify-between overflow-hidden rounded-3xl border bg-white transition-all hover:shadow-md ${
+                          className={`group flex flex-col justify-between rounded-2xl border bg-white p-3.5 transition-all hover:shadow-md ${
+                            offers.length > 1 ? 'w-[86%] max-w-[330px] shrink-0 snap-start sm:w-auto sm:max-w-none' : ''
+                          } ${
                             isSelected
                               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
                               : 'border-amber-200/80'
                           }`}
                         >
-                          <a
-                            href={detailHref}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              navigate(detailHref);
-                            }}
-                            className="relative block aspect-[4/3] w-full overflow-hidden bg-amber-50/60"
-                          >
-                            {offer.imageUrl ? (
-                              <img
-                                src={offer.imageUrl}
-                                alt={offer.title}
-                                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-                              />
-                            ) : (
-                              <div className="grid h-full place-items-center text-amber-700/70">
-                                <Gift size={36} strokeWidth={1.5} />
-                              </div>
-                            )}
-                            <div className="absolute start-3 top-3 flex flex-wrap gap-1.5">
-                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-950/90 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-sm">
-                                <Tag size={10} /> {offer.badgeLabel || (lang === 'ar' ? 'عرض' : 'Offer')}
-                              </span>
-                              {savings !== null && !(offer.badgeLabel && /\d+\s*%/.test(offer.badgeLabel)) && (
-                                <span className="rounded-full bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white">
-                                  -{savings}%
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-950 px-2 py-0.5 text-[10px] font-bold text-white">
+                                  <Tag size={9} /> {offer.badgeLabel || (lang === 'ar' ? 'عرض' : 'Offer')}
                                 </span>
-                              )}
+                                {savings !== null && !(offer.badgeLabel && /\d+\s*%/.test(offer.badgeLabel)) && (
+                                  <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                    -{savings}%
+                                  </span>
+                                )}
+                              </div>
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-stone-100 px-2 py-0.5 text-[10.5px] font-semibold text-stone-600">
+                                <Clock3 size={10} /> {formatDurationLabel(offer.durationMinutes)}
+                              </span>
                             </div>
-                            <span className="absolute bottom-3 end-3 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
-                              <Clock3 size={11} /> {formatDurationLabel(offer.durationMinutes)}
-                            </span>
-                          </a>
 
-                          <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
-                            <div>
-                              <a
-                                href={detailHref}
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  navigate(detailHref);
-                                }}
-                                className="block font-display text-lg font-medium leading-snug text-ink hover:underline sm:text-xl"
-                              >
-                                {offer.title}
-                              </a>
-                              {offer.description && (
-                                <p className="mt-1 line-clamp-2 text-xs leading-5 text-stone-500">
-                                  {offer.description}
+                            <div className="mt-2.5 flex items-start gap-2.5">
+                              {offer.imageUrl && (
+                                <a
+                                  href={detailHref}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    navigate(detailHref);
+                                  }}
+                                  className="relative block h-14 w-24 shrink-0 overflow-hidden rounded-xl bg-stone-100"
+                                >
+                                  <img
+                                    src={offer.imageUrl}
+                                    alt=""
+                                    aria-hidden="true"
+                                    loading="lazy"
+                                    className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-70 blur-lg saturate-125"
+                                  />
+                                  <img
+                                    src={offer.imageUrl}
+                                    alt={offer.title}
+                                    loading="lazy"
+                                    className="relative z-10 h-full w-full object-contain"
+                                  />
+                                </a>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <a
+                                  href={detailHref}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    navigate(detailHref);
+                                  }}
+                                  className="block truncate font-display text-base font-medium leading-snug text-ink hover:underline"
+                                >
+                                  {offer.title}
+                                </a>
+                                {detailSummary && (
+                                  <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-stone-500">
+                                    {detailSummary}
+                                  </p>
+                                )}
+                                {offer.validUntil && (
+                                  <p className="mt-0.5 text-[10.5px] font-medium text-amber-800">
+                                    {lang === 'ar' ? `حتى ${offer.validUntil}` : `Until ${offer.validUntil}`}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-baseline gap-1.5">
+                                <span className="font-display text-base font-semibold text-ink tabular-nums sm:text-lg">
+                                  {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
+                                </span>
+                                {origAmt > 0 && mainLine && origAmt > mainLine.amount && (
+                                  <span className="text-[11px] text-stone-400 line-through tabular-nums">
+                                    {formatCurrency(origAmt, mainLine.currency)}
+                                  </span>
+                                )}
+                              </div>
+                              {mainLine && dep > 0 && (
+                                <p className="text-[10px] font-medium text-stone-500 tabular-nums">
+                                  {t.deposit} {formatCurrency(dep, mainLine.currency)}
                                 </p>
                               )}
                             </div>
 
-                            <div className="mt-4 space-y-3">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <div className="flex flex-wrap items-baseline gap-1.5">
-                                  <span className="font-display text-xl font-medium text-ink tabular-nums">
-                                    {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
-                                  </span>
-                                  {origAmt > 0 && mainLine && origAmt > mainLine.amount && (
-                                    <span className="text-xs text-stone-400 line-through tabular-nums">
-                                      {formatCurrency(origAmt, mainLine.currency)}
-                                    </span>
-                                  )}
-                                </div>
-                                {mainLine && dep > 0 && (
-                                  <span className="shrink-0 whitespace-nowrap rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600 tabular-nums">
-                                    {t.deposit} {formatCurrency(dep, mainLine.currency)}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => bookServiceNow(offer)}
-                                  className="inline-flex min-h-10 flex-1 items-center justify-center rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white transition hover:brightness-95 active:scale-[0.99]"
-                                >
-                                  {t.bookService}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => toggleService(offer, e.currentTarget)}
-                                  aria-label={isSelected ? t.selected : t.addToSelection}
-                                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition ${
-                                    isSelected
-                                      ? 'border-ink bg-ink text-white'
-                                      : 'border-stone-200 bg-stone-50 text-ink hover:bg-stone-100'
-                                  }`}
-                                >
-                                  {isSelected ? <Check size={16} strokeWidth={2.5} /> : <Plus size={16} />}
-                                </button>
-                              </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => bookServiceNow(offer)}
+                                className="inline-flex h-9 items-center justify-center rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-white transition hover:brightness-95 active:scale-[0.99]"
+                              >
+                                {t.bookService}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => toggleService(offer, e.currentTarget)}
+                                aria-label={isSelected ? t.selected : t.addToSelection}
+                                className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition ${
+                                  isSelected
+                                    ? 'border-ink bg-ink text-white'
+                                    : 'border-stone-200 bg-stone-50 text-ink hover:bg-stone-100'
+                                }`}
+                              >
+                                {isSelected ? <Check size={15} strokeWidth={2.5} /> : <Plus size={15} />}
+                              </button>
                             </div>
                           </div>
                         </article>
@@ -953,7 +1040,7 @@ export function StorefrontPage({
                       return (
                         <article
                           key={svc.id}
-                          className={`group flex flex-col justify-between overflow-hidden rounded-3xl border bg-white transition-all hover:shadow-md ${
+                          className={`group flex flex-col justify-between overflow-hidden rounded-2xl border bg-white transition-all hover:shadow-md ${
                             isSelected
                               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
                               : 'border-stone-200/80'
@@ -965,30 +1052,18 @@ export function StorefrontPage({
                               e.preventDefault();
                               navigate(detailHref);
                             }}
-                            className="relative block aspect-[4/3] w-full overflow-hidden bg-stone-100"
+                            className="block w-full"
                           >
-                            {svc.imageUrl ? (
-                              <img
-                                src={svc.imageUrl}
-                                alt={svc.title}
-                                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-                              />
-                            ) : (
-                              <div
-                                className="grid h-full place-items-center p-4 text-center"
-                                style={{ backgroundColor: `${provider.accentColor || '#8b5e68'}14` }}
-                              >
-                                <span className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                                  {svc.category}
-                                </span>
-                              </div>
-                            )}
-                            <span className="absolute bottom-3 end-3 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
-                              <Clock3 size={11} /> {formatDurationLabel(svc.durationMinutes)}
-                            </span>
+                            <ServiceThumbnailFrame
+                              imageUrl={svc.imageUrl}
+                              alt={svc.title}
+                              category={svc.category}
+                              accentColor={provider.accentColor || '#8b5e68'}
+                              durationLabel={formatDurationLabel(svc.durationMinutes)}
+                            />
                           </a>
 
-                          <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
+                          <div className="flex flex-1 flex-col justify-between p-3.5 sm:p-4">
                             <div>
                               <p className="text-[11px] font-semibold uppercase tracking-wide text-stone-400">
                                 {svc.category}
@@ -1010,7 +1085,7 @@ export function StorefrontPage({
                               )}
                             </div>
 
-                            <div className="mt-4 space-y-3">
+                            <div className="mt-3 space-y-2.5">
                               <div className="flex items-baseline justify-between gap-2">
                                 <span className="font-display text-xl font-medium text-ink tabular-nums">
                                   {lines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')}
