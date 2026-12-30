@@ -2083,9 +2083,10 @@ export function buildGreetingMenuStructuredReply(opts: {
     opts.customButtonLabels?.cancel?.trim() || DM_TEMPLATE_SPECS.btn_cancel.defaults[btnLang],
   );
 
-  // WhatsApp interactive buttons allow either 3 quick-reply buttons OR 1 cta_url button, never mixed in one bubble.
-  // For WhatsApp we place 3 Quick Reply buttons on the greeting bubble; tapping Book Now immediately replies with the cta_url link.
-  const useDirectUrlButton = Boolean(bookingUrl) && opts.channel !== 'whatsapp';
+  // Book Now always opens the booking link directly (no extra step).
+  // WhatsApp cannot mix a cta_url button with reply buttons in one bubble, so the WhatsApp sender
+  // splits this into a cta_url bubble (Book Now) followed by a 2-button bubble (Questions / Cancel).
+  const useDirectUrlButton = Boolean(bookingUrl);
   const bookBtn: DmInteractiveButton = useDirectUrlButton
     ? { type: 'url', title: bookTitle, url: bookingUrl }
     : { type: 'postback', title: bookTitle, payload: MENU_PAYLOAD_BOOK };
@@ -2117,7 +2118,7 @@ export function buildGreetingMenuStructuredReply(opts: {
 
   const promptBody = sliceSafeUnicode(intro, 600);
   const fallbackText = sliceSafeUnicode(
-    useDirectUrlButton && bookingUrl
+    useDirectUrlButton && bookingUrl && opts.channel !== 'whatsapp'
       ? `${intro}\n\n🔗 ${buttons[0].title}:\n${bookingUrl}\n\n2️⃣ ${buttons[1].title}\n3️⃣ ${buttons[2].title}`
       : `${intro}\n\n1️⃣ ${buttons[0].title}\n2️⃣ ${buttons[1].title}\n3️⃣ ${buttons[2].title}`,
     900,

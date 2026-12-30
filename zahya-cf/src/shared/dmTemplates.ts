@@ -10,7 +10,6 @@ export const DM_BUTTON_TEMPLATE_KEYS: readonly DmTemplateKey[] = [
 
 export const OPTION_B_MESSAGE_KEYS: readonly DmTemplateKey[] = [
   'welcome_menu',
-  'booking_link_dm',
   'inquiry_prompt',
   'complaint_prompt',
   'booking_submitted_dm',
@@ -20,7 +19,6 @@ export const OPTION_B_MESSAGE_KEYS: readonly DmTemplateKey[] = [
 
 export const WHATSAPP_FLOW_MESSAGE_KEYS: readonly DmTemplateKey[] = [
   'welcome_menu',
-  'booking_link_dm',
   'inquiry_prompt',
   'complaint_prompt',
   'booking_submitted_dm',
@@ -31,6 +29,7 @@ export const WHATSAPP_FLOW_MESSAGE_KEYS: readonly DmTemplateKey[] = [
 ] as const;
 
 export const LEGACY_DM_MESSAGE_KEYS: readonly DmTemplateKey[] = [
+  'booking_link_dm',
   'greeting',
   'ask_date',
   'ask_time',
@@ -117,10 +116,10 @@ export const DM_TEMPLATE_SPECS: Record<DmTemplateKey, DmTemplateSpec> = {
   },
   booking_link_dm: {
     key: 'booking_link_dm',
-    labelEn: '1b. Book Link Message (WhatsApp)',
-    labelAr: '١ب. رسالة رابط الحجز (واتساب)',
-    descriptionEn: 'Sent when the customer taps Book Now on WhatsApp, directly above your booking page button.',
-    descriptionAr: 'تُرسل عند ضغط العميل على زر الحجز في واتساب ومعها زر فتح صفحة الحجز مباشرة.',
+    labelEn: 'Typed "Book" Fallback (WhatsApp)',
+    labelAr: 'رد كتابة "حجز" نصياً (واتساب)',
+    descriptionEn: 'Sent only if the customer types "1" or "Book" instead of tapping the Book button on WhatsApp.',
+    descriptionAr: 'تُرسل فقط إذا كتب العميل «1» أو «احجز» بدلاً من الضغط على زر الحجز في واتساب.',
     maxLength: 500,
     allowedTokens: ['client_name', 'store_name'],
     criticalTokens: [],
@@ -139,8 +138,8 @@ export const DM_TEMPLATE_SPECS: Record<DmTemplateKey, DmTemplateSpec> = {
     key: 'btn_book',
     labelEn: 'Button 1: Book Online',
     labelAr: 'الزر الأول: الحجز من الرابط',
-    descriptionEn: 'Opens your storefront inside Instagram browser (max 20 characters per Meta limit).',
-    descriptionAr: 'يفتح صفحة المتجر داخل إنستغرام للحجز فوراً (الحد الأقصى 20 حرفاً).',
+    descriptionEn: 'Opens your booking page directly on Instagram & WhatsApp (max 20 characters per Meta limit).',
+    descriptionAr: 'يفتح صفحة الحجز مباشرة في إنستغرام وواتساب (الحد الأقصى 20 حرفاً).',
     maxLength: 20,
     allowedTokens: [],
     criticalTokens: [],

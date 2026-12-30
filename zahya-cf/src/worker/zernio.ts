@@ -772,7 +772,7 @@ export function buildWhatsAppZernioBodies(
       return [makeReplyButtonsBody(payload.text, postbackBtns)];
     }
     if (urlBtns.length > 0 && postbackBtns.length > 0) {
-      const followPrompt = /[\u0600-\u06FF]/.test(payload.text) ? 'خيارات إضافية:' : 'More options:';
+      const followPrompt = /[\u0600-\u06FF]/.test(payload.text) ? 'أو اختر من هنا 👇' : 'Or choose an option 👇';
       return [
         makeCtaUrlBody(payload.text, urlBtns[0].title, urlBtns[0].url!),
         makeReplyButtonsBody(followPrompt, postbackBtns),

@@ -2455,10 +2455,15 @@ assert.equal(waGreetRes.status, 200);
 assert.equal(waOut.length, 1);
 assert.equal(waOut[0].channel, 'whatsapp');
 const waGreetBodies = buildWhatsAppZernioBodies(WA_ACC_ID, waOut[0].payload);
-assert.equal(waGreetBodies[0].interactive, undefined);
-assert.equal(Array.isArray(waGreetBodies[0].buttons), true);
-assert.equal(waGreetBodies[0].buttons.length, 3);
-assert.equal(waGreetBodies[0].buttons[0].payload, 'ZAHYA_MENU:BOOK');
+// Book Now opens the booking link directly (cta_url), followed by a 2-button bubble for Questions / Cancel
+assert.equal(waGreetBodies.length, 2);
+assert.equal(waGreetBodies[0].interactive?.type, 'cta_url');
+assert.match(String(waGreetBodies[0].interactive?.action?.parameters?.url || ''), /dm_ch=whatsapp/);
+assert.match(String(waGreetBodies[0].interactive?.action?.parameters?.url || ''), /ig_t=/);
+assert.equal(Array.isArray(waGreetBodies[1].buttons), true);
+assert.equal(waGreetBodies[1].buttons.length, 2);
+assert.equal(waGreetBodies[1].buttons[0].payload, 'ZAHYA_MENU:INQUIRY');
+assert.equal(waGreetBodies[1].buttons[1].payload, 'ZAHYA_MENU:CANCEL');
 assert.equal(waOut[0].payload.fallbackText?.includes('ig_t='), false);
 
 const waBookTapRes = await sendSigned(
@@ -2499,8 +2504,8 @@ const quotaCheck = await loadWhatsAppMonthlyQuota(db, {
   nowIso: '2026-12-29T09:05:00.000Z',
 });
 assert.equal(quotaCheck.monthlyLimit, 1000);
-assert.equal(quotaCheck.usedCount, 2);
-assert.equal(quotaCheck.remainingCount, 998);
+assert.equal(quotaCheck.usedCount, 3);
+assert.equal(quotaCheck.remainingCount, 997);
 assert.equal(quotaCheck.overageCount, 0);
 assert.equal(quotaCheck.periodMonth, '2026-12');
 console.log('[PASS] 37. WhatsApp 1,000 monthly free limit real counter (used & remaining tracking) verified');

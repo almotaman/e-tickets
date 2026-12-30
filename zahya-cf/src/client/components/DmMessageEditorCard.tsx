@@ -760,7 +760,7 @@ export function DmMessageEditorCard({
             const primarySet = new Set<DmTemplateKey>(primaryKeys);
             const legacySet = new Set<DmTemplateKey>(
               channel === 'whatsapp'
-                ? (['greeting', 'booked_confirmation', 'handoff_reply'] as readonly DmTemplateKey[])
+                ? (['booking_link_dm', 'greeting', 'booked_confirmation', 'handoff_reply'] as readonly DmTemplateKey[])
                 : LEGACY_DM_MESSAGE_KEYS,
             );
             const hqMessageSet = new Set<DmTemplateKey>([

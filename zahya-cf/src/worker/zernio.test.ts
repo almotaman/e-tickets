@@ -9213,13 +9213,18 @@ test('WhatsApp Business Coexistence QR connect, parallel IG+WA isolation, intera
     assert.equal(gWaRes.status, 200);
     const greetCall = zernioRequests.find((r) => r.url.includes('/thr_wa_client_1/messages'));
     assert.ok(greetCall);
-    assert.equal(greetCall.body.interactive, undefined);
-    const greetButtons = greetCall.body.buttons as Array<{ type: string; title: string; payload: string }>;
+    // Book Now opens the booking link directly (cta_url bubble), then Questions / Cancel reply buttons bubble
+    assert.equal((greetCall.body.interactive as { type?: string } | undefined)?.type, 'cta_url');
+    assert.match(
+      String((greetCall.body.interactive as { action?: { parameters?: { url?: string } } }).action?.parameters?.url || ''),
+      /dm_ch=whatsapp/,
+    );
+    const greetCalls = zernioRequests.filter((r) => r.url.includes('/thr_wa_client_1/messages'));
+    const greetButtons = greetCalls[1]?.body.buttons as Array<{ type: string; title: string; payload: string }>;
     assert.equal(Array.isArray(greetButtons), true);
-    assert.equal(greetButtons.length, 3);
-    assert.equal(greetButtons[0]?.payload, 'ZAHYA_MENU:BOOK');
-    assert.equal(greetButtons[1]?.payload, 'ZAHYA_MENU:INQUIRY');
-    assert.equal(greetButtons[2]?.payload, 'ZAHYA_MENU:CANCEL');
+    assert.equal(greetButtons.length, 2);
+    assert.equal(greetButtons[0]?.payload, 'ZAHYA_MENU:INQUIRY');
+    assert.equal(greetButtons[1]?.payload, 'ZAHYA_MENU:CANCEL');
 
     // Tap Book Now quick reply via Zernio's metadata.interactiveId -> emits WhatsApp cta_url booking link with dm_ch=whatsapp
     const beforeBookCount = zernioRequests.length;
@@ -9749,18 +9754,28 @@ test('WhatsApp Option C storefront link, Arabic template/language sync, Zernio B
     // Turn 1: Greeting -> customized `welcome_menu` + custom Arabic button labels win over legacy `greeting`!
     const t1 = await sendWa('e_f_1', 0, { text: 'السلام عليكم' });
     assert.equal(t1.status, 200);
+    const greetCtaReq = zernioRequests[zernioRequests.length - 2];
     const greetReq = zernioRequests[zernioRequests.length - 1];
-    assert.match(String(greetReq.body.message || ''), /منورة MELANIN يا Layla 🌷/);
-    assert.equal(String(greetReq.body.message || '').includes('LEGACY GREETING'), false);
+    const greetCtaInteractive = greetCtaReq.body.interactive as {
+      type?: string;
+      body?: { text?: string };
+      action?: { parameters?: { display_text?: string } };
+    };
+    assert.equal(greetCtaInteractive?.type, 'cta_url');
+    assert.match(String(greetCtaInteractive?.body?.text || ''), /منورة MELANIN يا Layla 🌷/);
+    assert.equal(String(greetCtaInteractive?.body?.text || '').includes('LEGACY GREETING'), false);
+    assert.equal(greetCtaInteractive?.action?.parameters?.display_text, 'احجزي موعدك ✨');
     const greetBtns = greetReq.body.buttons as Array<{ title: string; payload: string }>;
-    assert.equal(greetBtns[0]?.title, 'احجزي موعدك ✨');
-    assert.equal(greetBtns[1]?.title, 'اسألينا الآن');
-    assert.equal(greetBtns[2]?.title, 'تعديل أو إلغاء');
+    assert.equal(greetBtns[0]?.title, 'اسألينا الآن');
+    assert.equal(greetBtns[1]?.title, 'تعديل أو إلغاء');
 
     // Turn 2: Sending "Main menu" on an Arabic store/conversation MUST NOT switch it to English!
     const tMainMenu = await sendWa('e_f_main', 1, { text: 'Main menu' });
     assert.equal(tMainMenu.status, 200);
-    assert.match(String(zernioRequests[zernioRequests.length - 1].body.message || ''), /منورة MELANIN يا Layla 🌷/);
+    assert.match(
+      String((zernioRequests[zernioRequests.length - 2].body.interactive as { body?: { text?: string } })?.body?.text || ''),
+      /منورة MELANIN يا Layla 🌷/,
+    );
     assert.equal(conversations[0]?.preferred_lang, 'ar');
 
     // Turn 3: Tap Book Now -> Option C: emits customized `booking_link_dm` + cta_url storefront link using custom `btn_book`!
@@ -10127,7 +10142,7 @@ test('WhatsApp 1,000 monthly free service messages counter tracks real outbound 
     assert.equal(igRes.status, 200);
 
     // 2. Send 3 WhatsApp turns:
-    //    - Greeting (1 msg)
+    //    - Greeting (2 msgs: Book Now cta_url + Questions/Cancel buttons)
     //    - Cancel/Reschedule menu (1 msg)
     //    - Pick Reschedule -> picks day with 16 open 30-min slots (9:00..16:30) = 2 Interactive List messages!
     const w1 = await sendSignedEvent('whatsapp', 'eq_wa_1', 'mq_wa_1', 'أهلاً');
@@ -10148,14 +10163,14 @@ test('WhatsApp 1,000 monthly free service messages counter tracks real outbound 
     });
     assert.equal(w4.status, 200); // 16 slots -> 2 WhatsApp lists sent (+1 extra unit!)
 
-    // Total Zahya WhatsApp outbound dispatches so far = 1 + 1 + 1 + 2 = 5!
+    // Total Zahya WhatsApp outbound dispatches so far = 2 + 1 + 1 + 2 = 6!
     // 3. Failed send does NOT eat quota (offsets pre-logged row by -1)
     failNextWaSend = true;
     const w5Fail = await sendSignedEvent('whatsapp', 'eq_wa_5_fail', 'mq_wa_5_fail', '10:00');
     assert.equal(w5Fail.status, 200);
     failNextWaSend = false;
 
-    // 4. Add a direct manual outbound staff message on WhatsApp -> +1 => total = 6
+    // 4. Add a direct manual outbound staff message on WhatsApp -> +1 => total = 7
     dmMessages.push({
       id: 'dmm_staff_q_1',
       conversation_id: dmMessages.find((m) => m.store_slug === proStore.slug && m.zernio_account_id === 'acc_q_wa')?.conversation_id,
@@ -10197,11 +10212,11 @@ test('WhatsApp 1,000 monthly free service messages counter tracks real outbound 
     };
     assert.ok(json1.whatsappQuota);
     assert.equal(json1.whatsappQuota.monthlyLimit, 1000);
-    assert.equal(json1.whatsappQuota.zahyaLoggedUsed, 6);
+    assert.equal(json1.whatsappQuota.zahyaLoggedUsed, 7);
     assert.equal(json1.whatsappQuota.metaReportedUsed, 2);
-    // Uses Math.max(meta=2, zahya=6) = 6 -> 994 left!
-    assert.equal(json1.whatsappQuota.usedCount, 6);
-    assert.equal(json1.whatsappQuota.remainingCount, 994);
+    // Uses Math.max(meta=2, zahya=7) = 7 -> 993 left!
+    assert.equal(json1.whatsappQuota.usedCount, 7);
+    assert.equal(json1.whatsappQuota.remainingCount, 993);
     assert.equal(json1.whatsappQuota.overageCount, 0);
     assert.equal(json1.whatsappQuota.qualityRating, 'GREEN');
     assert.equal(json1.whatsappQuota.periodMonth, '2026-12');
@@ -10492,7 +10507,7 @@ test('CRM Inbox enforces Pro paywall, grants all Pro team staff access, isolates
       connected: true,
       nowIso: '2026-12-29T10:03:00.000Z',
     });
-    assert.equal(waQuotaAfterPhone.zahyaLoggedUsed, 1); // Only the initial bot greeting (not phone_app echo)
+    assert.equal(waQuotaAfterPhone.zahyaLoggedUsed, 2); // Only the initial bot greeting (2 bubbles), not phone_app echo
 
     // 5. All Pro store staff (Receptionist with view_schedule only) loads CRM Inbox & sees linked booking + queue triage!
     const inboxRes = await handleAdminCrmRoutes(
