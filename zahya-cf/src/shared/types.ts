@@ -33,6 +33,19 @@ export interface StaffWorkloadStats {
   weekMinutes: number;
 }
 
+export interface StoreBranch {
+  id: string;
+  name: string;
+  address: string;
+  mapsUrl: string;
+  phone: string;
+  openHour?: number | null;
+  closeHour?: number | null;
+  workingDays?: string[];
+  isActive: boolean;
+  sortOrder: number;
+}
+
 export interface StoreTeamMember {
   id: string;
   providerId: string;
@@ -46,6 +59,7 @@ export interface StoreTeamMember {
   avatarUrl: string;
   isStaff: boolean;
   isActive: boolean;
+  branchIds?: string[];
   sortOrder: number;
   createdAt: string;
   joinedAt: string;
@@ -73,6 +87,7 @@ export interface PublicStaffMember {
   roleName: string;
   specialty: string;
   avatarUrl: string;
+  branchIds?: string[];
   sortOrder: number;
 }
 
@@ -94,6 +109,7 @@ export interface Provider {
   accentColor: string;
   studioAddress: string;
   studioMapsUrl: string;
+  branches?: StoreBranch[];
   whatsappNumber: string;
   instagramHandle: string;
   instapayHandle: string;
@@ -139,6 +155,7 @@ export interface Service {
   imageUrl: string;
   description: string;
   staffIds: string[];
+  branchIds?: string[];
   isActive: boolean;
   sortOrder: number;
 }
@@ -168,6 +185,9 @@ export interface Booking {
   endTime: string;
   locationMode: LocationMode;
   clientAddress: string;
+  branchId?: string;
+  branchName?: string;
+  branchAddress?: string;
   totalPrice: number;
   depositRequired: number;
   currency: CurrencyCode;
@@ -367,6 +387,7 @@ export interface CrmLinkedBookingSummary {
   totalPrice: number;
   currency: CurrencyCode;
   qrToken: string;
+  branchName?: string;
 }
 
 export interface CrmConversationItem extends DmHandoffThread {

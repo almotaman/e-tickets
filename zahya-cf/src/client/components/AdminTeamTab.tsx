@@ -19,9 +19,11 @@ import {
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { HoldToConfirmButton, triggerParticleBurst } from './MotionPrimitives.tsx';
+import { BranchScopePicker } from './BranchControls.tsx';
 import { formatDurationLabel } from '../../shared/pricing.ts';
 import { STORE_PERMISSIONS } from '../../shared/staffAllocation.ts';
 import type {
+  StoreBranch,
   StorePermission,
   StoreRole,
   StoreTeamMember,
@@ -31,6 +33,7 @@ type AuthedFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<R
 
 export function AdminTeamTab({
   storeName,
+  branches = [],
   roles,
   team,
   adminFetch,
@@ -39,6 +42,7 @@ export function AdminTeamTab({
   onError,
 }: {
   storeName: string;
+  branches?: StoreBranch[];
   roles: StoreRole[];
   team: StoreTeamMember[];
   adminFetch: AuthedFetcher;
@@ -62,6 +66,7 @@ export function AdminTeamTab({
   const [isActive, setIsActive] = useState(true);
   const [specialty, setSpecialty] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
+  const [branchIds, setBranchIds] = useState<string[]>([]);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [savingMember, setSavingMember] = useState(false);
 
@@ -84,6 +89,7 @@ export function AdminTeamTab({
     setIsActive(true);
     setSpecialty('');
     setAvatarUrl('');
+    setBranchIds([]);
     setMemberModalOpen(true);
   }
 
@@ -97,6 +103,7 @@ export function AdminTeamTab({
     setIsActive(member.isActive);
     setSpecialty(member.specialty);
     setAvatarUrl(member.avatarUrl);
+    setBranchIds(member.branchIds ?? []);
     setMemberModalOpen(true);
   }
 
@@ -164,6 +171,7 @@ export function AdminTeamTab({
         isActive,
         specialty,
         avatarUrl,
+        branchIds,
       };
       const res = await adminFetch(
         editingMember ? `/api/admin/team/${encodeURIComponent(editingMember.id)}` : '/api/admin/team',
@@ -712,6 +720,15 @@ export function AdminTeamTab({
                 className="field-input"
               />
             </div>
+
+            {branches.length > 1 && (
+              <BranchScopePicker
+                branches={branches}
+                value={branchIds}
+                onChange={setBranchIds}
+                label="Assigned Branches"
+              />
+            )}
 
             <div className="flex flex-wrap items-center gap-3">
               {avatarUrl && (

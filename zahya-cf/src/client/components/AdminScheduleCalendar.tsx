@@ -25,6 +25,11 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatCancelledRemaining, isCancelledExpired } from '../../shared/bookingLifecycle.ts';
 import {
+  getActiveBranches,
+  getEligibleStaffForBranch,
+  resolveBookingLocationDisplay,
+} from '../../shared/branches.ts';
+import {
   computeMultiServiceQuote,
   formatCurrency,
   getServicePriceLines,
@@ -76,6 +81,7 @@ export interface ManualBookingInput {
   bookingDate: string;
   startTime: string;
   staffMemberId: string;
+  branchId?: string;
   currency?: string;
   locationMode: 'studio' | 'home';
   clientAddress: string;
@@ -354,6 +360,7 @@ export function AdminScheduleCalendar({
   const [cursorDate, setCursorDate] = useState(() => cairoTodayInfo().date);
   const [showHistory, setShowHistory] = useState(false);
   const [staffFilter, setStaffFilter] = useState('all');
+  const [branchFilter, setBranchFilter] = useState('all');
   const [listFilter, setListFilter] = useState<'all' | 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled'>('all');
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [showCancelledRecovery, setShowCancelledRecovery] = useState(false);
@@ -388,6 +395,7 @@ export function AdminScheduleCalendar({
   const [manualDate, setManualDate] = useState(() => cairoTodayInfo().date);
   const [manualTime, setManualTime] = useState('12:00');
   const [manualStaffId, setManualStaffId] = useState('any');
+  const [manualBranchId, setManualBranchId] = useState('');
   const [manualCurrency, setManualCurrency] = useState('');
   const [manualLocationMode, setManualLocationMode] = useState<'studio' | 'home'>('studio');
   const [manualAddress, setManualAddress] = useState('');
@@ -415,6 +423,16 @@ export function AdminScheduleCalendar({
     lastExternalPrefillNonceRef.current = externalManualPrefill.nonce;
     openManualModal(externalManualPrefill);
   });
+
+  const activeBranches = useMemo(() => getActiveBranches(provider), [provider]);
+  const primaryBranchId = activeBranches[0]?.id || '';
+
+  const matchesBranchFilter = (b: Booking) => {
+    if (branchFilter === 'all' || activeBranches.length <= 1) return true;
+    const bid = (b.branchId || '').trim();
+    if (bid) return bid === branchFilter;
+    return branchFilter === primaryBranchId;
+  };
 
   const activeServices = useMemo(
     () => services.filter((s) => s.isActive),
@@ -462,6 +480,11 @@ export function AdminScheduleCalendar({
     setManualDate(prefill?.date || cursorDate || cairoNow.date);
     setManualTime(prefill?.time || '12:00');
     setManualStaffId('any');
+    setManualBranchId(
+      branchFilter !== 'all' && activeBranches.some((b) => b.id === branchFilter)
+        ? branchFilter
+        : activeBranches[0]?.id || '',
+    );
     setManualCurrency('');
     setManualLocationMode('studio');
     setManualAddress('');
@@ -501,6 +524,7 @@ export function AdminScheduleCalendar({
         bookingDate: manualDate,
         startTime: manualTime,
         staffMemberId: manualStaffId,
+        ...(manualLocationMode === 'studio' && manualBranchId ? { branchId: manualBranchId } : {}),
         currency: manualQuote?.currency,
         locationMode: manualLocationMode,
         clientAddress: manualAddress.trim(),
@@ -554,9 +578,10 @@ export function AdminScheduleCalendar({
       bookings.filter((b) => {
         if (!showHistory && isArchivedBooking(b)) return false;
         if (staffFilter !== 'all' && b.staffMemberId !== staffFilter) return false;
+        if (!matchesBranchFilter(b)) return false;
         return true;
       }),
-    [bookings, showHistory, staffFilter],
+    [bookings, showHistory, staffFilter, branchFilter, activeBranches, primaryBranchId],
   );
 
   const needsReviewBookings = useMemo(
@@ -633,11 +658,12 @@ export function AdminScheduleCalendar({
     return bookings
       .filter((b) => {
         if (staffFilter !== 'all' && b.staffMemberId !== staffFilter) return false;
+        if (!matchesBranchFilter(b)) return false;
         if (listFilter === 'all') return showHistory || !isArchivedBooking(b);
         return b.bookingStatus === listFilter;
       })
       .sort((a, b) => a.bookingDate.localeCompare(b.bookingDate) || a.startTime.localeCompare(b.startTime));
-  }, [bookings, listFilter, showHistory, staffFilter]);
+  }, [bookings, listFilter, showHistory, staffFilter, branchFilter, activeBranches, primaryBranchId]);
 
   function navigatePeriod(dir: -1 | 1) {
     if (view === 'day') setCursorDate((d) => shiftDate(d, dir));
@@ -848,6 +874,22 @@ export function AdminScheduleCalendar({
               onChange={(e) => e.target.value && setCursorDate(e.target.value)}
               className="h-8 rounded-full border border-stone-200 bg-white px-2.5 text-[11px] font-medium text-ink tabular-nums"
             />
+          )}
+
+          {activeBranches.length > 1 && (
+            <select
+              aria-label="Filter by branch"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className="h-8 max-w-[165px] rounded-full border border-stone-200 bg-white px-2.5 text-[11px] font-semibold text-ink"
+            >
+              <option value="all">All branches ({activeBranches.length})</option>
+              {activeBranches.map((br) => (
+                <option key={br.id} value={br.id}>
+                  {br.name}
+                </option>
+              ))}
+            </select>
           )}
 
           {activeStaff.length > 0 && (
@@ -1578,9 +1620,24 @@ export function AdminScheduleCalendar({
                     </p>
                     <p className="flex items-center gap-2">
                       <MapPin size={14} />
-                      {selectedBooking.locationMode === 'home'
-                        ? `Home visit: ${selectedBooking.clientAddress || 'Address not provided'}`
-                        : provider.studioAddress || 'At studio'}
+                      {(() => {
+                        const loc = resolveBookingLocationDisplay(selectedBooking, provider);
+                        return (
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span>{loc.fullLabel}</span>
+                            {loc.mapsUrl && (
+                              <a
+                                href={loc.mapsUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-0.5 text-[11px] font-semibold underline"
+                              >
+                                Maps <ExternalLink size={10} />
+                              </a>
+                            )}
+                          </span>
+                        );
+                      })()}
                     </p>
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-2">
                       <span>
@@ -2036,7 +2093,12 @@ export function AdminScheduleCalendar({
                       className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
                     >
                       <option value="any">Any Available (Auto)</option>
-                      {getEligibleStaffForServices(activeStaff, manualSelectedServices).map((s) => (
+                      {getEligibleStaffForServices(
+                        manualLocationMode === 'studio' && manualBranchId
+                          ? getEligibleStaffForBranch(activeStaff, manualBranchId)
+                          : activeStaff,
+                        manualSelectedServices,
+                      ).map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.displayName}
                         </option>
@@ -2078,21 +2140,44 @@ export function AdminScheduleCalendar({
                   </div>
                 </div>
 
-                {provider.offersHomeService && (
+                {(provider.offersHomeService || activeBranches.length > 1) && (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block font-medium text-stone-700">Location</label>
-                      <select
-                        value={manualLocationMode}
-                        onChange={(e) =>
-                          setManualLocationMode(e.target.value === 'home' ? 'home' : 'studio')
-                        }
-                        className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
-                      >
-                        <option value="studio">At Studio</option>
-                        <option value="home">Home Visit</option>
-                      </select>
-                    </div>
+                    {provider.offersHomeService && (
+                      <div>
+                        <label className="mb-1 block font-medium text-stone-700">Location</label>
+                        <select
+                          value={manualLocationMode}
+                          onChange={(e) =>
+                            setManualLocationMode(e.target.value === 'home' ? 'home' : 'studio')
+                          }
+                          className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
+                        >
+                          <option value="studio">At Studio</option>
+                          <option value="home">Home Visit</option>
+                        </select>
+                      </div>
+                    )}
+                    {manualLocationMode === 'studio' && activeBranches.length > 1 && (
+                      <div>
+                        <label className="mb-1 block font-medium text-stone-700">Branch</label>
+                        <select
+                          value={manualBranchId}
+                          onChange={(e) => {
+                            setManualBranchId(e.target.value);
+                            setManualStaffId('any');
+                            setManualConflicts([]);
+                            setManualAllowOverride(false);
+                          }}
+                          className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-ink"
+                        >
+                          {activeBranches.map((br) => (
+                            <option key={br.id} value={br.id}>
+                              {br.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     {manualLocationMode === 'home' && (
                       <div>
                         <label className="mb-1 block font-medium text-stone-700">Client Address</label>

@@ -46,6 +46,7 @@ import { AdminAnalyticsTab } from '../components/AdminAnalyticsTab.tsx';
 import { AdminOffersTab } from '../components/AdminOffersTab.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
+import { BranchesSettingsCard, BranchScopePicker } from '../components/BranchControls.tsx';
 import { CurrencyPicker } from '../components/CurrencyControls.tsx';
 import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
@@ -58,6 +59,7 @@ import {
   parsePortfolioServiceIds,
   resolvePortfolioLinkedServices,
 } from '../../shared/portfolioLinks.ts';
+import type { StoreBranch } from '../../shared/types.ts';
 import { formatCurrency, formatDurationLabel, getServicePriceLines, parseCurrencyMode } from '../../shared/pricing.ts';
 import { isProviderProActive } from '../../shared/proPlan.ts';
 import type {
@@ -1133,6 +1135,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           {tab === 'team' && can('manage_team') && (
             <AdminTeamTab
               storeName={provider.name}
+              branches={provider.branches ?? []}
               roles={roles}
               team={team}
               adminFetch={adminFetch}
@@ -1312,6 +1315,7 @@ function ServicesTab({
   const [imageUrl, setImageUrl] = useState('');
   const [description, setDescription] = useState('');
   const [staffIds, setStaffIds] = useState<string[]>([]);
+  const [branchIds, setBranchIds] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const descRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1330,6 +1334,7 @@ function ServicesTab({
     setImageUrl('');
     setDescription('');
     setStaffIds([]);
+    setBranchIds([]);
     setShowForm(true);
   }
 
@@ -1349,6 +1354,7 @@ function ServicesTab({
     setImageUrl(svc.imageUrl);
     setDescription(svc.description);
     setStaffIds(svc.staffIds ?? []);
+    setBranchIds(svc.branchIds ?? []);
     setShowForm(true);
   }
 
@@ -1375,6 +1381,7 @@ function ServicesTab({
         imageUrl,
         description,
         staffIds: staffIds.filter((id) => staffMembers.some((s) => s.id === id)),
+        branchIds,
       };
       const res = await adminFetch(
         editing ? `/api/admin/services/${encodeURIComponent(editing.id)}` : '/api/admin/services',
@@ -1549,6 +1556,15 @@ function ServicesTab({
                   })}
                 </div>
               </div>
+            )}
+
+            {(provider.branches?.length ?? 0) > 1 && (
+              <BranchScopePicker
+                branches={provider.branches ?? []}
+                value={branchIds}
+                onChange={setBranchIds}
+                label="Available Branches"
+              />
             )}
 
             <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
@@ -2096,6 +2112,7 @@ function SettingsTab({
   const [accentColor, setAccentColor] = useState(provider.accentColor);
   const [studioAddress, setStudioAddress] = useState(provider.studioAddress);
   const [studioMapsUrl, setStudioMapsUrl] = useState(provider.studioMapsUrl);
+  const [branches, setBranches] = useState<StoreBranch[]>(() => provider.branches ?? []);
   const [whatsappNumber, setWhatsappNumber] = useState(provider.whatsappNumber);
   const [instagramHandle, setInstagramHandle] = useState(provider.instagramHandle);
   const [metaPixelId, setMetaPixelId] = useState(provider.metaPixelId || '');
@@ -2126,6 +2143,7 @@ function SettingsTab({
           accentColor,
           studioAddress,
           studioMapsUrl,
+          branches,
           whatsappNumber,
           instagramHandle,
           ...(isProviderProActive(provider) ? { metaPixelId } : {}),
@@ -2165,7 +2183,7 @@ function SettingsTab({
         {(
           [
             ['brand', 'Brand'],
-            ['hours', 'Hours & Location'],
+            ['hours', 'Hours & Locations'],
             ['payments', 'Payments'],
             ['tracking', 'Tracking'],
           ] as const
@@ -2306,6 +2324,16 @@ function SettingsTab({
                 label="Accept home / on-site visits"
               />
             </div>
+
+            <BranchesSettingsCard
+              branches={branches}
+              defaultOpenHour={openHour}
+              defaultCloseHour={closeHour}
+              defaultWorkingDays={workingDays}
+              legacyStudioAddress={studioAddress}
+              legacyStudioMapsUrl={studioMapsUrl}
+              onChange={setBranches}
+            />
           </div>
         )}
 

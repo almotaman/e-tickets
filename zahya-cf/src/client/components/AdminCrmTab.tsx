@@ -1138,6 +1138,7 @@ export function AdminCrmTab({
                             </span>
                             <span className="text-stone-500 tabular-nums">
                               {selected.linkedBooking.bookingDate} · {selected.linkedBooking.startTime}–{selected.linkedBooking.endTime}
+                              {selected.linkedBooking.branchName ? ` · ${selected.linkedBooking.branchName}` : ''}
                             </span>
                             <span className="inline-flex items-center gap-1 rounded border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-medium capitalize text-stone-700">
                               <span
@@ -1611,6 +1612,7 @@ export function AdminCrmTab({
                         </div>
                         <p className="text-[11px] text-stone-600 tabular-nums">
                           {selected.linkedBooking.bookingDate} · {selected.linkedBooking.startTime}–{selected.linkedBooking.endTime}
+                          {selected.linkedBooking.branchName ? ` · ${selected.linkedBooking.branchName}` : ''}
                         </p>
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="font-medium text-ink tabular-nums">

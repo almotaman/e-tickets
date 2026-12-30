@@ -10,6 +10,7 @@ import {
   canClientCancelBookingStatus,
   formatCancelledRemaining,
 } from '../../shared/bookingLifecycle.ts';
+import { resolveBookingLocationDisplay } from '../../shared/branches.ts';
 import { formatCurrency } from '../../shared/pricing.ts';
 import type { Booking } from '../../shared/types.ts';
 
@@ -341,9 +342,11 @@ export function MyBookingsPanel({
                               <MapPin size={13} />{' '}
                               {b.locationMode === 'home'
                                 ? b.clientAddress || (isAr ? 'زيارة منزلية' : 'On-site visit')
-                                : isAr
-                                  ? 'في الاستوديو'
-                                  : 'At studio'}
+                                : resolveBookingLocationDisplay(b).fullLabel !== 'At studio'
+                                  ? resolveBookingLocationDisplay(b).fullLabel
+                                  : isAr
+                                    ? 'في الاستوديو'
+                                    : 'At studio'}
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">

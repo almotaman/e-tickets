@@ -74,11 +74,12 @@ test('createInviteToken generates cryptographic inv_ tokens and POST /api/admin/
                   avatar_url: String(params[8]),
                   is_staff: Number(params[9]),
                   service_ids: '[]',
-                  is_active: Number(params[10]),
-                  sort_order: Number(params[11]),
-                  created_at: String(params[12]),
+                  branch_ids: String(params[10]),
+                  is_active: Number(params[11]),
+                  sort_order: Number(params[12]),
+                  created_at: String(params[13]),
                   joined_at: '',
-                  invite_token: String(params[13]),
+                  invite_token: String(params[14]),
                 };
                 teamRows.set(row.id, row);
               }

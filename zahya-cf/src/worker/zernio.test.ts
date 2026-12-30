@@ -10627,6 +10627,348 @@ test('CRM Inbox enforces Pro paywall, grants all Pro team staff access, isolates
   }
 });
 
+test('WhatsApp voice note triggers greeting menu, avoids receipt misclassification, and stays quiet when paused', async () => {
+  const waAccountId = 'wa_acct_voice_test';
+  const store: ProviderRow = {
+    id: 'prv_voice',
+    slug: 'voice-studio',
+    name: 'Voice Studio',
+    email: 'owner@voice.test',
+    password_hash: 'clerk_managed',
+    tagline: 'Beauty Salon',
+    business_type: 'salon',
+    logo_url: '',
+    accent_color: '#8b5e68',
+    studio_address: 'Cairo',
+    studio_maps_url: '',
+    whatsapp_number: '201000000001',
+    instagram_handle: 'voicestudio',
+    instapay_handle: 'voice@instapay',
+    vodafone_cash_number: '',
+    bankak_account: '',
+    currency_mode: 'EGP',
+    deposit_percent: 25,
+    require_deposit_receipt: 0,
+    offers_home_service: 0,
+    open_hour: 10,
+    close_hour: 22,
+    working_days: '["Saturday","Sunday","Monday","Tuesday","Wednesday","Thursday"]',
+    service_categories: '["Hair"]',
+    is_active: 1,
+    sync_version: 1,
+    plan_tier: 'pro',
+    pro_expires_at: '2027-12-31T00:00:00.000Z',
+    created_at: '2026-12-01T00:00:00.000Z',
+  };
+  const { db, conversations, dmMessages } = createInMemoryZernioDb({
+    providers: [store],
+    services: [
+      {
+        id: 'svc_voice_hair',
+        provider_id: store.id,
+        title: 'Hair Styling',
+        category: 'Hair',
+        duration_minutes: 60,
+        buffer_minutes: 0,
+        currency_mode: 'EGP',
+        price_egp: 500,
+        price_sdg: 0,
+        deposit_amount: 125,
+        image_url: '',
+        description: '',
+        staff_ids: '[]',
+        is_active: 1,
+        sort_order: 0,
+      },
+    ],
+    connections: [
+      {
+        id: 'zc_voice_wa',
+        store_slug: store.slug,
+        platform: 'whatsapp',
+        zernio_profile_id: 'prof_voice',
+        zernio_account_id: waAccountId,
+        ig_handle: '201000000001',
+        status: 'connected',
+        connected_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const sent: Array<{ channel?: string; payload: { text: string; buttons?: Array<{ type: string; url?: string; title: string }> } }> = [];
+  const makeSignedReq = async (bodyObj: Record<string, unknown>) => {
+    const raw = JSON.stringify(bodyObj);
+    const sig = await computeZernioSignature(raw, 'voice_secret');
+    return new Request('https://www.zahya.tech/api/webhooks/zernio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-zernio-signature': sig },
+      body: raw,
+    });
+  };
+
+  // Case 1: WhatsApp voice note with `type: 'audio'` + `audio` object and empty text
+  const res1 = await handleZernioWebhook(
+    await makeSignedReq({
+      id: 'evt_voice_1',
+      event: 'message.received',
+      account: { id: waAccountId, platform: 'whatsapp' },
+      message: {
+        id: 'msg_voice_1',
+        conversationId: 'thr_voice_1',
+        platform: 'whatsapp',
+        direction: 'incoming',
+        type: 'audio',
+        text: '',
+        audio: { id: 'wa_audio_1', voice: true, mime_type: 'audio/ogg; codecs=opus' },
+        sender: { id: '201200000011', name: 'Noura', phoneNumber: '201200000011' },
+      },
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: 'voice_secret', ZERNIO_API_KEY: 'k_voice' },
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      webhookSecret: 'voice_secret',
+      nowOverride: { cairoDate: '2026-12-30', cairoMinutes: 720, nowIso: '2026-12-30T10:00:00.000Z' },
+      sendStructuredReply: async (input) => {
+        sent.push(input as never);
+        return true;
+      },
+    },
+  );
+  assert.equal(res1.status, 200);
+  const body1 = (await res1.json()) as { action?: string };
+  assert.equal(body1.action, 'replied');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].channel, 'whatsapp');
+  assert.equal(sent[0].payload.buttons?.length, 3);
+  assert.equal(sent[0].payload.buttons?.[0].type, 'url');
+  const waBodies = buildWhatsAppZernioBodies(waAccountId, sent[0].payload as never);
+  assert.equal(waBodies.length, 2);
+  assert.equal(dmMessages.some((m) => String(m.body_text).includes('رسالة صوتية / Voice note')), true);
+
+  // Case 2: WhatsApp voice note sent as attachment with `/v1/whatsapp/media/<id>` & audio mimeType
+  const res2 = await handleZernioWebhook(
+    await makeSignedReq({
+      id: 'evt_voice_2',
+      event: 'message.received',
+      account: { id: waAccountId, platform: 'whatsapp' },
+      message: {
+        id: 'msg_voice_2',
+        conversationId: 'thr_voice_2',
+        platform: 'whatsapp',
+        direction: 'incoming',
+        text: '',
+        attachments: [
+          {
+            type: 'audio',
+            mimeType: 'audio/ogg; codecs=opus',
+            url: 'https://zernio.com/api/v1/whatsapp/media/999111',
+          },
+        ],
+        sender: { id: '201200000022', name: 'Mona', phoneNumber: '201200000022' },
+      },
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: 'voice_secret', ZERNIO_API_KEY: 'k_voice' },
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      webhookSecret: 'voice_secret',
+      nowOverride: { cairoDate: '2026-12-30', cairoMinutes: 725, nowIso: '2026-12-30T10:05:00.000Z' },
+      sendStructuredReply: async (input) => {
+        sent.push(input as never);
+        return true;
+      },
+    },
+  );
+  assert.equal(res2.status, 200);
+  const body2 = (await res2.json()) as { action?: string };
+  assert.equal(body2.action, 'replied');
+  assert.equal(sent.length, 2);
+  assert.equal(dmMessages.some((m) => m.sender_id === '201200000022' && String(m.body_text).includes('صورة إيصال')), false);
+  assert.equal(dmMessages.some((m) => m.sender_id === '201200000022' && String(m.body_text).includes('Voice note')), true);
+
+  // Case 3: Voice note while paused in human handoff logs message without bot interruption
+  const convo1 = conversations.find((c) => c.sender_id === '201200000011');
+  assert.ok(convo1);
+  convo1.handoff_paused = 1;
+  convo1.state = 'handoff';
+  convo1.alert_type = 'human_handoff';
+
+  const res3 = await handleZernioWebhook(
+    await makeSignedReq({
+      id: 'evt_voice_3',
+      event: 'message.received',
+      account: { id: waAccountId, platform: 'whatsapp' },
+      message: {
+        id: 'msg_voice_3',
+        conversationId: 'thr_voice_1',
+        platform: 'whatsapp',
+        direction: 'incoming',
+        type: 'ptt',
+        text: '',
+        sender: { id: '201200000011', name: 'Noura', phoneNumber: '201200000011' },
+      },
+    }),
+    { DB: db, ZERNIO_WEBHOOK_SECRET: 'voice_secret', ZERNIO_API_KEY: 'k_voice' },
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      webhookSecret: 'voice_secret',
+      nowOverride: { cairoDate: '2026-12-30', cairoMinutes: 730, nowIso: '2026-12-30T10:10:00.000Z' },
+      sendStructuredReply: async (input) => {
+        sent.push(input as never);
+        return true;
+      },
+    },
+  );
+  assert.equal(res3.status, 200);
+  const body3 = (await res3.json()) as { action?: string };
+  assert.equal(body3.action, 'suppressed_paused');
+  assert.equal(sent.length, 2); // No bot reply sent while staff handles handoff
+  assert.equal(String(convo1.last_message_text).includes('Voice note'), true);
+});
+
+test('multi-branch manual booking isolates branch capacity and persists branch details', async () => {
+  const multiProvider: ProviderRow = {
+    id: 'prv_multi',
+    slug: 'multi-salon',
+    name: 'Multi Salon',
+    email: 'owner@multi.test',
+    password_hash: 'clerk_managed',
+    tagline: 'Multiple branches',
+    business_type: 'salon',
+    logo_url: '',
+    accent_color: '#8b5e68',
+    studio_address: 'Maadi',
+    studio_maps_url: '',
+    branches_json: JSON.stringify([
+      { id: 'br_maadi', name: 'Maadi', address: 'Road 9', mapsUrl: 'https://maps.google.com/?q=maadi', phone: '', isActive: true, sortOrder: 0 },
+      { id: 'br_zayed', name: 'Sheikh Zayed', address: 'Arkan', mapsUrl: 'https://maps.google.com/?q=zayed', phone: '', isActive: true, sortOrder: 1 },
+    ]),
+    whatsapp_number: '201000000099',
+    instagram_handle: 'multisalon',
+    instapay_handle: '',
+    vodafone_cash_number: '',
+    bankak_account: '',
+    currency_mode: 'EGP',
+    deposit_percent: 0,
+    require_deposit_receipt: 0,
+    offers_home_service: 0,
+    open_hour: 10,
+    close_hour: 22,
+    working_days: '["Saturday","Sunday","Monday","Tuesday","Wednesday","Thursday","Friday"]',
+    service_categories: '["Hair"]',
+    is_active: 1,
+    sync_version: 1,
+    created_at: '2026-12-01T00:00:00.000Z',
+  };
+  const { db } = createInMemoryZernioDb({
+    providers: [multiProvider],
+    services: [
+      {
+        id: 'svc_mb_1',
+        provider_id: multiProvider.id,
+        title: 'Blowout',
+        category: 'Hair',
+        duration_minutes: 60,
+        buffer_minutes: 0,
+        currency_mode: 'EGP',
+        price_egp: 400,
+        price_sdg: 0,
+        deposit_amount: 0,
+        image_url: '',
+        description: '',
+        staff_ids: '[]',
+        branch_ids: '[]',
+        is_active: 1,
+        sort_order: 0,
+      },
+    ],
+  });
+  const auth = {
+    clerkUserId: 'usr_mb_owner',
+    email: multiProvider.email,
+    provider: multiProvider,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['view_schedule', 'manage_bookings'] as const,
+  };
+
+  // Book 14:00 at Maadi branch
+  const r1 = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Salma',
+        clientWhatsapp: '01011111111',
+        serviceIds: ['svc_mb_1'],
+        bookingDate: '2027-02-10',
+        startTime: '14:00',
+        branchId: 'br_maadi',
+      }),
+    }),
+    { DB: db },
+    auth as never,
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(r1.status, 201);
+  const d1 = (await r1.json()) as { booking: { branchId?: string; branchName?: string; branchAddress?: string } };
+  assert.equal(d1.booking.branchId, 'br_maadi');
+  assert.equal(d1.booking.branchName, 'Maadi');
+  assert.equal(d1.booking.branchAddress, 'Road 9');
+
+  // Booking same 14:00 at Maadi branch conflicts (409)
+  const r2Conflict = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Dina',
+        clientWhatsapp: '01022222222',
+        serviceIds: ['svc_mb_1'],
+        bookingDate: '2027-02-10',
+        startTime: '14:00',
+        branchId: 'br_maadi',
+      }),
+    }),
+    { DB: db },
+    auth as never,
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(r2Conflict.status, 409);
+
+  // Booking same 14:00 at Sheikh Zayed branch succeeds (201) because branches have independent capacity!
+  const r3Zayed = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Hana',
+        clientWhatsapp: '01033333333',
+        serviceIds: ['svc_mb_1'],
+        bookingDate: '2027-02-10',
+        startTime: '14:00',
+        branchId: 'br_zayed',
+      }),
+    }),
+    { DB: db },
+    auth as never,
+    'https://www.zahya.tech',
+    async () => {},
+  );
+  assert.equal(r3Zayed.status, 201);
+  const d3 = (await r3Zayed.json()) as { booking: { branchId?: string; branchName?: string; branchAddress?: string } };
+  assert.equal(d3.booking.branchId, 'br_zayed');
+  assert.equal(d3.booking.branchName, 'Sheikh Zayed');
+  assert.equal(d3.booking.branchAddress, 'Arkan');
+});
+
 
 
 

@@ -1,4 +1,4 @@
-import { CalendarDays, CheckCircle2, Clock3, MapPin, MessageCircle, XCircle } from 'lucide-react';
+import { CalendarDays, CheckCircle2, Clock3, ExternalLink, MapPin, MessageCircle, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { HoldToConfirmButton } from '../components/MotionPrimitives.tsx';
 import { DownloadQrButton, GuestQrWarningFlag, QrCodeBox } from '../components/QrCodeBox.tsx';
@@ -9,6 +9,7 @@ import {
   canClientCancelBookingStatus,
   formatCancelledRemaining,
 } from '../../shared/bookingLifecycle.ts';
+import { resolveBookingLocationDisplay } from '../../shared/branches.ts';
 import { shouldShowGuestQrWarning } from '../../shared/passUi.ts';
 import { formatCurrency } from '../../shared/pricing.ts';
 import { bookingWhatsAppUrl, buildBookingWhatsAppMessage } from '../../shared/whatsappMessage.ts';
@@ -162,7 +163,24 @@ export function CheckInPassPage({
           </p>
           <p className="flex items-center gap-2">
             <MapPin size={14} />{' '}
-            {booking.locationMode === 'home' ? `Home: ${booking.clientAddress}` : provider?.studioAddress || 'At studio'}
+            {(() => {
+              const loc = resolveBookingLocationDisplay(booking, provider);
+              return (
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span>{loc.fullLabel}</span>
+                  {loc.mapsUrl && (
+                    <a
+                      href={loc.mapsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 font-semibold text-ink underline"
+                    >
+                      Maps <ExternalLink size={10} />
+                    </a>
+                  )}
+                </span>
+              );
+            })()}
           </p>
           <p className="flex items-center justify-between border-t border-stone-200 pt-2">
             <span>Status:</span>

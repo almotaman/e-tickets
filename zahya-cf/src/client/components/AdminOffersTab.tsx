@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { FloatingSelectionToolbar, HoldToConfirmButton } from './MotionPrimitives.tsx';
+import { BranchScopePicker } from './BranchControls.tsx';
 import { CurrencyPicker } from './CurrencyControls.tsx';
 import {
   computeOfferSavingsPercent,
@@ -72,6 +73,7 @@ export function AdminOffersTab({
   const [imageUrl, setImageUrl] = useState('');
   const [description, setDescription] = useState('');
   const [staffIds, setStaffIds] = useState<string[]>([]);
+  const [branchIds, setBranchIds] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const descRef = useRef<HTMLTextAreaElement | null>(null);
@@ -100,6 +102,7 @@ export function AdminOffersTab({
     setImageUrl('');
     setDescription('');
     setStaffIds([]);
+    setBranchIds([]);
     setShowForm(true);
   }
 
@@ -123,6 +126,7 @@ export function AdminOffersTab({
     setImageUrl(offer.imageUrl);
     setDescription(offer.description);
     setStaffIds(offer.staffIds ?? []);
+    setBranchIds(offer.branchIds ?? []);
     setShowForm(true);
   }
 
@@ -167,6 +171,7 @@ export function AdminOffersTab({
         imageUrl,
         description,
         staffIds: staffIds.filter((id) => staffMembers.some((s) => s.id === id)),
+        branchIds,
       };
 
       const res = await adminFetch(
@@ -426,6 +431,15 @@ export function AdminOffersTab({
                 className="field-input"
               />
             </div>
+
+            {(provider.branches?.length ?? 0) > 1 && (
+              <BranchScopePicker
+                branches={provider.branches ?? []}
+                value={branchIds}
+                onChange={setBranchIds}
+                label="Branches offering this deal"
+              />
+            )}
 
             {staffMembers.length > 0 && (
               <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 sm:col-span-2">

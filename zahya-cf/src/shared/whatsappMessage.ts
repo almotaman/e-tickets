@@ -34,6 +34,8 @@ export function buildBookingWhatsAppMessage(
     | 'depositStatus'
     | 'locationMode'
     | 'clientAddress'
+    | 'branchName'
+    | 'branchAddress'
   >,
   serviceTitle: string,
   provider: Pick<
@@ -64,14 +66,19 @@ export function buildBookingWhatsAppMessage(
   }
 
   if (booking.bookingStatus === 'confirmed') {
+    const studioLocText = booking.branchName
+      ? booking.branchAddress
+        ? `${booking.branchName} — ${booking.branchAddress}`
+        : booking.branchName
+      : provider.studioAddress;
     const arLocation =
       booking.locationMode === 'home'
         ? `في موقعك${booking.clientAddress ? ` (${booking.clientAddress})` : ''}`
-        : `في ${direction === 'clientToProvider' ? 'الفرع' : 'فرعنا'}${provider.studioAddress ? ` (${provider.studioAddress})` : ''}`;
+        : `في ${direction === 'clientToProvider' ? 'الفرع' : 'فرعنا'}${studioLocText ? ` (${studioLocText})` : ''}`;
     const enLocation =
       booking.locationMode === 'home'
         ? `at your location${booking.clientAddress ? ` (${booking.clientAddress})` : ''}`
-        : `at ${direction === 'clientToProvider' ? 'your studio' : 'our studio'}${provider.studioAddress ? ` (${provider.studioAddress})` : ''}`;
+        : `at ${direction === 'clientToProvider' ? 'your studio' : 'our studio'}${studioLocText ? ` (${studioLocText})` : ''}`;
     const balance = formatCurrency(Math.max(0, booking.totalPrice - booking.depositRequired), currency);
 
     if (direction === 'clientToProvider') {

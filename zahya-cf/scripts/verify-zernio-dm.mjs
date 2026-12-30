@@ -2550,3 +2550,47 @@ const noteAddRes = await handleAdminCrmRoutes(
 assert.equal(noteAddRes.status, 200);
 console.log('[PASS] 38. Unified Multi-Channel CRM Inbox (Pro staff access, triage queues & internal notes) verified');
 
+// Check 39: WhatsApp voice-note triggers greeting menu instead of being dropped
+const waVoiceOut = [];
+const waVoicePayload = JSON.stringify({
+  id: 'evt_verify_wa_voice',
+  event: 'message.received',
+  account: { id: WA_ACC_ID, platform: 'whatsapp' },
+  message: {
+    id: 'msg_verify_wa_voice',
+    conversationId: 'thr_verify_wa_voice',
+    platform: 'whatsapp',
+    direction: 'incoming',
+    type: 'audio',
+    text: '',
+    audio: { id: 'aud_1', voice: true, mime_type: 'audio/ogg; codecs=opus' },
+    sender: { id: '201299990001', name: 'Salma', phoneNumber: '201299990001' },
+  },
+});
+const waVoiceSig = await computeZernioSignature(waVoicePayload, TEST_SECRET);
+const waVoiceRes = await handleZernioWebhook(
+  new Request('https://www.zahya.tech/api/webhooks/zernio', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-zernio-signature': waVoiceSig },
+    body: waVoicePayload,
+  }),
+  { DB: db, ZERNIO_WEBHOOK_SECRET: TEST_SECRET, ZERNIO_API_KEY: 'k_verify' },
+  'https://www.zahya.tech',
+  async () => {},
+  {
+    webhookSecret: TEST_SECRET,
+    nowOverride: { cairoDate: '2026-12-30', cairoMinutes: 720, nowIso: '2026-12-30T10:00:00.000Z' },
+    sendStructuredReply: async (input) => {
+      waVoiceOut.push(input);
+      return true;
+    },
+  },
+);
+assert.equal(waVoiceRes.status, 200);
+const waVoiceJson = await waVoiceRes.json();
+assert.equal(waVoiceJson.action, 'replied');
+assert.equal(waVoiceOut.length, 1);
+assert.equal(waVoiceOut[0].payload.buttons?.length, 3);
+assert.equal(dmMessages.some((m) => m.sender_id === '201299990001' && String(m.body_text).includes('Voice note')), true);
+console.log('[PASS] 39. WhatsApp voice-note greeting trigger & CRM audio transcription label verified');
+

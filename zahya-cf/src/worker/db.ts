@@ -1,3 +1,4 @@
+import { parseStoreBranchesJson } from '../shared/branches.ts';
 import { isOfferExpired, validateMatchMode, validateTriggerType } from '../shared/igGrowth.ts';
 import {
   cleanCurrencyCode,
@@ -38,6 +39,7 @@ export interface ProviderRow {
   accent_color: string;
   studio_address: string;
   studio_maps_url: string;
+  branches_json?: string;
   whatsapp_number: string;
   instagram_handle: string;
   instapay_handle: string;
@@ -82,6 +84,7 @@ export interface ServiceRow {
   image_url: string;
   description: string;
   staff_ids?: string;
+  branch_ids?: string;
   is_active: number;
   sort_order: number;
 }
@@ -113,6 +116,9 @@ export interface BookingRow {
   end_time: string;
   location_mode: string;
   client_address: string;
+  branch_id?: string;
+  branch_name?: string;
+  branch_address?: string;
   total_price: number;
   deposit_required: number;
   currency: string;
@@ -159,6 +165,7 @@ export interface StoreTeamRow {
   avatar_url: string;
   is_staff: number;
   service_ids: string;
+  branch_ids?: string;
   is_active: number;
   sort_order: number;
   created_at: string;
@@ -193,6 +200,7 @@ export function mapProviderRow(row: ProviderRow): Provider {
     accentColor: row.accent_color || '#8b5e68',
     studioAddress: row.studio_address || '',
     studioMapsUrl: row.studio_maps_url || '',
+    branches: parseStoreBranchesJson(row.branches_json),
     whatsappNumber: row.whatsapp_number || '',
     instagramHandle: row.instagram_handle || '',
     instapayHandle: row.instapay_handle || '',
@@ -285,6 +293,7 @@ export function mapServiceRow(row: ServiceRow): Service {
     imageUrl: row.image_url || '',
     description: row.description || '',
     staffIds: safeJsonArray(row.staff_ids || '[]', []),
+    branchIds: safeJsonArray(row.branch_ids || '[]', []),
     isActive: Boolean(row.is_active),
     sortOrder: Number(row.sort_order) || 0,
   };
@@ -339,6 +348,9 @@ export function mapBookingRow(row: BookingRow): Booking {
     endTime: row.end_time,
     locationMode: (row.location_mode === 'home' ? 'home' : 'studio') as LocationMode,
     clientAddress: row.client_address || '',
+    ...(row.branch_id ? { branchId: row.branch_id } : {}),
+    ...(row.branch_name ? { branchName: row.branch_name } : {}),
+    ...(row.branch_address ? { branchAddress: row.branch_address } : {}),
     totalPrice: Number(row.total_price) || 0,
     depositRequired: Number(row.deposit_required) || 0,
     currency: cleanCurrencyCode(row.currency, 'EGP') as CurrencyCode,
@@ -416,6 +428,7 @@ export function mapStoreTeamRow(
     avatarUrl: row.avatar_url || '',
     isStaff: Boolean(row.is_staff),
     isActive: Boolean(row.is_active),
+    branchIds: safeJsonArray(row.branch_ids || '[]', []),
     sortOrder: Number(row.sort_order) || 0,
     createdAt: row.created_at,
     joinedAt: row.joined_at || '',
@@ -434,6 +447,7 @@ export function mapPublicStaffMember(
     roleName: resolved.roleName || row.role_name || 'Staff',
     specialty: row.specialty || '',
     avatarUrl: row.avatar_url || '',
+    branchIds: safeJsonArray(row.branch_ids || '[]', []),
     sortOrder: Number(row.sort_order) || 0,
   };
 }

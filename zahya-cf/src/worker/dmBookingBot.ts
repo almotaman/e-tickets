@@ -213,6 +213,7 @@ export interface IncomingDmInput {
   };
   attachmentUrl?: string;
   attachmentType?: string;
+  mediaKind?: 'voice' | 'media';
   origin: string;
 }
 
@@ -390,6 +391,7 @@ function detectReplyLanguage(
   provider: Pick<Provider, 'name' | 'tagline'>,
   activeServices: Service[],
   storeArabicCustomHint = false,
+  senderNameHint = '',
 ): DmReplyLang {
   if (hasArabicScript(text)) return 'ar';
 
@@ -420,8 +422,11 @@ function detectReplyLanguage(
     return prevLang;
   }
 
-  // Symbol/digit-only starter: check store profile & customized template language first
+  // Symbol/digit-only starter: check sender name (when empty text like voice note), store profile & template language
   if (!/[a-zA-Z]/.test(text)) {
+    if (!cleanLower && !prevLang && senderNameHint && hasArabicScript(senderNameHint)) {
+      return 'ar';
+    }
     const storeSample = `${provider.name} ${provider.tagline} ${activeServices
       .slice(0, 4)
       .map((s) => s.title)
@@ -2671,7 +2676,8 @@ function formatSingleBookingSummaryLine(row: BookingRow, lang: DmReplyLang, idx1
   const dateLabel = formatDmWeekdayDateLabel(row.booking_date, lang, true);
   const timeLabel = formatDmBookingTimeLabel(row.start_time, row.end_time, lang);
   const prefix = idx1Based !== undefined ? `${idx1Based}. ` : '';
-  return `${prefix}${row.service_summary}\n${dateLabel}\n${timeLabel}`;
+  const branchSuffix = row.branch_name?.trim() ? `\n📍 ${row.branch_name.trim()}` : '';
+  return `${prefix}${row.service_summary}\n${dateLabel}\n${timeLabel}${branchSuffix}`;
 }
 
 function parseMultiCancelSelection(text: string, totalCount: number): { mode: 'all' | 'indices'; indices: number[] } | null {
@@ -3192,14 +3198,35 @@ async function processIncomingDmBookingCore(
   aiOptions?: DmAiParseOptions,
 ): Promise<DmBotOutcome> {
   const botStartMs = Date.now();
-  const cleanText = input.text.trim();
+  const rawCleanText = input.text.trim();
   const cleanPayload = (input.postbackPayload || '').trim();
   const cleanAttachmentUrl = (input.attachmentUrl || '').trim();
-  const hasImageAttachment = Boolean(cleanAttachmentUrl);
-  if (!cleanText && !cleanPayload && !hasImageAttachment) return { action: 'skipped' };
+  const hasImageAttachment =
+    Boolean(cleanAttachmentUrl) &&
+    !/^audio\//i.test(input.attachmentType || '') &&
+    input.mediaKind !== 'voice';
+  const isVoicePlaceholderText =
+    !cleanPayload &&
+    !hasImageAttachment &&
+    /^\[?\s*(?:🎤\s*)?(?:audio|voice(?:\s*(?:note|message))?|ptt)\s*\]?$/i.test(rawCleanText);
+  const isVoiceNote =
+    input.mediaKind === 'voice' ||
+    (!hasImageAttachment && /^audio\//i.test(input.attachmentType || '')) ||
+    isVoicePlaceholderText;
+  const hasNonImageMedia = isVoiceNote || input.mediaKind === 'media';
+  const cleanText = isVoicePlaceholderText ? '' : rawCleanText;
+  if (!cleanText && !cleanPayload && !hasImageAttachment && !hasNonImageMedia) {
+    return { action: 'skipped' };
+  }
 
   const effectiveInboundDisplay =
-    cleanText || cleanPayload || (hasImageAttachment ? '📷 [صورة إيصال / Receipt photo]' : '');
+    cleanText ||
+    cleanPayload ||
+    (hasImageAttachment
+      ? '📷 [صورة إيصال / Receipt photo]'
+      : isVoiceNote
+        ? '🎤 [رسالة صوتية / Voice note]'
+        : '📎 [مرفق / Media]');
 
   const d1LoadStartMs = Date.now();
   const isHqStore = isZahyaHqSlug(input.storeSlug);
@@ -3317,7 +3344,7 @@ async function processIncomingDmBookingCore(
     !explicitRestart &&
     convo.alert_type === 'greeting_no_reply' &&
     (!cleanPayload || cleanPayload.startsWith('ZAHYA_MENU:')) &&
-    (isPureGreeting(cleanText) || cleanPayload.startsWith('ZAHYA_MENU:'));
+    (isPureGreeting(cleanText) || cleanPayload.startsWith('ZAHYA_MENU:') || hasNonImageMedia);
 
   let shouldStayPaused = convo.handoff_paused === 1 && !explicitRestart;
   if (shouldStayPaused && isWakeFromAutoAlert) {
@@ -3379,8 +3406,9 @@ async function processIncomingDmBookingCore(
     provider,
     activeServices,
     storeArabicTemplateHint,
+    input.senderName || convo.sender_name || '',
   );
-  const pureGreeting = !cleanPayload && !hasImageAttachment && isPureGreeting(cleanText);
+  const pureGreeting = !cleanPayload && !hasImageAttachment && !hasNonImageMedia && isPureGreeting(cleanText);
   const storeTemplates = lang === 'en' ? templatesByLang.en : templatesByLang.ar;
   const d1LoadMs = Math.max(0, Date.now() - d1LoadStartMs);
   timingState.d1LoadMs = d1LoadMs;
@@ -5318,6 +5346,41 @@ async function processIncomingDmBookingCore(
 
   // Pure Greeting -> 3 Inline Buttons Menu!
   if (pureGreeting) {
+    return sendGreetingMenuResponse();
+  }
+
+  // Incoming voice note / non-image media without text (when not paused in human handoff)
+  if (hasNonImageMedia && !cleanText && !cleanPayload) {
+    if (convo.state === 'awaiting_deposit_receipt') {
+      const askPhotoReply =
+        lang === 'ar'
+          ? 'من فضلك أرسل صورة أو لقطة شاشة (Screenshot) واضحة لإيصال التحويل بدلاً من رسالة صوتية أو مرفق آخر لتأكيد حجزك.'
+          : 'Please send a clear photo or screenshot of your deposit transfer receipt instead of a voice note or other attachment so we can confirm your booking.';
+      await saveTurnReply(db, convo.id, {
+        state: 'awaiting_deposit_receipt',
+        draftServiceId: convo.draft_service_id,
+        draftDate: convo.draft_date,
+        draftTime: convo.draft_time,
+        handoffPaused: 0,
+        lastMessageAt: nowIso,
+        senderName,
+        senderUsername,
+        lastMessageText: effectiveInboundDisplay.slice(0, 400),
+        inboundMessageId: inboundMsgId,
+        replyText: askPhotoReply,
+        preferredLang: lang,
+        draftClientName: convo.draft_client_name || '',
+        draftClientPhone: convo.draft_client_phone || '',
+        draftFlowMode: convo.draft_flow_mode === 'reschedule' ? 'reschedule' : 'book',
+        draftCancelBookingIds: convo.draft_cancel_booking_ids || '',
+      });
+      return wrapOutcome({
+        action: 'replied',
+        replyText: askPhotoReply,
+        replyMessages: [askPhotoReply],
+        structuredReplies: [{ text: askPhotoReply, buttons: [buildMainMenuButton()] }],
+      });
+    }
     return sendGreetingMenuResponse();
   }
 

@@ -44,6 +44,16 @@ import {
   type ProviderRow,
   type ServiceRow,
 } from './db.ts';
+import {
+  filterBookingsForBranchAvailability,
+  getActiveBranches,
+  getEligibleBranchesForServices,
+  getEligibleStaffForBranch,
+  isItemAvailableAtBranch,
+  normalizeBranchIdList,
+  resolveBranchSchedule,
+  sanitizeStoreBranchesInput,
+} from '../shared/branches.ts';
 import { cleanIgSafeText, isOfferExpired } from '../shared/igGrowth.ts';
 import { classifyTrafficSource, sanitizeMetaPixelId, sanitizeUtmTag } from '../shared/analytics.ts';
 import { isProviderProActive } from '../shared/proPlan.ts';
@@ -391,6 +401,7 @@ export default {
         const date = (url.searchParams.get('date') ?? '').trim();
         const ids = parseServiceIdList(url.searchParams.getAll('serviceIds'));
         const staffIdParam = (url.searchParams.get('staffId') ?? 'any').trim();
+        const branchIdParam = (url.searchParams.get('branchId') ?? '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
           return json({ error: 'Choose a valid YYYY-MM-DD date.' }, 400);
         }
@@ -400,16 +411,26 @@ export default {
         if (!provRow) return json({ error: 'Studio not found.' }, 404);
         const provider = mapProviderRow(provRow);
 
+        const activeBranches = getActiveBranches(provider);
+        const selectedBranch = branchIdParam
+          ? activeBranches.find((b) => b.id === branchIdParam) ?? null
+          : activeBranches.length === 1
+            ? activeBranches[0]
+            : null;
+        if (branchIdParam && activeBranches.length > 0 && !selectedBranch) {
+          return json({ error: 'Selected branch is unavailable.' }, 400);
+        }
+
         const [svcRes, publicStaff, bookingsRes] = await Promise.all([
           env.DB.prepare('SELECT * FROM services WHERE provider_id = ? AND is_active = 1')
             .bind(provider.id)
             .all<ServiceRow>(),
           loadPublicStaffForProvider(env.DB, provider.id),
           env.DB.prepare(
-            "SELECT start_time, end_time, booking_status, staff_member_id FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status NOT IN ('cancelled', 'completed')",
+            "SELECT start_time, end_time, booking_status, staff_member_id, branch_id FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status NOT IN ('cancelled', 'completed')",
           )
             .bind(provider.id, date)
-            .all<Pick<BookingRow, 'start_time' | 'end_time' | 'booking_status' | 'staff_member_id'>>(),
+            .all<Pick<BookingRow, 'start_time' | 'end_time' | 'booking_status' | 'staff_member_id' | 'branch_id'>>(),
         ]);
 
         const now = cairoNow();
@@ -419,29 +440,41 @@ export default {
         const chosen = ids.length
           ? ids.map((id) => allServices.find((s) => s.id === id)).filter((s): s is NonNullable<typeof s> => Boolean(s))
           : allServices.slice(0, 1);
+        if (selectedBranch && chosen.some((s) => !isItemAvailableAtBranch(s, selectedBranch.id))) {
+          return json({ date, slots: [], eligibleStaff: [] });
+        }
         const duration = chosen.reduce((acc, s) => acc + s.durationMinutes, 0) || 60;
         const buffer = chosen.reduce((max, s) => Math.max(max, s.bufferMinutes), 0);
 
-        const eligibleStaff = getEligibleStaffForServices(publicStaff, chosen);
+        const branchStaff = selectedBranch
+          ? getEligibleStaffForBranch(publicStaff, selectedBranch.id)
+          : publicStaff;
+        const eligibleStaff = getEligibleStaffForServices(branchStaff, chosen);
         const hasStaffConflictAcrossServices =
-          publicStaff.length > 0 &&
+          branchStaff.length > 0 &&
           chosen.some((s) => s.staffIds.length > 0) &&
           eligibleStaff.length === 0;
 
-        const existingBookings = (bookingsRes.results ?? []).map((b) => ({
+        const scopedDayBookings = filterBookingsForBranchAvailability(
+          bookingsRes.results ?? [],
+          selectedBranch?.id || '',
+          activeBranches,
+        );
+        const existingBookings = scopedDayBookings.map((b) => ({
           startTime: b.start_time,
           endTime: b.end_time,
           bookingStatus: b.booking_status as 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled',
           staffMemberId: b.staff_member_id || '',
         }));
+        const sched = resolveBranchSchedule(provider, selectedBranch);
 
         const slots = hasStaffConflictAcrossServices
           ? []
           : generateAvailableSlots({
               bookingDate: date,
-              openHour: provider.openHour,
-              closeHour: provider.closeHour,
-              workingDays: provider.workingDays,
+              openHour: sched.openHour,
+              closeHour: sched.closeHour,
+              workingDays: sched.workingDays,
               durationMinutes: duration,
               bufferMinutes: buffer,
               existingBookings,
@@ -463,6 +496,7 @@ export default {
         let clientName = '';
         let clientWhatsapp = '';
         let locationMode: 'studio' | 'home' = 'studio';
+        let requestedBranchId = '';
         let clientAddress = '';
         let notes = '';
         let requestedCurrency: CurrencyCode | undefined;
@@ -481,6 +515,7 @@ export default {
           clientName = String(fd.get('clientName') ?? '').trim();
           clientWhatsapp = String(fd.get('clientWhatsapp') ?? '').trim();
           locationMode = String(fd.get('locationMode') ?? 'studio') === 'home' ? 'home' : 'studio';
+          requestedBranchId = String(fd.get('branchId') ?? '').trim();
           clientAddress = String(fd.get('clientAddress') ?? '').trim();
           notes = String(fd.get('notes') ?? '').trim();
           requestedStaffId = String(fd.get('staffMemberId') ?? 'any').trim() || 'any';
@@ -500,6 +535,7 @@ export default {
           clientName = String(body.clientName ?? '').trim();
           clientWhatsapp = String(body.clientWhatsapp ?? '').trim();
           locationMode = body.locationMode === 'home' ? 'home' : 'studio';
+          requestedBranchId = String(body.branchId ?? '').trim();
           clientAddress = String(body.clientAddress ?? '').trim();
           notes = String(body.notes ?? '').trim();
           requestedStaffId = String(body.staffMemberId ?? 'any').trim() || 'any';
@@ -561,16 +597,41 @@ export default {
           return json({ error: err instanceof Error ? err.message : 'Unable to price selected services.' }, 400);
         }
 
+        const activeBranches = getActiveBranches(provider);
+        const eligibleBranches = getEligibleBranchesForServices(activeBranches, selected);
+        let chosenBranch: (typeof activeBranches)[number] | null = null;
+        if (locationMode === 'studio' && activeBranches.length > 0) {
+          if (eligibleBranches.length === 0) {
+            return json(
+              { error: 'Selected services are offered at different branches — please book them separately.' },
+              400,
+            );
+          }
+          if (requestedBranchId) {
+            chosenBranch = eligibleBranches.find((b) => b.id === requestedBranchId) ?? null;
+            if (!chosenBranch) {
+              return json({ error: 'Selected branch is not available for these services.' }, 400);
+            }
+          } else if (eligibleBranches.length === 1) {
+            chosenBranch = eligibleBranches[0];
+          } else {
+            return json({ error: 'Please select a branch for your appointment.' }, 400);
+          }
+        }
+
         const [publicStaff, bookingsRes] = await Promise.all([
           loadPublicStaffForProvider(env.DB, provider.id),
           env.DB.prepare(
-            "SELECT start_time, end_time, booking_status, staff_member_id FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status != 'cancelled'",
+            "SELECT start_time, end_time, booking_status, staff_member_id, branch_id FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status != 'cancelled'",
           )
             .bind(provider.id, bookingDate)
-            .all<Pick<BookingRow, 'start_time' | 'end_time' | 'booking_status' | 'staff_member_id'>>(),
+            .all<Pick<BookingRow, 'start_time' | 'end_time' | 'booking_status' | 'staff_member_id' | 'branch_id'>>(),
         ]);
-        const eligibleStaff = getEligibleStaffForServices(publicStaff, selected);
-        if (publicStaff.length > 0 && selected.some((s) => s.staffIds.length > 0) && eligibleStaff.length === 0) {
+        const branchStaff = chosenBranch
+          ? getEligibleStaffForBranch(publicStaff, chosenBranch.id)
+          : publicStaff;
+        const eligibleStaff = getEligibleStaffForServices(branchStaff, selected);
+        if (branchStaff.length > 0 && selected.some((s) => s.staffIds.length > 0) && eligibleStaff.length === 0) {
           return json(
             { error: 'Selected services are handled by different specialists — please book them separately.' },
             400,
@@ -582,7 +643,12 @@ export default {
           }
         }
 
-        const existingBookings = (bookingsRes.results ?? []).map((b) => ({
+        const scopedBookings = filterBookingsForBranchAvailability(
+          bookingsRes.results ?? [],
+          chosenBranch?.id || '',
+          activeBranches,
+        );
+        const existingBookings = scopedBookings.map((b) => ({
           startTime: b.start_time,
           endTime: b.end_time,
           bookingStatus: b.booking_status as 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled',
@@ -593,11 +659,12 @@ export default {
         if (bookingDate < now.date) {
           return json({ error: 'Pick today or a future date.' }, 400);
         }
+        const sched = resolveBranchSchedule(provider, chosenBranch);
         const slots = generateAvailableSlots({
           bookingDate,
-          openHour: provider.openHour,
-          closeHour: provider.closeHour,
-          workingDays: provider.workingDays,
+          openHour: sched.openHour,
+          closeHour: sched.closeHour,
+          workingDays: sched.workingDays,
           durationMinutes: quote.totalDurationMinutes,
           bufferMinutes: quote.combinedBufferMinutes,
           existingBookings,
@@ -684,11 +751,11 @@ export default {
           `INSERT INTO bookings (
             id, provider_id, clerk_user_id, client_email, service_id, service_ids, service_summary,
             client_name, client_whatsapp, booking_date, start_time, end_time,
-            location_mode, client_address, total_price, deposit_required, currency,
+            location_mode, client_address, branch_id, branch_name, branch_address, total_price, deposit_required, currency,
             receipt_url, deposit_status, booking_status, qr_token, qr_status, notes,
             ig_sender_id, ig_username, staff_member_id, staff_member_name, staff_assignment_mode,
             source_channel, utm_campaign, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
           .bind(
             bookingId,
@@ -705,6 +772,9 @@ export default {
             chosenSlot.endTime,
             locationMode,
             locationMode === 'home' ? clientAddress.slice(0, 300) : '',
+            locationMode === 'studio' ? chosenBranch?.id || '' : '',
+            locationMode === 'studio' ? chosenBranch?.name || '' : '',
+            locationMode === 'studio' ? chosenBranch?.address || '' : '',
             quote.totalPrice,
             quote.depositRequired,
             quote.currency,
@@ -1184,10 +1254,22 @@ export default {
               : authedProvider.logo_url;
           const accentColor =
             typeof body.accentColor === 'string' ? cleanColor(body.accentColor) : authedProvider.accent_color;
-          const studioAddress =
+          let studioAddress =
             typeof body.studioAddress === 'string' ? body.studioAddress.trim().slice(0, 200) : authedProvider.studio_address;
-          const studioMapsUrl =
+          let studioMapsUrl =
             typeof body.studioMapsUrl === 'string' ? body.studioMapsUrl.trim().slice(0, 500) : authedProvider.studio_maps_url;
+          let branchesJson = authedProvider.branches_json || '[]';
+          if (body.branches !== undefined) {
+            const sanitizedBranches = sanitizeStoreBranchesInput(body.branches);
+            branchesJson = JSON.stringify(sanitizedBranches);
+            const firstActiveBranch = sanitizedBranches.find((b) => b.isActive !== false);
+            if (firstActiveBranch && !studioAddress) {
+              studioAddress = firstActiveBranch.address;
+            }
+            if (firstActiveBranch && !studioMapsUrl && firstActiveBranch.mapsUrl) {
+              studioMapsUrl = firstActiveBranch.mapsUrl;
+            }
+          }
           const whatsappNumber =
             typeof body.whatsappNumber === 'string' ? body.whatsappNumber.trim().slice(0, 32) : authedProvider.whatsapp_number;
           const instagramHandle =
@@ -1263,7 +1345,7 @@ export default {
           await env.DB.prepare(
             `UPDATE providers SET
               name = ?, tagline = ?, business_type = ?, logo_url = ?, accent_color = ?,
-              studio_address = ?, studio_maps_url = ?, whatsapp_number = ?, instagram_handle = ?,
+              studio_address = ?, studio_maps_url = ?, branches_json = ?, whatsapp_number = ?, instagram_handle = ?,
               instapay_handle = ?, vodafone_cash_number = ?, bankak_account = ?,
               currency_mode = ?, deposit_percent = ?, require_deposit_receipt = ?, dm_menu_mode = ?, greeting_followup_minutes = ?, offers_home_service = ?,
               open_hour = ?, close_hour = ?, working_days = ?, service_categories = ?, meta_pixel_id = ?,
@@ -1278,6 +1360,7 @@ export default {
               accentColor,
               studioAddress,
               studioMapsUrl,
+              branchesJson,
               whatsappNumber,
               instagramHandle,
               instapayHandle,
@@ -1652,6 +1735,7 @@ export async function handleAdminCreateManualBookingRoute(
   const bookingDate = String(body.bookingDate ?? '').trim();
   const startTime = String(body.startTime ?? '').trim();
   const requestedStaffId = String(body.staffMemberId ?? 'any').trim() || 'any';
+  const requestedBranchId = String(body.branchId ?? '').trim();
   const locationMode: 'studio' | 'home' = body.locationMode === 'home' ? 'home' : 'studio';
   const clientAddress = String(body.clientAddress ?? '').trim().slice(0, 200);
   const bookingStatus: 'confirmed' | 'pending' =
@@ -1679,6 +1763,20 @@ export async function handleAdminCreateManualBookingRoute(
   const provider = mapProviderRow(authedProvider);
   if (locationMode === 'home' && !clientAddress) {
     return json({ error: 'Enter the client address for a home / on-site appointment.' }, 400);
+  }
+  const activeBranches = getActiveBranches(provider);
+  let chosenBranch: (typeof activeBranches)[number] | null = null;
+  if (locationMode === 'studio' && activeBranches.length > 0) {
+    if (requestedBranchId) {
+      chosenBranch = activeBranches.find((b) => b.id === requestedBranchId) ?? null;
+      if (!chosenBranch) {
+        return json({ error: 'Selected branch was not found or is paused.' }, 400);
+      }
+    } else if (activeBranches.length === 1) {
+      chosenBranch = activeBranches[0];
+    } else {
+      chosenBranch = activeBranches[0];
+    }
   }
 
   const svcRes = await env.DB.prepare(
@@ -1711,7 +1809,7 @@ export async function handleAdminCreateManualBookingRoute(
   const [publicStaff, dayBookingsRes] = await Promise.all([
     loadPublicStaffForProvider(env.DB, provider.id),
     env.DB.prepare(
-      "SELECT id, client_name, service_summary, start_time, end_time, booking_status, staff_member_id, staff_member_name FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status != 'cancelled'",
+      "SELECT id, client_name, service_summary, start_time, end_time, booking_status, staff_member_id, staff_member_name, branch_id FROM bookings WHERE provider_id = ? AND booking_date = ? AND booking_status != 'cancelled'",
     )
       .bind(provider.id, bookingDate)
       .all<Pick<
@@ -1724,11 +1822,19 @@ export async function handleAdminCreateManualBookingRoute(
         | 'booking_status'
         | 'staff_member_id'
         | 'staff_member_name'
+        | 'branch_id'
       >>(),
   ]);
 
-  const dayBookings = dayBookingsRes.results ?? [];
-  const eligibleStaff = getEligibleStaffForServices(publicStaff, selected);
+  const dayBookings = filterBookingsForBranchAvailability(
+    dayBookingsRes.results ?? [],
+    chosenBranch?.id || '',
+    activeBranches,
+  );
+  const branchStaff = chosenBranch
+    ? getEligibleStaffForBranch(publicStaff, chosenBranch.id)
+    : publicStaff;
+  const eligibleStaff = getEligibleStaffForServices(branchStaff, selected);
   const buf = quote.combinedBufferMinutes;
 
   const overlaps = (b: { start_time: string; end_time: string }) =>
@@ -1852,10 +1958,10 @@ export async function handleAdminCreateManualBookingRoute(
     `INSERT INTO bookings (
       id, provider_id, clerk_user_id, client_email, service_id, service_ids, service_summary,
       client_name, client_whatsapp, booking_date, start_time, end_time,
-      location_mode, client_address, total_price, deposit_required, currency,
+      location_mode, client_address, branch_id, branch_name, branch_address, total_price, deposit_required, currency,
       receipt_url, deposit_status, booking_status, qr_token, qr_status, notes,
       staff_member_id, staff_member_name, staff_assignment_mode, created_at
-    ) VALUES (?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       bookingId,
@@ -1870,6 +1976,9 @@ export async function handleAdminCreateManualBookingRoute(
       endTime,
       locationMode,
       clientAddress,
+      locationMode === 'studio' ? chosenBranch?.id || '' : '',
+      locationMode === 'studio' ? chosenBranch?.name || '' : '',
+      locationMode === 'studio' ? chosenBranch?.address || '' : '',
       quote.totalPrice,
       quote.depositRequired,
       quote.currency,
@@ -1952,6 +2061,7 @@ async function handleAdminCatalogItemRoutes(
     const imageUrl = typeof body.imageUrl === 'string' && isValidImageUrlInput(body.imageUrl) ? body.imageUrl.trim() : '';
     const description = cleanIgSafeText(body.description, 600, true);
     const staffIds = normalizeStaffIdList(body.staffIds);
+    const branchIds = normalizeBranchIdList(body.branchIds);
     const isActive = body.isActive === false ? 0 : 1;
     const id = `${itemType === 'offer' ? 'ofr' : 'svc'}_${crypto.randomUUID().replace(/-/g, '')}`;
     const createdAt = new Date().toISOString();
@@ -1962,8 +2072,8 @@ async function handleAdminCatalogItemRoutes(
           id, provider_id, title, category, duration_minutes, buffer_minutes,
           currency_mode, price_egp, price_sdg, prices_json, original_prices_json,
           item_type, badge_label, included_service_ids, valid_until,
-          deposit_amount, image_url, description, staff_ids, is_active, sort_order, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          deposit_amount, image_url, description, staff_ids, branch_ids, is_active, sort_order, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       )
       .bind(
         id,
@@ -1985,6 +2095,7 @@ async function handleAdminCatalogItemRoutes(
         imageUrl,
         description,
         JSON.stringify(staffIds),
+        JSON.stringify(branchIds),
         isActive,
         createdAt,
       )
@@ -2082,6 +2193,8 @@ async function handleAdminCatalogItemRoutes(
       typeof body.description === 'string' ? cleanIgSafeText(body.description, 600, true) : existing.description;
     const staffIdsJson =
       body.staffIds !== undefined ? JSON.stringify(normalizeStaffIdList(body.staffIds)) : existing.staff_ids || '[]';
+    const branchIdsJson =
+      body.branchIds !== undefined ? JSON.stringify(normalizeBranchIdList(body.branchIds)) : existing.branch_ids || '[]';
     const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
 
     await db
@@ -2090,7 +2203,7 @@ async function handleAdminCatalogItemRoutes(
           title = ?, category = ?, duration_minutes = ?, buffer_minutes = ?,
           currency_mode = ?, price_egp = ?, price_sdg = ?, prices_json = ?, original_prices_json = ?,
           item_type = ?, badge_label = ?, included_service_ids = ?, valid_until = ?,
-          deposit_amount = ?, image_url = ?, description = ?, staff_ids = ?, is_active = ?
+          deposit_amount = ?, image_url = ?, description = ?, staff_ids = ?, branch_ids = ?, is_active = ?
          WHERE id = ? AND provider_id = ?`,
       )
       .bind(
@@ -2111,6 +2224,7 @@ async function handleAdminCatalogItemRoutes(
         imageUrl,
         description,
         staffIdsJson,
+        branchIdsJson,
         isActive,
         existing.id,
         authedProvider.id,

@@ -1,3 +1,4 @@
+import { normalizeBranchIdList } from '../shared/branches.ts';
 import { BUILTIN_STORE_ROLES, sanitizePermissions } from '../shared/staffAllocation.ts';
 import type {
   PublicStaffMember,
@@ -273,6 +274,7 @@ export async function handleAdminTeamAndRolesRoutes(
     const specialty = String(body.specialty ?? '').trim().slice(0, 80);
     const avatarUrl =
       typeof body.avatarUrl === 'string' && isValidImageUrlInput(body.avatarUrl) ? body.avatarUrl.trim() : '';
+    const branchIds = normalizeBranchIdList(body.branchIds);
 
     const countRow = await db
       .prepare('SELECT COUNT(*) AS cnt FROM store_team WHERE provider_id = ?')
@@ -289,8 +291,8 @@ export async function handleAdminTeamAndRolesRoutes(
         `INSERT INTO store_team (
           id, provider_id, clerk_user_id, email, display_name,
           role_id, role_name, permissions, specialty, avatar_url,
-          is_staff, service_ids, is_active, sort_order, created_at, joined_at, invite_token
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, '', ?)`,
+          is_staff, service_ids, branch_ids, is_active, sort_order, created_at, joined_at, invite_token
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, '', ?)`,
       )
       .bind(
         id,
@@ -303,6 +305,7 @@ export async function handleAdminTeamAndRolesRoutes(
         specialty,
         avatarUrl,
         isStaff,
+        JSON.stringify(branchIds),
         isActive,
         sortOrder,
         createdAt,
@@ -384,12 +387,17 @@ export async function handleAdminTeamAndRolesRoutes(
               : existing.avatar_url
           : existing.avatar_url;
 
+      const branchIdsJson =
+        body.branchIds !== undefined
+          ? JSON.stringify(normalizeBranchIdList(body.branchIds))
+          : existing.branch_ids || '[]';
+
       await db
         .prepare(
           `UPDATE store_team SET
             clerk_user_id = ?, email = ?, display_name = ?,
             role_id = ?, role_name = ?, permissions = ?,
-            specialty = ?, avatar_url = ?, is_staff = ?, is_active = ?, joined_at = ?, invite_token = ?
+            specialty = ?, avatar_url = ?, is_staff = ?, branch_ids = ?, is_active = ?, joined_at = ?, invite_token = ?
            WHERE id = ? AND provider_id = ?`,
         )
         .bind(
@@ -402,6 +410,7 @@ export async function handleAdminTeamAndRolesRoutes(
           specialty,
           avatarUrl,
           isStaff,
+          branchIdsJson,
           isActive,
           joinedAt,
           inviteToken,

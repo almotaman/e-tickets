@@ -1,4 +1,5 @@
 import {
+  ChevronDown,
   ArrowLeft,
   ArrowRight,
   CalendarDays,
@@ -53,6 +54,13 @@ import {
   trackStoreMetaPixelEvent,
   trackZahyaEvent,
 } from '../lib/tracking.ts';
+import {
+  getActiveBranches,
+  getEligibleBranchesForServices,
+  getEligibleStaffForBranch,
+  isItemAvailableAtBranch,
+  resolveBranchSchedule,
+} from '../../shared/branches.ts';
 import { isProviderProActive } from '../../shared/proPlan.ts';
 import { shouldShowGuestQrWarning } from '../../shared/passUi.ts';
 import {
@@ -248,6 +256,15 @@ export function StorefrontPage({
 
   const [svcCat, setSvcCat] = useState('__all__');
   const [serviceQuery, setServiceQuery] = useState('');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('branch')?.trim() || '';
+    } catch {
+      return '';
+    }
+  });
+  const [branchesModalOpen, setBranchesModalOpen] = useState(false);
+  const [branchSearchQuery, setBranchSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [lightboxItem, setLightboxItem] = useState<PortfolioItem | null>(null);
@@ -369,13 +386,26 @@ export function StorefrontPage({
     saveLang(next);
   }
 
+  const activeBranches = useMemo(() => getActiveBranches(provider), [provider]);
+  const selectedBranch = useMemo(
+    () => (selectedBranchId ? activeBranches.find((b) => b.id === selectedBranchId) ?? null : null),
+    [activeBranches, selectedBranchId],
+  );
+  const visibleOffers = useMemo(
+    () => (selectedBranch ? offers.filter((o) => isItemAvailableAtBranch(o, selectedBranch.id)) : offers),
+    [offers, selectedBranch],
+  );
+  const branchScopedServices = useMemo(
+    () => (selectedBranch ? services.filter((s) => isItemAvailableAtBranch(s, selectedBranch.id)) : services),
+    [services, selectedBranch],
+  );
   const serviceCats = useMemo(
-    () => [...new Set(services.map((s) => s.category).filter(Boolean))],
-    [services],
+    () => [...new Set(branchScopedServices.map((s) => s.category).filter(Boolean))],
+    [branchScopedServices],
   );
   const visibleServices = useMemo(() => {
     const q = serviceQuery.trim().toLowerCase();
-    return services.filter((s) => {
+    return branchScopedServices.filter((s) => {
       if (svcCat !== '__all__' && s.category !== svcCat) return false;
       if (!q) return true;
       return (
@@ -384,7 +414,7 @@ export function StorefrontPage({
         s.description.toLowerCase().includes(q)
       );
     });
-  }, [services, svcCat, serviceQuery]);
+  }, [branchScopedServices, svcCat, serviceQuery]);
   const allCatalog = useMemo(() => [...offers, ...services], [offers, services]);
   const selectedServices = useMemo(
     () => selectedIds.map((id) => allCatalog.find((s) => s.id === id)).filter((s): s is Service => Boolean(s)),
@@ -671,9 +701,32 @@ export function StorefrontPage({
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-stone-100 pt-2">
               <span className="inline-flex items-center gap-1 rounded-full border border-stone-200/80 bg-stone-50 px-2 py-0.5 text-[10.5px] font-medium text-stone-600">
                 <Clock3 size={10} className="text-stone-500" />
-                {formatHourRange(provider.openHour, provider.closeHour)}
+                {formatHourRange(
+                  resolveBranchSchedule(provider, selectedBranch).openHour,
+                  resolveBranchSchedule(provider, selectedBranch).closeHour,
+                )}
               </span>
-              {provider.studioAddress &&
+              {activeBranches.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBranchSearchQuery('');
+                    setBranchesModalOpen(true);
+                  }}
+                  className="inline-flex max-w-[210px] items-center gap-1 rounded-full border border-stone-200 bg-white px-2.5 py-0.5 text-[10.5px] font-semibold text-ink hover:border-stone-400 sm:max-w-[280px]"
+                >
+                  <MapPin size={10} className="shrink-0 text-stone-500" />
+                  <span className="truncate">
+                    {selectedBranch
+                      ? selectedBranch.name
+                      : lang === 'ar'
+                        ? `${activeBranches.length} فروع`
+                        : `${activeBranches.length} Branches`}
+                  </span>
+                  <ChevronDown size={10} className="shrink-0 text-stone-400" />
+                </button>
+              ) : (
+                provider.studioAddress &&
                 (provider.studioMapsUrl ? (
                   <a
                     href={provider.studioMapsUrl}
@@ -689,7 +742,8 @@ export function StorefrontPage({
                     <MapPin size={10} className="shrink-0 text-stone-500" />
                     <span className="truncate">{provider.studioAddress}</span>
                   </span>
-                ))}
+                ))
+              )}
               {provider.offersHomeService && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-stone-200/80 bg-stone-50 px-2 py-0.5 text-[10.5px] font-medium text-stone-600">
                   <Home size={10} className="text-stone-500" />
@@ -795,8 +849,70 @@ export function StorefrontPage({
             </section>
           ) : (
             <div className="space-y-5 sm:space-y-7">
+              {/* BRANCH FILTER BAR (ONLY WHEN MULTI-BRANCH) */}
+              {activeBranches.length > 1 && (
+                activeBranches.length <= 5 ? (
+                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBranchId('')}
+                      className={`filter-pill shrink-0 whitespace-nowrap ${!selectedBranchId ? 'filter-pill-active' : ''}`}
+                    >
+                      {lang === 'ar' ? `كل الفروع (${activeBranches.length})` : `All branches (${activeBranches.length})`}
+                    </button>
+                    {activeBranches.map((br) => (
+                      <button
+                        key={br.id}
+                        type="button"
+                        onClick={() => setSelectedBranchId(br.id)}
+                        className={`filter-pill inline-flex shrink-0 items-center gap-1 whitespace-nowrap ${
+                          selectedBranchId === br.id ? 'filter-pill-active' : ''
+                        }`}
+                      >
+                        <MapPin size={11} />
+                        {br.name}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <MapPin size={14} className="shrink-0 text-stone-500" />
+                      <span className="truncate font-semibold text-ink">
+                        {selectedBranch
+                          ? selectedBranch.name
+                          : lang === 'ar'
+                            ? `كل الفروع (${activeBranches.length})`
+                            : `All branches (${activeBranches.length})`}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {selectedBranchId && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBranchId('')}
+                          className="rounded-lg border border-stone-200 px-2 py-1 text-[11px] font-medium text-stone-600 hover:bg-stone-50"
+                        >
+                          {lang === 'ar' ? 'الكل' : 'All'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBranchSearchQuery('');
+                          setBranchesModalOpen(true);
+                        }}
+                        className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-stone-100"
+                      >
+                        {lang === 'ar' ? 'اختر فرع' : 'Choose'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              )}
+
               {/* OFFERS (Compact Promo Cards) */}
-              {offers.length > 0 && (
+              {visibleOffers.length > 0 && (
                 <section className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -805,21 +921,21 @@ export function StorefrontPage({
                         {lang === 'ar' ? 'العروض' : 'Offers'}
                       </h2>
                     </div>
-                    {offers.length > 1 && (
+                    {visibleOffers.length > 1 && (
                       <span className="count-chip">
-                        {offers.length}
+                        {visibleOffers.length}
                       </span>
                     )}
                   </div>
 
                   <div
                     className={
-                      offers.length > 1
+                      visibleOffers.length > 1
                         ? 'no-scrollbar -mx-3.5 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3.5 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 lg:grid-cols-3'
                         : 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'
                     }
                   >
-                    {offers.map((offer) => {
+                    {visibleOffers.map((offer) => {
                       const isSelected = selectedIds.includes(offer.id);
                       const lines = getServicePriceLines(provider, offer);
                       const mainLine = lines[0];
@@ -1235,6 +1351,7 @@ export function StorefrontPage({
           services={selectedServices}
           staff={staff}
           initialStaffId={preferredStaffId}
+          initialBranchId={selectedBranchId}
           igContextToken={igContextToken}
           initialDmChannel={dmChannel}
           lang={lang}
@@ -1255,6 +1372,117 @@ export function StorefrontPage({
         />
       )}
 
+      {/* BRANCHES DIRECTORY MODAL */}
+      {branchesModalOpen && activeBranches.length > 1 && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setBranchesModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-stone-200 bg-white shadow-2xl sm:rounded-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <MapPin size={16} className="text-stone-500" />
+                <h2 className="font-display text-xl font-medium">
+                  {lang === 'ar' ? 'الفروع' : 'Branches'}
+                </h2>
+                <span className="count-chip">{activeBranches.length}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setBranchesModalOpen(false)}
+                className="icon-button h-9 w-9"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {activeBranches.length >= 4 && (
+              <div className="border-b border-stone-100 px-4 py-2.5">
+                <div className="relative">
+                  <Search size={13} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-stone-400" />
+                  <input
+                    type="search"
+                    value={branchSearchQuery}
+                    onChange={(e) => setBranchSearchQuery(e.target.value)}
+                    placeholder={lang === 'ar' ? 'ابحث عن الفرع أو المنطقة…' : 'Search branch or area…'}
+                    className="field-input h-9 py-1.5 ps-8 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+            <div className="flex-1 divide-y divide-stone-100 overflow-y-auto p-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBranchId('');
+                  setBranchesModalOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3.5 py-3 text-start text-xs transition ${
+                  !selectedBranchId ? 'bg-stone-100 font-semibold text-ink' : 'text-stone-700 hover:bg-stone-50'
+                }`}
+              >
+                <span>{lang === 'ar' ? 'عرض كل الفروع' : 'All branches'}</span>
+                {!selectedBranchId && <Check size={14} />}
+              </button>
+              {activeBranches
+                .filter((br) => {
+                  const q = branchSearchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return br.name.toLowerCase().includes(q) || br.address.toLowerCase().includes(q);
+                })
+                .map((br) => {
+                  const sched = resolveBranchSchedule(provider, br);
+                  const active = selectedBranchId === br.id;
+                  return (
+                    <div
+                      key={br.id}
+                      className={`flex items-start justify-between gap-2 rounded-xl px-3.5 py-3 text-xs transition ${
+                        active ? 'bg-stone-100' : 'hover:bg-stone-50'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedBranchId(br.id);
+                          setBranchesModalOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-start"
+                      >
+                        <p className="flex items-center gap-1.5 font-semibold text-ink">
+                          <span className="truncate">{br.name}</span>
+                          {active && <Check size={13} className="shrink-0" />}
+                        </p>
+                        {br.address && (
+                          <p className="mt-0.5 text-[11px] text-stone-500">{br.address}</p>
+                        )}
+                        <p className="mt-0.5 text-[10.5px] text-stone-400 tabular-nums">
+                          {formatHourRange(sched.openHour, sched.closeHour)}
+                          {br.phone ? ` · ${br.phone}` : ''}
+                        </p>
+                      </button>
+                      {br.mapsUrl && (
+                        <a
+                          href={br.mapsUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-ink hover:bg-stone-100"
+                        >
+                          {lang === 'ar' ? 'الموقع' : 'Maps'}
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
       <SignUpPromptModal
         providerName={provider.name}
         accentColor={provider.accentColor || '#8b5e68'}
@@ -1271,6 +1499,7 @@ function BookingModal({
   services,
   staff,
   initialStaffId = 'any',
+  initialBranchId = '',
   igContextToken = '',
   initialDmChannel = 'instagram',
   lang,
@@ -1283,6 +1512,7 @@ function BookingModal({
   services: Service[];
   staff: PublicStaffMember[];
   initialStaffId?: string;
+  initialBranchId?: string;
   igContextToken?: string;
   initialDmChannel?: 'instagram' | 'whatsapp';
   lang: UiLang;
@@ -1294,16 +1524,45 @@ function BookingModal({
   const t = getCopy(lang);
   const { isLoaded: authLoaded, isSignedIn, getToken, user, openScopedSignIn } = useScopedAuth();
   const isGuest = shouldShowGuestQrWarning({ isLoaded: authLoaded, isSignedIn });
+  const activeBranches = useMemo(() => getActiveBranches(provider), [provider]);
+  const eligibleBranches = useMemo(
+    () => getEligibleBranchesForServices(activeBranches, services),
+    [activeBranches, services],
+  );
+  const branchMismatch = activeBranches.length > 0 && services.length > 0 && eligibleBranches.length === 0;
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
+    const elig = getEligibleBranchesForServices(getActiveBranches(provider), services);
+    if (initialBranchId && elig.some((b) => b.id === initialBranchId)) return initialBranchId;
+    if (elig.length === 1) return elig[0].id;
+    return elig[0]?.id ?? '';
+  });
+  const [branchPickerQuery, setBranchPickerQuery] = useState('');
+  const [branchPickerOpen, setBranchPickerOpen] = useState(eligibleBranches.length > 4);
+  const pickedBranch = useMemo(() => {
+    if (eligibleBranches.length === 0) return null;
+    if (selectedBranchId && eligibleBranches.some((b) => b.id === selectedBranchId)) {
+      return eligibleBranches.find((b) => b.id === selectedBranchId) ?? null;
+    }
+    return eligibleBranches.length === 1 ? eligibleBranches[0] : null;
+  }, [eligibleBranches, selectedBranchId]);
+  const branchSchedule = useMemo(
+    () => resolveBranchSchedule(provider, pickedBranch),
+    [provider, pickedBranch],
+  );
   const currencyLines = useMemo(
     () => resolveAvailableCurrencyLines(provider, services),
     [provider, services],
   );
+  const branchStaff = useMemo(
+    () => (pickedBranch ? getEligibleStaffForBranch(staff, pickedBranch.id) : staff),
+    [staff, pickedBranch],
+  );
   const eligibleStaff = useMemo(
-    () => getEligibleStaffForServices(staff, services),
-    [staff, services],
+    () => getEligibleStaffForServices(branchStaff, services),
+    [branchStaff, services],
   );
   const staffMismatch =
-    staff.length > 0 && services.some((s) => s.staffIds.length > 0) && eligibleStaff.length === 0;
+    branchStaff.length > 0 && services.some((s) => s.staffIds.length > 0) && eligibleStaff.length === 0;
   const [selectedStaffId, setSelectedStaffId] = useState<string>(() =>
     initialStaffId && getEligibleStaffForServices(staff, services).some((s) => s.id === initialStaffId)
       ? initialStaffId
@@ -1397,7 +1656,8 @@ function BookingModal({
     }
   }, [provider, services, currency, currencyLines]);
 
-  const isClosedDay = !isWorkingDayOpen(provider.workingDays, date);
+  const isClosedDay = !isWorkingDayOpen(branchSchedule.workingDays, date);
+  const needsBranchSelection = activeBranches.length > 1 && !pickedBranch;
   const receiptRequired = Boolean(provider.requireDepositReceipt && quote && quote.depositRequired > 0);
   const paymentHandles = [
     provider.instapayHandle ? { key: 'instapay', label: 'InstaPay', value: provider.instapayHandle } : null,
@@ -1406,7 +1666,7 @@ function BookingModal({
   ].filter((x): x is { key: string; label: string; value: string } => Boolean(x));
 
   useEffect(() => {
-    if (!date || isClosedDay || staffMismatch) {
+    if (!date || isClosedDay || staffMismatch || branchMismatch || needsBranchSelection) {
       setSlots([]);
       setSelectedTime('');
       return;
@@ -1414,6 +1674,7 @@ function BookingModal({
     let cancelled = false;
     setSlotsLoading(true);
     const params = new URLSearchParams({ date, staffId: effectiveStaffId });
+    if (pickedBranch?.id) params.set('branchId', pickedBranch.id);
     services.forEach((s) => params.append('serviceIds', s.id));
     fetch(`/api/providers/${encodeURIComponent(provider.slug)}/availability?${params.toString()}`)
       .then((r) => (r.ok ? (r.json() as Promise<{ slots?: TimeSlotOption[] }>) : { slots: [] }))
@@ -1433,7 +1694,7 @@ function BookingModal({
     return () => {
       cancelled = true;
     };
-  }, [date, effectiveStaffId, provider.slug, services, isClosedDay, selectedTime, staffMismatch]);
+  }, [date, effectiveStaffId, provider.slug, services, isClosedDay, selectedTime, staffMismatch, branchMismatch, needsBranchSelection, pickedBranch?.id]);
 
   function copyPaymentHandle(key: string, val: string, el?: HTMLElement | null) {
     if (navigator.clipboard?.writeText) {
@@ -1468,6 +1729,9 @@ function BookingModal({
       fd.set('startTime', selectedTime);
       fd.set('currency', quote.currency);
       fd.set('locationMode', locationMode);
+      if (locationMode === 'studio' && pickedBranch?.id) {
+        fd.set('branchId', pickedBranch.id);
+      }
       fd.set('clientAddress', locationMode === 'home' ? clientAddress : '');
       fd.set('clientName', clientName.trim());
       fd.set('clientWhatsapp', clientWhatsapp.trim());
@@ -1821,6 +2085,131 @@ function BookingModal({
                 </div>
               </div>
 
+              {/* Branch Picker (when store has multiple branches) */}
+              {activeBranches.length > 1 && (
+                <div className="space-y-2">
+                  <p className="flex items-center justify-between gap-2 text-xs font-semibold text-stone-700">
+                    <span className="flex items-center gap-1.5">
+                      <MapPin size={13} /> {lang === 'ar' ? 'الفرع' : 'Branch'}
+                    </span>
+                    {eligibleBranches.length > 4 && pickedBranch && !branchPickerOpen && (
+                      <button
+                        type="button"
+                        onClick={() => setBranchPickerOpen(true)}
+                        className="text-[11px] font-semibold text-ink underline"
+                      >
+                        {lang === 'ar' ? 'تغيير' : 'Change'}
+                      </button>
+                    )}
+                  </p>
+                  {branchMismatch ? (
+                    <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
+                      {lang === 'ar'
+                        ? 'الخدمات المختارة متوفرة في فروع مختلفة — من فضلك احجز كل خدمة منفصلة.'
+                        : 'Selected services are offered at different branches — please book them separately.'}
+                    </p>
+                  ) : eligibleBranches.length <= 4 ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      {eligibleBranches.map((br) => {
+                        const active = pickedBranch?.id === br.id;
+                        return (
+                          <button
+                            key={br.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedBranchId(br.id);
+                              setSelectedStaffId('any');
+                              setSelectedTime('');
+                              setError('');
+                            }}
+                            className={`rounded-xl border px-3 py-2 text-start transition ${
+                              active
+                                ? 'border-ink bg-ink text-white'
+                                : 'border-stone-200 bg-white text-ink hover:border-stone-400'
+                            }`}
+                          >
+                            <span className="block truncate text-xs font-semibold">{br.name}</span>
+                            {br.address && (
+                              <span className={`block truncate text-[10.5px] ${active ? 'text-white/80' : 'text-stone-500'}`}>
+                                {br.address}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : pickedBranch && !branchPickerOpen ? (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-xs">
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-ink">{pickedBranch.name}</p>
+                        {pickedBranch.address && (
+                          <p className="truncate text-[10.5px] text-stone-500">{pickedBranch.address}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBranchPickerOpen(true)}
+                        className="shrink-0 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink"
+                      >
+                        {lang === 'ar' ? 'تغيير' : 'Change'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 rounded-xl border border-stone-200 bg-stone-50/70 p-2">
+                      <div className="relative">
+                        <Search size={12} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-stone-400" />
+                        <input
+                          type="search"
+                          value={branchPickerQuery}
+                          onChange={(e) => setBranchPickerQuery(e.target.value)}
+                          placeholder={lang === 'ar' ? 'ابحث عن الفرع…' : 'Search branch…'}
+                          className="field-input h-8 py-1 ps-7 text-xs"
+                        />
+                      </div>
+                      <div className="max-h-40 space-y-1 overflow-y-auto">
+                        {eligibleBranches
+                          .filter((br) => {
+                            const q = branchPickerQuery.trim().toLowerCase();
+                            if (!q) return true;
+                            return br.name.toLowerCase().includes(q) || br.address.toLowerCase().includes(q);
+                          })
+                          .map((br) => {
+                            const active = pickedBranch?.id === br.id;
+                            return (
+                              <button
+                                key={br.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedBranchId(br.id);
+                                  setSelectedStaffId('any');
+                                  setSelectedTime('');
+                                  setBranchPickerOpen(false);
+                                  setError('');
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-start text-xs transition ${
+                                  active
+                                    ? 'border-ink bg-ink text-white'
+                                    : 'border-stone-200 bg-white text-ink hover:border-stone-400'
+                                }`}
+                              >
+                                <span className="min-w-0">
+                                  <span className="block truncate font-semibold">{br.name}</span>
+                                  {br.address && (
+                                    <span className={`block truncate text-[10.5px] ${active ? 'text-white/80' : 'text-stone-500'}`}>
+                                      {br.address}
+                                    </span>
+                                  )}
+                                </span>
+                                {active && <Check size={13} className="shrink-0" />}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Specialist Picker */}
               {eligibleStaff.length > 0 && (
                 <div className="space-y-2">
@@ -1896,7 +2285,7 @@ function BookingModal({
                 <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
                   {quickDates.map((ymd) => {
                     const chip = formatDayChip(ymd, lang);
-                    const open = isWorkingDayOpen(provider.workingDays, ymd);
+                    const open = isWorkingDayOpen(branchSchedule.workingDays, ymd);
                     const active = ymd === date;
                     return (
                       <button
@@ -1997,7 +2386,7 @@ function BookingModal({
             <div className="border-t border-stone-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
               <button
                 type="button"
-                disabled={!selectedTime || !quote || staffMismatch}
+                disabled={!selectedTime || !quote || staffMismatch || branchMismatch || needsBranchSelection}
                 onClick={() => {
                   setError('');
                   setStep(2);
@@ -2038,6 +2427,7 @@ function BookingModal({
                   </p>
                   <p className="truncate text-[11px] text-stone-500">
                     {quote?.titlesSummary}
+                    {locationMode === 'studio' && pickedBranch && activeBranches.length > 1 ? ` · ${pickedBranch.name}` : ''}
                     {pickedStaffObj ? ` · ${pickedStaffObj.displayName}` : ''}
                   </p>
                 </div>

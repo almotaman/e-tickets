@@ -3105,6 +3105,7 @@ function buildLinkedBookingMap(
       totalPrice: Number(b.total_price ?? 0) || 0,
       currency: b.currency || 'EGP',
       qrToken: b.qr_token || '',
+      ...(b.branch_name ? { branchName: b.branch_name } : {}),
     };
     byId.set(b.id, summary);
     const sid = (b.ig_sender_id || '').trim();
@@ -4350,6 +4351,7 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       | 'booking_status'
       | 'qr_token'
       | 'client_name'
+      | 'branch_name'
     >;
     igContext: IgBookingTokenPayload;
     origin: string;
@@ -4467,7 +4469,8 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
   const passUrl = `${cleanOrigin}/check-in/${encodeURIComponent(booking.qr_token)}`;
 
   const storeTemplates = langKey === 'en' ? templatesByLang.en : templatesByLang.ar;
-  const ackText = waitingReceiptReview
+  const branchLine = (booking.branch_name || '').trim();
+  const rawAckText = waitingReceiptReview
     ? renderDmTemplateSafely({
         key: 'booking_submitted_dm',
         lang: langKey,
@@ -4500,6 +4503,12 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       : useArabic
         ? `🎉 تم تسجيل حجزك في ${provider.name} بنجاح!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`
         : `🎉 Your booking at ${provider.name} is received!\n\n✨ ${booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`;
+  const ackText =
+    branchLine && !rawAckText.includes(branchLine)
+      ? rawAckText.includes(timeLabel)
+        ? rawAckText.replace(timeLabel, `${timeLabel}\n📍 ${branchLine}`)
+        : `${rawAckText}\n📍 ${branchLine}`
+      : rawAckText;
 
   const qrBtnTitle = sliceSafeUnicode(
     storeTemplates.btn_open_qr?.trim() || DM_TEMPLATE_SPECS.btn_open_qr.defaults[langKey],
@@ -4588,6 +4597,7 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
       | 'qr_token'
       | 'booking_status'
       | 'deposit_status'
+      | 'branch_name'
     > & { client_name?: string };
     previousBookingStatus?: string;
     previousDepositStatus?: string;
@@ -4652,7 +4662,7 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
   const timeLabel = formatDmBookingTimeLabel(booking.start_time, booking.end_time, langKey);
 
   const storeTemplates = langKey === 'en' ? templatesByLang.en : templatesByLang.ar;
-  const qrText = renderDmTemplateSafely({
+  const rawQrText = renderDmTemplateSafely({
     key: 'qr_confirm_dm',
     lang: langKey,
     customBody: storeTemplates.qr_confirm_dm,
@@ -4664,6 +4674,13 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
       time: timeLabel,
     },
   });
+  const qrBranchLine = (booking.branch_name || '').trim();
+  const qrText =
+    qrBranchLine && !rawQrText.includes(qrBranchLine)
+      ? rawQrText.includes(timeLabel)
+        ? rawQrText.replace(timeLabel, `${timeLabel}\n📍 ${qrBranchLine}`)
+        : `${rawQrText}\n📍 ${qrBranchLine}`
+      : rawQrText;
   const qrBtnTitle = sliceSafeUnicode(
     storeTemplates.btn_open_qr?.trim() || DM_TEMPLATE_SPECS.btn_open_qr.defaults[langKey],
     20,
@@ -4753,6 +4770,82 @@ export type ExtractedStoryReply = {
 
 function asRecordObj(val: unknown): Record<string, unknown> | null {
   return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+}
+
+export function detectInboundMediaKind(sources: {
+  msgObj?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  msgMeta?: Record<string, unknown>;
+  attachments?: Array<Record<string, unknown> | null>;
+}): 'voice' | 'media' | '' {
+  const { msgObj, payload, msgMeta, attachments } = sources;
+  const msgType = String(
+    msgObj?.type ??
+      msgObj?.messageType ??
+      msgObj?.contentType ??
+      payload?.messageType ??
+      msgMeta?.type ??
+      msgMeta?.messageType ??
+      '',
+  )
+    .trim()
+    .toLowerCase();
+
+  const isVoiceType = (t: string) =>
+    t === 'audio' || t === 'voice' || t === 'ptt' || t === 'voice_note';
+  const isStoryType = (t: string) =>
+    t === 'story_reply' || t === 'story_mention' || t === 'story';
+  const isOtherMediaType = (t: string) =>
+    t === 'video' ||
+    t === 'document' ||
+    t === 'file' ||
+    t === 'sticker' ||
+    t === 'location' ||
+    t === 'contacts';
+
+  if (
+    isVoiceType(msgType) ||
+    asRecordObj(msgObj?.audio) ||
+    asRecordObj(msgObj?.voice) ||
+    asRecordObj(msgObj?.ptt) ||
+    asRecordObj(payload?.audio) ||
+    asRecordObj(payload?.voice)
+  ) {
+    return 'voice';
+  }
+
+  let hasNonStoryAttachment = false;
+  for (const att of attachments ?? []) {
+    if (!att) continue;
+    const aType = String(att.type ?? att.originalType ?? att.kind ?? '').trim().toLowerCase();
+    const origType = String(att.originalType ?? '').trim().toLowerCase();
+    if (isStoryType(aType) || isStoryType(origType)) continue;
+    hasNonStoryAttachment = true;
+    const mime = String(att.mimeType ?? att.mime_type ?? att.contentType ?? '').trim().toLowerCase();
+    const fileRef = String(att.url ?? att.downloadUrl ?? att.filename ?? att.fileName ?? '').trim();
+    if (
+      isVoiceType(aType) ||
+      isVoiceType(origType) ||
+      mime.startsWith('audio/') ||
+      att.voice === true ||
+      att.isVoice === true ||
+      /\.(ogg|opus|mp3|m4a|aac|wav|amr|caf)(?:\?|$)/i.test(fileRef)
+    ) {
+      return 'voice';
+    }
+  }
+
+  if (
+    isOtherMediaType(msgType) ||
+    asRecordObj(msgObj?.video) ||
+    asRecordObj(msgObj?.document) ||
+    asRecordObj(msgObj?.sticker) ||
+    hasNonStoryAttachment
+  ) {
+    return 'media';
+  }
+
+  return '';
 }
 
 export function extractStoryReplyFromObjects(sources: {
@@ -5541,7 +5634,20 @@ export async function handleZernioWebhook(
         msgObj.messageId ?? msgObj.id ?? msgObj._id ?? msgObj.mid ?? msgObj.externalId ?? '',
       ).trim();
       const echoAttachments = Array.isArray(msgObj.attachments) ? msgObj.attachments : [];
-      const echoText = sanitizeExternalDmText(String(msgObj.text ?? msgObj.body ?? '')) || (echoAttachments.length > 0 ? '[Media / Attachment]' : '');
+      const echoMediaKind = detectInboundMediaKind({
+        msgObj,
+        payload,
+        attachments: echoAttachments.map((a) =>
+          a && typeof a === 'object' ? (a as Record<string, unknown>) : null,
+        ),
+      });
+      const echoText =
+        sanitizeExternalDmText(String(msgObj.text ?? msgObj.body ?? '')) ||
+        (echoMediaKind === 'voice'
+          ? '🎤 [Voice note]'
+          : echoAttachments.length > 0 || echoMediaKind === 'media'
+            ? '[Media / Attachment]'
+            : '');
       if (!threadId || !echoText) {
         return json({ ok: true, ignored: 'non_incoming_dm' });
       }
@@ -5831,6 +5937,23 @@ export async function handleZernioWebhook(
       }
       return '';
     };
+    const preMediaKind = detectInboundMediaKind({
+      msgObj,
+      payload,
+      msgMeta,
+      attachments: normalizedAttachments,
+    });
+    const nonImageAttachmentTypes = new Set([
+      'audio',
+      'voice',
+      'ptt',
+      'voice_note',
+      'video',
+      'document',
+      'sticker',
+      'location',
+      'contacts',
+    ]);
     const imageAttachmentIndex = normalizedAttachments.findIndex((att) => {
       if (!att) return false;
       const aType = String(att.type ?? att.originalType ?? '').trim().toLowerCase();
@@ -5845,7 +5968,13 @@ export async function handleZernioWebhook(
       ) {
         return false;
       }
-      const mime = String(att.mimeType ?? '').trim().toLowerCase();
+      if (nonImageAttachmentTypes.has(aType) || nonImageAttachmentTypes.has(origType)) {
+        return false;
+      }
+      const mime = String(att.mimeType ?? att.mime_type ?? att.contentType ?? '').trim().toLowerCase();
+      if (mime && !mime.startsWith('image/')) {
+        return false;
+      }
       const isExplicitImage = aType === 'image' || aType === 'photo' || mime.startsWith('image/');
       const url = normalizeInboundAttachmentUrl(
         att.url ?? att.downloadUrl,
@@ -5855,7 +5984,16 @@ export async function handleZernioWebhook(
       if (!url) return false;
       if (isExplicitImage) return true;
       if ((!aType || aType === 'file') && /\.(jpe?g|png|webp|gif|heic|heif|avif)(?:\?|$)/i.test(url)) return true;
-      if (platform === 'whatsapp' && /\/v1\/whatsapp\/media\//i.test(url) && !aType) return true;
+      if (
+        platform === 'whatsapp' &&
+        /\/v1\/whatsapp\/media\//i.test(url) &&
+        !aType &&
+        !origType &&
+        !mime &&
+        preMediaKind !== 'voice'
+      ) {
+        return true;
+      }
       return false;
     });
     const imageAttachment = imageAttachmentIndex >= 0 ? normalizedAttachments[imageAttachmentIndex] : null;
@@ -5869,6 +6007,7 @@ export async function handleZernioWebhook(
     const attachmentType = imageAttachment
       ? String(imageAttachment.mimeType ?? imageAttachment.type ?? imageAttachment.originalType ?? 'image').trim()
       : '';
+    const inboundMediaKind: 'voice' | 'media' | '' = attachmentUrl ? '' : preMediaKind;
     const platformMessageId = String(msgObj.platformMessageId ?? msgObj.mid ?? '').trim();
     const rawMsgText = String(msgObj.text ?? msgObj.body ?? '').trim();
     const storyReply = extractStoryReplyFromObjects({
@@ -5878,7 +6017,9 @@ export async function handleZernioWebhook(
       attachments: normalizedAttachments,
     });
     const text = rawMsgText || postbackTitle || postbackPayload;
-    if (!text && !postbackPayload && !attachmentUrl && !storyReply) return json({ ok: true, ignored: 'empty_text' });
+    if (!text && !postbackPayload && !attachmentUrl && !storyReply && !inboundMediaKind) {
+      return json({ ok: true, ignored: 'empty_text' });
+    }
 
     const zernioDeliveredAt =
       parseTimestampIso(payload.timestamp ?? payload.createdAt ?? payload.sentAt) ??
@@ -5974,6 +6115,7 @@ export async function handleZernioWebhook(
           text,
           postbackPayload,
           ...(storyReply ? { storyReply } : {}),
+          ...(inboundMediaKind ? { mediaKind: inboundMediaKind } : {}),
           attachmentUrl: attachmentUrl || undefined,
           attachmentType: attachmentType || undefined,
           origin,
