@@ -61,6 +61,14 @@ body {
     @apply rounded-2xl border border-stone-200/80 bg-white shadow-[0_1px_2px_rgba(20,16,14,0.03)];
   }
 
+  .status-tag {
+    @apply inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-[11px] font-medium text-stone-700;
+  }
+
+  .count-chip {
+    @apply inline-flex items-center justify-center rounded bg-stone-100 px-1.5 py-0.5 text-[10.5px] font-semibold text-stone-600 tabular-nums;
+  }
+
   .primary-button {
     @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-150 hover:brightness-95 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
   }

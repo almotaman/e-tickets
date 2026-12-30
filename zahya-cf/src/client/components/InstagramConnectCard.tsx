@@ -1,4 +1,4 @@
-import { Crown, Lock, RefreshCw, Unplug } from 'lucide-react';
+import { Lock, RefreshCw, Unplug } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { HoldToConfirmButton } from './MotionPrimitives.tsx';
 import { PRO_PLAN_PRICE_EGP } from '../../shared/proPlan.ts';
@@ -164,14 +164,12 @@ export function InstagramConnectCard({
                     ? 'Connect WhatsApp Business'
                     : 'Connect Instagram'}
               </h2>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                  effectiveIsPro
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    : 'border-amber-300 bg-amber-50 text-amber-900'
-                }`}
-              >
-                {effectiveIsPro ? <Crown size={11} /> : <Lock size={11} />}
+              <span className="status-tag">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    effectiveIsPro ? 'bg-emerald-600' : 'bg-amber-500'
+                  }`}
+                />
                 {hqMode
                   ? 'Official HQ Slot'
                   : effectiveIsPro
@@ -179,15 +177,14 @@ export function InstagramConnectCard({
                     : `Pro · ${PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo`}
               </span>
               {effectiveIsPro && (
-                <span
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                    loading
-                      ? 'border-stone-200 bg-stone-50 text-stone-500'
-                      : isConnected
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                        : 'border-stone-200 bg-stone-50 text-stone-600'
-                  }`}
-                >
+                <span className="status-tag">
+                  {!loading && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isConnected ? 'bg-emerald-600' : 'bg-stone-300'
+                      }`}
+                    />
+                  )}
                   {loading
                     ? 'Checking…'
                     : isConnected

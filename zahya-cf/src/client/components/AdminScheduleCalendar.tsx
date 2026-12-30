@@ -113,52 +113,52 @@ const HOUR_HEIGHT = 68;
 const STATUS_THEMES = {
   waiting_deposit: {
     label: 'Waiting Deposit',
-    card: 'border-amber-300 border-l-amber-500 bg-amber-50 text-amber-950 hover:bg-amber-100/90',
-    pill: 'bg-amber-100 text-amber-900',
+    card: 'border-stone-200 border-l-amber-500 bg-white text-ink hover:bg-stone-50',
+    pill: 'border border-stone-200 bg-stone-50 text-stone-700',
     dot: 'bg-amber-500',
-    swatch: 'border-amber-400 bg-amber-100',
+    swatch: 'border-amber-500 bg-white',
   },
   check_receipt: {
     label: 'Check Receipt',
-    card: 'border-blue-300 border-l-blue-600 bg-blue-50 text-blue-950 hover:bg-blue-100/90',
-    pill: 'bg-blue-100 text-blue-900',
-    dot: 'bg-blue-600',
-    swatch: 'border-blue-400 bg-blue-100',
+    card: 'border-stone-200 border-l-sky-600 bg-white text-ink hover:bg-stone-50',
+    pill: 'border border-stone-200 bg-stone-50 text-stone-700',
+    dot: 'bg-sky-600',
+    swatch: 'border-sky-600 bg-white',
   },
   receipt_rejected: {
     label: 'Receipt Rejected',
-    card: 'border-rose-300 border-l-rose-600 bg-rose-50 text-rose-950 hover:bg-rose-100/90',
-    pill: 'bg-rose-100 text-rose-900',
+    card: 'border-stone-200 border-l-rose-600 bg-white text-ink hover:bg-stone-50',
+    pill: 'border border-stone-200 bg-stone-50 text-stone-700',
     dot: 'bg-rose-600',
-    swatch: 'border-rose-400 bg-rose-100',
+    swatch: 'border-rose-600 bg-white',
   },
   confirmed: {
     label: 'Confirmed',
-    card: 'border-emerald-300 border-l-emerald-600 bg-emerald-50 text-emerald-950 hover:bg-emerald-100/90',
-    pill: 'bg-emerald-100 text-emerald-900',
+    card: 'border-stone-200 border-l-emerald-600 bg-white text-ink hover:bg-stone-50',
+    pill: 'border border-stone-200 bg-stone-50 text-stone-700',
     dot: 'bg-emerald-600',
-    swatch: 'border-emerald-400 bg-emerald-100',
+    swatch: 'border-emerald-600 bg-white',
   },
   checked_in: {
     label: 'Checked In',
-    card: 'border-teal-300 border-l-teal-600 bg-teal-50 text-teal-950 hover:bg-teal-100/90',
-    pill: 'bg-teal-100 text-teal-900',
-    dot: 'bg-teal-600',
-    swatch: 'border-teal-400 bg-teal-100',
+    card: 'border-stone-200 border-l-emerald-700 bg-white text-ink hover:bg-stone-50',
+    pill: 'border border-stone-200 bg-stone-50 text-stone-700',
+    dot: 'bg-emerald-700',
+    swatch: 'border-emerald-700 bg-white',
   },
   completed: {
     label: 'Completed',
-    card: 'border-indigo-300 border-l-indigo-600 bg-indigo-50 text-indigo-950 hover:bg-indigo-100/90',
-    pill: 'bg-indigo-100 text-indigo-900',
-    dot: 'bg-indigo-600',
-    swatch: 'border-indigo-400 bg-indigo-100',
+    card: 'border-stone-200 border-l-stone-700 bg-stone-50 text-stone-700 hover:bg-stone-100',
+    pill: 'border border-stone-200 bg-stone-50 text-stone-700',
+    dot: 'bg-stone-700',
+    swatch: 'border-stone-700 bg-stone-50',
   },
   cancelled: {
     label: 'Cancelled',
-    card: 'border-stone-300 border-l-stone-400 bg-stone-100 text-stone-500 opacity-75 hover:opacity-100',
-    pill: 'bg-stone-200 text-stone-700',
+    card: 'border-stone-200 border-l-stone-400 bg-stone-50 text-stone-500 opacity-75 hover:opacity-100',
+    pill: 'border border-stone-200 bg-stone-100 text-stone-600',
     dot: 'bg-stone-400',
-    swatch: 'border-stone-300 bg-stone-200',
+    swatch: 'border-stone-400 bg-stone-100',
   },
 } as const;
 
@@ -708,7 +708,7 @@ export function AdminScheduleCalendar({
             onClick={onManualRefresh}
             title={`Live sync · ${lastSyncLabel}`}
             aria-label="Sync now"
-            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+            className="status-tag h-7 px-2 hover:bg-stone-100"
           >
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
             <RefreshCw size={10} className={syncStatus.syncing ? 'animate-spin' : ''} />
@@ -782,16 +782,11 @@ export function AdminScheduleCalendar({
               setListFilter('pending');
             }
           }}
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
-            needsReviewBookings.length > 0
-              ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
-              : 'border-stone-200 bg-white text-stone-600'
-          }`}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-stone-50"
         >
+          {needsReviewBookings.length > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
           <span>Review</span>
-          <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${needsReviewBookings.length > 0 ? 'bg-amber-500 text-white' : 'bg-stone-100 text-stone-600'}`}>
-            {needsReviewBookings.length}
-          </span>
+          <span className="count-chip">{needsReviewBookings.length}</span>
         </button>
 
         <button
@@ -800,19 +795,17 @@ export function AdminScheduleCalendar({
             setCursorDate(cairoNow.date);
             setView('day');
           }}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-stone-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-ink hover:bg-stone-50"
         >
           <span>Today</span>
-          <span className="rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] font-bold text-stone-700 tabular-nums">
-            {todayBookings.length}
-          </span>
+          <span className="count-chip">{todayBookings.length}</span>
         </button>
 
         {dmHandoffs.length > 0 && onOpenCrmInbox && (
           <button
             type="button"
             onClick={onOpenCrmInbox}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-900 hover:bg-rose-100"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-ink hover:bg-stone-50"
           >
             {dmHandoffs.some((h) => h.platform === 'whatsapp') ? (
               <WhatsAppBrandIcon size={13} />
@@ -820,9 +813,7 @@ export function AdminScheduleCalendar({
               <InstagramBrandIcon size={13} />
             )}
             <span>CRM</span>
-            <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-              {dmHandoffs.length}
-            </span>
+            <span className="count-chip">{dmHandoffs.length}</span>
           </button>
         )}
 
@@ -830,14 +821,19 @@ export function AdminScheduleCalendar({
           <button
             type="button"
             onClick={() => setShowCancelledRecovery((v) => !v)}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
               showCancelledRecovery
-                ? 'border-rose-400 bg-rose-600 text-white'
-                : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100'
+                ? 'border-ink bg-ink text-white'
+                : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
             }`}
           >
+            {!showCancelledRecovery && <span className="h-1.5 w-1.5 rounded-full bg-rose-600" />}
             <span>Cancelled 48h</span>
-            <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${showCancelledRecovery ? 'bg-white/25 text-white' : 'bg-rose-200/80 text-rose-900'}`}>
+            <span
+              className={`inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                showCancelledRecovery ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
+              }`}
+            >
               {recentCancelledBookings.length}
             </span>
           </button>

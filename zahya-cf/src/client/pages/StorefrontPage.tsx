@@ -697,8 +697,8 @@ export function StorefrontPage({
                 </span>
               )}
               {igContextToken && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800">
-                  <CheckCircle2 size={10} className="shrink-0 text-emerald-700" />
+                <span className="status-tag py-0.5 text-[10.5px]">
+                  <span className="h-[5px] w-[5px] rounded-full bg-emerald-600" />
                   {dmChannel === 'whatsapp'
                     ? lang === 'ar'
                       ? 'متصل بواتساب · QR في المحادثة'
@@ -806,7 +806,7 @@ export function StorefrontPage({
                       </h2>
                     </div>
                     {offers.length > 1 && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                      <span className="count-chip">
                         {offers.length}
                       </span>
                     )}
@@ -855,11 +855,12 @@ export function StorefrontPage({
                           <div>
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-950 px-2 py-0.5 text-[10px] font-bold text-white">
+                                <span className="inline-flex items-center gap-1 rounded-md bg-ink px-2 py-0.5 text-[10px] font-semibold text-white">
                                   <Tag size={9} /> {offer.badgeLabel || (lang === 'ar' ? 'عرض' : 'Offer')}
                                 </span>
                                 {savings !== null && !(offer.badgeLabel && /\d+\s*%/.test(offer.badgeLabel)) && (
-                                  <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                  <span className="status-tag py-0.5 text-[10px]">
+                                    <span className="h-[5px] w-[5px] rounded-full bg-emerald-600" />
                                     -{savings}%
                                   </span>
                                 )}

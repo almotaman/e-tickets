@@ -363,7 +363,8 @@ export function AdminOffersTab({
                     <div className="flex items-center justify-between gap-2">
                       <label className="field-label">Original Price Before Discount ({code})</label>
                       {savings !== null && (
-                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                        <span className="status-tag py-0.5 text-[10px]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
                           -{savings}% OFF
                         </span>
                       )}
@@ -560,16 +561,18 @@ export function AdminOffersTab({
                     />
                   )}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-950">
+                    <span className="inline-flex items-center gap-1 rounded-md bg-ink px-2 py-0.5 text-[10.5px] font-semibold text-white">
                       <Tag size={10} /> {offer.badgeLabel || 'Offer'}
                     </span>
                     {pct !== null && !(offer.badgeLabel && /\d+\s*%/.test(offer.badgeLabel)) && (
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                      <span className="status-tag py-0.5 text-[10.5px]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
                         -{pct}%
                       </span>
                     )}
                     {expired && (
-                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+                      <span className="status-tag py-0.5 text-[10.5px]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-rose-600" />
                         Expired
                       </span>
                     )}

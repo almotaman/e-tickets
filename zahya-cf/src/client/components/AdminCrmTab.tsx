@@ -4,31 +4,32 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Crown,
   ExternalLink,
   Hand,
   Inbox,
   Link2,
-  Lock,
   MessageSquareText,
   NotebookPen,
+  PanelRight,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
-  Settings2,
-  ShieldAlert,
-  Sparkles,
   Tag,
   UserCheck,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  classifyCrmPipelineBucket,
+  computeCrmPipelineCounts,
+  type CrmPipelineTab,
+} from '../../shared/crmPipeline.ts';
 import { formatCurrency } from '../../shared/pricing.ts';
 import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../../shared/proPlan.ts';
 import type {
   CrmConversationItem,
-  CrmInboxQueue,
   CrmInboxResponse,
   DmChannelPlatform,
   IgAutomationTriggerType,
@@ -87,11 +88,11 @@ function describeWindowCountdown(
   platform?: DmChannelPlatform,
 ): { expired: boolean; urgent: boolean; label: string } {
   if (!windowExpiresAt) {
-    return { expired: false, urgent: false, label: '24h window tracking pending' };
+    return { expired: false, urgent: false, label: '24h window pending' };
   }
   const expMs = Date.parse(windowExpiresAt);
   if (!Number.isFinite(expMs)) {
-    return { expired: false, urgent: false, label: '24h window tracking pending' };
+    return { expired: false, urgent: false, label: '24h window pending' };
   }
   const remMs = expMs - Date.now();
   if (remMs <= 0) {
@@ -100,8 +101,8 @@ function describeWindowCountdown(
       urgent: true,
       label:
         platform === 'whatsapp'
-          ? '24h API window expired · Reply from WhatsApp Phone App'
-          : '24h DM window expired · Wait for client message',
+          ? 'Window expired · Reply from phone app'
+          : '24h DM window expired',
     };
   }
   const totalMins = Math.floor(remMs / 60_000);
@@ -110,33 +111,51 @@ function describeWindowCountdown(
   return {
     expired: false,
     urgent: hrs < 3,
-    label: hrs > 0 ? `${hrs}h ${mins}m left to reply` : `${Math.max(1, mins)}m left to reply`,
+    label: hrs > 0 ? `${hrs}h ${mins}m left` : `${Math.max(1, mins)}m left`,
   };
 }
 
-function getCategoryBadgeInfo(item: CrmConversationItem): { label: string; className: string } {
+function getCategoryBadgeInfo(item: CrmConversationItem): { label: string; dotClass: string } {
   if (item.categoryTag === 'complaint') {
-    return { label: 'Complaint', className: 'border-rose-200 bg-rose-50 text-rose-800' };
+    return { label: 'Complaint', dotClass: 'bg-rose-600' };
   }
   if (item.categoryTag === 'question') {
-    return { label: 'Question', className: 'border-amber-200 bg-amber-50 text-amber-900' };
+    return { label: 'Question', dotClass: 'bg-amber-500' };
   }
   if (item.categoryTag === 'no_reply') {
-    return { label: 'No Reply Alert', className: 'border-orange-200 bg-orange-50 text-orange-900' };
+    return { label: 'No Reply', dotClass: 'bg-amber-600' };
   }
-  if (item.handoffReason.toLowerCase().includes('phone app') || item.handoffReason.toLowerCase().includes('whatsapp business app')) {
-    return { label: 'Phone App Reply', className: 'border-emerald-200 bg-emerald-50 text-emerald-800' };
+  if (
+    item.handoffReason.toLowerCase().includes('phone app') ||
+    item.handoffReason.toLowerCase().includes('whatsapp business app')
+  ) {
+    return { label: 'Phone App', dotClass: 'bg-emerald-600' };
   }
   if (item.queue === 'needs_human') {
-    return { label: 'Staff Active', className: 'border-rose-200 bg-rose-50 text-rose-800' };
+    return { label: 'Needs Reply', dotClass: 'bg-rose-600' };
+  }
+  const bucket = classifyCrmPipelineBucket(item);
+  if (bucket === 'pending') {
+    return { label: 'Pending', dotClass: 'bg-amber-500' };
+  }
+  if (bucket === 'cancelled') {
+    return { label: 'Cancelled', dotClass: 'bg-stone-400' };
+  }
+  if (bucket === 'booked') {
+    return { label: 'Booked', dotClass: 'bg-emerald-600' };
   }
   if (item.queue === 'bot_active') {
-    return { label: 'Bot Handling · Leave Alone', className: 'border-emerald-200 bg-emerald-50 text-emerald-800' };
+    return { label: 'Automated', dotClass: 'bg-stone-400' };
   }
-  if (item.categoryTag === 'booked') {
-    return { label: 'Booked', className: 'border-sky-200 bg-sky-50 text-sky-800' };
-  }
-  return { label: 'Resolved', className: 'border-stone-200 bg-stone-100 text-stone-700' };
+  return { label: 'Resolved', dotClass: 'bg-stone-400' };
+}
+
+function bookingStatusDotClass(status: string): string {
+  if (status === 'confirmed' || status === 'checked_in') return 'bg-emerald-600';
+  if (status === 'pending') return 'bg-amber-500';
+  if (status === 'completed') return 'bg-stone-700';
+  if (status === 'cancelled') return 'bg-stone-400';
+  return 'bg-stone-400';
 }
 
 export function AdminCrmTab({
@@ -237,13 +256,17 @@ export function AdminCrmTab({
   // CRM Inbox state
   const [inboxData, setInboxData] = useState<CrmInboxResponse | null>(null);
   const [inboxLoading, setInboxLoading] = useState(false);
-  const [queueFilter, setQueueFilter] = useState<CrmInboxQueue>('all');
+  const [pipelineTab, setPipelineTab] = useState<CrmPipelineTab>('all');
+  const didAutoPickTabRef = useRef(false);
   const [platformFilter, setPlatformFilter] = useState<'all' | DmChannelPlatform>('all');
   const [assigneeFilter, setAssigneeFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [mobilePane, setMobilePane] = useState<'list' | 'chat'>('list');
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
+  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(false);
+  const [showSnippets, setShowSnippets] = useState(false);
+  const [showLabelPicker, setShowLabelPicker] = useState(false);
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
   const [draftText, setDraftText] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -265,11 +288,11 @@ export function AdminCrmTab({
       if (!opts?.silent) setInboxLoading(true);
       try {
         const params = new URLSearchParams();
-        if (queueFilter !== 'all') params.set('queue', queueFilter);
         if (platformFilter !== 'all') params.set('platform', platformFilter);
         if (assigneeFilter) params.set('assignee', assigneeFilter);
         if (searchQuery.trim()) params.set('search', searchQuery.trim());
-        const res = await adminFetch(`/api/admin/crm/inbox?${params.toString()}`, {
+        const qs = params.toString();
+        const res = await adminFetch(`/api/admin/crm/inbox${qs ? `?${qs}` : ''}`, {
           cache: 'no-store',
         });
         if (!res.ok) {
@@ -282,6 +305,21 @@ export function AdminCrmTab({
         const data = (await res.json()) as CrmInboxResponse;
         setInboxData(data);
         onNeedsHumanCountChange?.(data.counts.needsHuman);
+
+        if (!didAutoPickTabRef.current && data.conversations.length > 0) {
+          didAutoPickTabRef.current = true;
+          const pc = computeCrmPipelineCounts(data.conversations);
+          const smartDefault: CrmPipelineTab =
+            pc.questions > 0
+              ? 'questions'
+              : pc.pending > 0
+                ? 'pending'
+                : pc.booked > 0
+                  ? 'booked'
+                  : 'all';
+          setPipelineTab(smartDefault);
+        }
+
         setSelectedId((cur) => {
           if (cur && data.conversations.some((c) => c.id === cur)) return cur;
           const firstNeedsHuman = data.conversations.find((c) => c.queue === 'needs_human');
@@ -293,7 +331,7 @@ export function AdminCrmTab({
         if (!opts?.silent) setInboxLoading(false);
       }
     },
-    [adminFetch, assigneeFilter, isPro, onError, onNeedsHumanCountChange, platformFilter, queueFilter, searchQuery],
+    [adminFetch, assigneeFilter, isPro, onError, onNeedsHumanCountChange, platformFilter, searchQuery],
   );
 
   useEffect(() => {
@@ -302,9 +340,23 @@ export function AdminCrmTab({
     }
   }, [loadInbox, subTab, syncPulseKey]);
 
-  const conversations = useMemo(() => inboxData?.conversations ?? [], [inboxData]);
+  const allConversations = useMemo(() => inboxData?.conversations ?? [], [inboxData]);
+  const pipelineCounts = useMemo(
+    () => computeCrmPipelineCounts(allConversations),
+    [allConversations],
+  );
+  const conversations = useMemo(
+    () =>
+      pipelineTab === 'all'
+        ? allConversations
+        : allConversations.filter((c) => classifyCrmPipelineBucket(c) === pipelineTab),
+    [allConversations, pipelineTab],
+  );
   const selected = useMemo(
-    () => conversations.find((c) => c.id === selectedId) ?? conversations[0] ?? null,
+    () =>
+      conversations.find((c) => c.id === selectedId) ??
+      conversations[0] ??
+      null,
     [conversations, selectedId],
   );
 
@@ -433,8 +485,8 @@ export function AdminCrmTab({
         kind: 'ok',
         text:
           composerMode === 'note'
-            ? 'Private internal note added (visible to staff only).'
-            : `Sent on ${selected.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram DM'} · AI stays paused until resumed.`,
+            ? 'Internal note saved.'
+            : `Sent on ${selected.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram'}.`,
       });
       void loadInbox({ silent: true });
     } catch (err) {
@@ -462,28 +514,49 @@ export function AdminCrmTab({
     instagramCount: 0,
   };
 
+  const pipelineTabs: Array<{
+    id: CrmPipelineTab;
+    label: string;
+    count: number;
+    dotClass?: string;
+  }> = [
+    {
+      id: 'questions',
+      label: 'Questions',
+      count: pipelineCounts.questions,
+      dotClass: pipelineCounts.questions > 0 ? 'bg-rose-600' : undefined,
+    },
+    {
+      id: 'pending',
+      label: 'Pending',
+      count: pipelineCounts.pending,
+      dotClass: pipelineCounts.pending > 0 ? 'bg-amber-500' : undefined,
+    },
+    { id: 'booked', label: 'Booked', count: pipelineCounts.booked },
+    { id: 'cancelled', label: 'Cancelled', count: pipelineCounts.cancelled },
+    { id: 'bot', label: 'Bot', count: pipelineCounts.bot },
+    { id: 'all', label: 'All', count: pipelineCounts.all },
+  ];
+
   return (
-    <div className="space-y-5">
-      {/* Clean Compact CRM Header & Sub-Tabs */}
-      <section className="surface-card p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
+    <div className="space-y-4">
+      {/* Top CRM Sub-Tab Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-lg border border-stone-200 bg-stone-100 p-0.5">
           <button
             type="button"
             onClick={() => setSubTab('inbox')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
               subTab === 'inbox'
-                ? 'bg-ink text-white shadow-sm'
-                : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                ? 'bg-white text-ink shadow-xs'
+                : 'text-stone-600 hover:text-ink'
             }`}
           >
             <Inbox size={14} />
             <span>Inbox</span>
             {counts.needsHuman > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                  subTab === 'inbox' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-800'
-                }`}
-              >
+              <span className="count-chip gap-1">
+                <span className="h-[5px] w-[5px] rounded-full bg-rose-600" />
                 {counts.needsHuman}
               </span>
             )}
@@ -494,10 +567,10 @@ export function AdminCrmTab({
               <button
                 type="button"
                 onClick={() => setSubTab('connections')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                   subTab === 'connections'
-                    ? 'bg-ink text-white shadow-sm'
-                    : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                    ? 'bg-white text-ink shadow-xs'
+                    : 'text-stone-600 hover:text-ink'
                 }`}
               >
                 <Link2 size={14} />
@@ -506,10 +579,10 @@ export function AdminCrmTab({
               <button
                 type="button"
                 onClick={() => setSubTab('automation')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                   subTab === 'automation'
-                    ? 'bg-ink text-white shadow-sm'
-                    : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                    ? 'bg-white text-ink shadow-xs'
+                    : 'text-stone-600 hover:text-ink'
                 }`}
               >
                 <MessageSquareText size={14} />
@@ -524,17 +597,25 @@ export function AdminCrmTab({
             <div className="hidden items-center gap-1.5 sm:flex">
               <span
                 title={inboxData.connectedChannels.whatsapp.connected ? 'WhatsApp Connected' : 'WhatsApp Off'}
-                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2 py-1 text-[10px] font-semibold"
+                className="status-tag"
               >
                 <WhatsAppBrandIcon size={13} />
-                <span className={`h-1.5 w-1.5 rounded-full ${inboxData.connectedChannels.whatsapp.connected ? 'bg-emerald-500' : 'bg-stone-300'}`} />
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    inboxData.connectedChannels.whatsapp.connected ? 'bg-emerald-600' : 'bg-stone-300'
+                  }`}
+                />
               </span>
               <span
                 title={inboxData.connectedChannels.instagram.connected ? 'Instagram Connected' : 'Instagram Off'}
-                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2 py-1 text-[10px] font-semibold"
+                className="status-tag"
               >
                 <InstagramBrandIcon size={13} />
-                <span className={`h-1.5 w-1.5 rounded-full ${inboxData.connectedChannels.instagram.connected ? 'bg-emerald-500' : 'bg-stone-300'}`} />
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    inboxData.connectedChannels.instagram.connected ? 'bg-emerald-600' : 'bg-stone-300'
+                  }`}
+                />
               </span>
             </div>
           )}
@@ -545,28 +626,29 @@ export function AdminCrmTab({
               onClick={() => void loadInbox()}
               disabled={inboxLoading}
               aria-label="Sync Inbox"
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
             >
               <RefreshCw size={13} className={inboxLoading ? 'animate-spin' : ''} />
               <span className="hidden sm:inline">Sync</span>
             </button>
           )}
         </div>
-      </section>
+      </div>
 
-      {/* SUB-TAB 1: UNIFIED CRM INBOX */}
+      {/* SUB-TAB 1: UNIFIED CRM INBOX (NON-PRO PAYWALL) */}
       {subTab === 'inbox' && !isPro && (
-        <section className="rounded-2xl border border-amber-300 bg-gradient-to-br from-amber-50 via-white to-stone-50 p-6 sm:p-8 space-y-5">
+        <section className="surface-card p-6 sm:p-8 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="max-w-xl space-y-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-950">
-                <Crown size={12} /> Zahya Pro CRM Feature · All Team Staff Included
+              <span className="status-tag">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                Pro Feature · All Staff Included
               </span>
               <h3 className="font-display text-2xl font-medium text-ink">
-                One Team Inbox for Instagram &amp; WhatsApp
+                Shared Inbox for WhatsApp &amp; Instagram
               </h3>
               <p className="text-sm leading-6 text-stone-600">
-                Give your whole team a shared inbox where urgent client questions, complaints, and mobile phone replies stand out immediately — while active bot bookings stay clearly locked with an &ldquo;AI Handling · Leave Alone&rdquo; shield.
+                Keep questions, pending receipts, confirmed bookings, and active automated chats separated so your team always knows which threads need a reply.
               </p>
             </div>
             {canManageSettings ? (
@@ -575,200 +657,186 @@ export function AdminCrmTab({
                 onClick={() => onOpenUpgrade('crm')}
                 className="primary-button bg-ink px-5 py-2.5 text-xs"
               >
-                <Sparkles size={14} /> Upgrade to Zahya Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo)
+                Upgrade to Pro ({PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo)
               </button>
             ) : (
-              <div className="rounded-xl border border-amber-200 bg-white px-4 py-3 text-xs text-stone-700">
-                Ask your studio owner to activate <b>Zahya Pro</b> so all staff members can use the CRM Inbox.
+              <div className="rounded-lg border border-stone-200 bg-stone-50 px-4 py-3 text-xs text-stone-700">
+                Ask your studio owner to activate <b>Zahya Pro</b> to unlock the CRM Inbox.
               </div>
             )}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3 text-xs">
-            <div className="rounded-xl border border-stone-200 bg-white p-4 space-y-1.5">
+            <div className="rounded-xl border border-stone-200 bg-stone-50/60 p-4 space-y-1.5">
               <div className="flex items-center gap-2 font-semibold text-ink">
-                <WhatsAppBrandIcon size={18} />
-                <InstagramBrandIcon size={18} />
-                <span>Unified Channel Badges</span>
+                <WhatsAppBrandIcon size={16} />
+                <InstagramBrandIcon size={16} />
+                <span>Unified Channels</span>
               </div>
               <p className="text-stone-600">
-                See real WhatsApp and Instagram icons on every chat, plus mobile phone Coexistence replies synced automatically.
+                Manage WhatsApp Business and Instagram DMs side by side with synced phone-app replies.
               </p>
             </div>
-            <div className="rounded-xl border border-stone-200 bg-white p-4 space-y-1.5">
+            <div className="rounded-xl border border-stone-200 bg-stone-50/60 p-4 space-y-1.5">
               <div className="flex items-center gap-1.5 font-semibold text-ink">
-                <Bot size={16} className="text-emerald-700" />
-                <span>Clear AI vs. Human Triage</span>
+                <Bot size={15} className="text-stone-600" />
+                <span>Separated Queues</span>
               </div>
               <p className="text-stone-600">
-                Staff know at a glance which chats are <b>Needs Staff</b> vs. <b>Bot Handling</b> so nobody interrupts live booking flows.
+                Questions, pending bookings, confirmed appointments, cancellations, and bot chats each have their own tab.
               </p>
             </div>
-            <div className="rounded-xl border border-stone-200 bg-white p-4 space-y-1.5">
+            <div className="rounded-xl border border-stone-200 bg-stone-50/60 p-4 space-y-1.5">
               <div className="flex items-center gap-1.5 font-semibold text-ink">
-                <UserCheck size={16} className="text-sky-700" />
-                <span>Staff Assignment &amp; Notes</span>
+                <UserCheck size={15} className="text-stone-600" />
+                <span>Assignment &amp; Notes</span>
               </div>
               <p className="text-stone-600">
-                Assign conversations to team members, add private staff notes, confirm receipts, and send QR passes in one click.
+                Assign staff, add private notes, confirm receipts, and send QR passes without leaving the thread.
               </p>
             </div>
           </div>
         </section>
       )}
 
+      {/* SUB-TAB 1: UNIFIED CRM INBOX (ACTIVE) */}
       {subTab === 'inbox' && isPro && (
-        <div className="space-y-4">
-          {/* Queue Triage + Channel Filter Bar */}
-          <div className="rounded-2xl border border-stone-200 bg-white p-3.5 sm:p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              {/* Triage Queues */}
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setQueueFilter('needs_human')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                    queueFilter === 'needs_human'
-                      ? 'border-rose-600 bg-rose-600 text-white'
-                      : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100'
-                  }`}
-                >
-                  <Hand size={13} />
-                  <span>Needs Staff</span>
-                  <span className="rounded-full bg-black/15 px-1.5 py-0.5 text-[10px] font-bold">
-                    {counts.needsHuman}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setQueueFilter('bot_active')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                    queueFilter === 'bot_active'
-                      ? 'border-emerald-700 bg-emerald-700 text-white'
-                      : 'border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100'
-                  }`}
-                >
-                  <Bot size={13} />
-                  <span>Bot Handling (Leave Alone)</span>
-                  <span className="rounded-full bg-black/15 px-1.5 py-0.5 text-[10px] font-bold">
-                    {counts.botActive}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setQueueFilter('booked_resolved')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                    queueFilter === 'booked_resolved'
-                      ? 'border-sky-700 bg-sky-700 text-white'
-                      : 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100'
-                  }`}
-                >
-                  <CheckCircle2 size={13} />
-                  <span>Booked / Done</span>
-                  <span className="rounded-full bg-black/15 px-1.5 py-0.5 text-[10px] font-bold">
-                    {counts.bookedResolved}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setQueueFilter('all')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                    queueFilter === 'all'
-                      ? 'border-ink bg-ink text-white'
-                      : 'border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  <span>All ({counts.all})</span>
-                </button>
-              </div>
-
-              {/* Channel Filter Chips with Real Icons */}
-              <div className="inline-flex rounded-xl border border-stone-200 bg-stone-50 p-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setPlatformFilter('all')}
-                  className={`rounded-lg px-2.5 py-1 font-semibold transition ${
-                    platformFilter === 'all' ? 'bg-ink text-white shadow-sm' : 'text-stone-600 hover:text-ink'
-                  }`}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPlatformFilter('whatsapp')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
-                    platformFilter === 'whatsapp'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'text-stone-700 hover:bg-white'
-                  }`}
-                >
-                  <WhatsAppBrandIcon size={14} /> WhatsApp ({counts.whatsappCount})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPlatformFilter('instagram')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
-                    platformFilter === 'instagram'
-                      ? 'bg-pink-600 text-white shadow-sm'
-                      : 'text-stone-700 hover:bg-white'
-                  }`}
-                >
-                  <InstagramBrandIcon size={14} /> Instagram ({counts.instagramCount})
-                </button>
-              </div>
+        <div className="space-y-3">
+          {/* Separated Pipeline Tabs + Single-Row Filter Bar */}
+          <div className="surface-card overflow-hidden">
+            <div
+              role="tablist"
+              aria-label="CRM conversation pipeline"
+              className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-stone-200 px-3 sm:px-4"
+            >
+              {pipelineTabs.map((tab) => {
+                const active = pipelineTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      didAutoPickTabRef.current = true;
+                      setPipelineTab(tab.id);
+                    }}
+                    className={`relative inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap transition ${
+                      active
+                        ? 'border-ink text-ink font-semibold'
+                        : 'border-transparent text-stone-500 hover:text-ink'
+                    }`}
+                  >
+                    {tab.dotClass && <span className={`h-[5px] w-[5px] rounded-full ${tab.dotClass}`} />}
+                    <span>{tab.label}</span>
+                    <span className="count-chip">{tab.count}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Search & Staff Assignee Filter */}
-            <div className="grid gap-2 sm:grid-cols-[1fr_220px]">
-              <div className="relative">
-                <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
+            <div className="flex flex-col gap-2 p-2.5 sm:flex-row sm:items-center sm:px-3.5">
+              <div className="relative min-w-0 flex-1">
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-stone-400"
+                />
                 <input
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search client name, @username, phone number, message, booking ID, or tag…"
-                  className="w-full rounded-xl border border-stone-200 bg-stone-50/70 py-2 pl-9 pr-3 text-xs text-ink placeholder:text-stone-400 focus:border-ink focus:bg-white focus:outline-none"
+                  placeholder="Search name, @handle, phone, message, or tag…"
+                  className="h-9 w-full rounded-lg border border-stone-200 bg-stone-50/70 pl-8 pr-3 text-xs text-ink placeholder:text-stone-400 focus:border-ink focus:bg-white focus:outline-none"
                 />
               </div>
-              <select
-                value={assigneeFilter}
-                onChange={(e) => setAssigneeFilter(e.target.value)}
-                className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-ink"
-              >
-                <option value="">All staff members</option>
-                <option value="__unassigned__">Unassigned only</option>
-                {activeStaffOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    Assigned: {m.displayName}
-                  </option>
-                ))}
-              </select>
+
+              <div className="flex items-center gap-2">
+                <div className="inline-flex h-9 shrink-0 items-center rounded-lg border border-stone-200 bg-stone-100 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPlatformFilter('all')}
+                    className={`h-full rounded-md px-2.5 font-medium transition ${
+                      platformFilter === 'all'
+                        ? 'bg-white text-ink shadow-xs'
+                        : 'text-stone-600 hover:text-ink'
+                    }`}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlatformFilter('whatsapp')}
+                    aria-label="WhatsApp"
+                    className={`inline-flex h-full items-center gap-1.5 rounded-md px-2.5 font-medium transition ${
+                      platformFilter === 'whatsapp'
+                        ? 'bg-white text-ink shadow-xs'
+                        : 'text-stone-600 hover:text-ink'
+                    }`}
+                  >
+                    <WhatsAppBrandIcon size={13} />
+                    <span className="hidden sm:inline">{counts.whatsappCount}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlatformFilter('instagram')}
+                    aria-label="Instagram"
+                    className={`inline-flex h-full items-center gap-1.5 rounded-md px-2.5 font-medium transition ${
+                      platformFilter === 'instagram'
+                        ? 'bg-white text-ink shadow-xs'
+                        : 'text-stone-600 hover:text-ink'
+                    }`}
+                  >
+                    <InstagramBrandIcon size={13} />
+                    <span className="hidden sm:inline">{counts.instagramCount}</span>
+                  </button>
+                </div>
+
+                <select
+                  value={assigneeFilter}
+                  onChange={(e) => setAssigneeFilter(e.target.value)}
+                  aria-label="Filter by assigned staff member"
+                  className="h-9 min-w-[130px] rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-ink"
+                >
+                  <option value="">All staff</option>
+                  <option value="__unassigned__">Unassigned</option>
+                  {activeStaffOptions.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
-          {/* 3-Pane Split Workspace (Single-pane drilldown on mobile) */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[310px_minmax(0,1fr)_270px]">
-            {/* LEFT PANE: CONVERSATIONS LIST */}
-            <div className={`${mobilePane === 'chat' ? 'hidden lg:flex' : 'flex'} rounded-2xl border border-stone-200 bg-white overflow-hidden flex-col max-h-[680px]`}>
-              <div className="border-b border-stone-100 bg-stone-50/70 px-3.5 py-2.5 flex items-center justify-between text-[11px] font-semibold text-stone-600">
-                <span>Conversations ({conversations.length})</span>
+          {/* Split Workspace (Wide Chat Thread; Right Details Panel Toggleable on Desktop) */}
+          <div
+            className={`grid grid-cols-1 gap-3 ${
+              desktopDetailsOpen
+                ? 'lg:grid-cols-[290px_minmax(0,1fr)_265px]'
+                : 'lg:grid-cols-[300px_minmax(0,1fr)]'
+            }`}
+          >
+            {/* LEFT PANE: CLEAN 2-LINE CONVERSATIONS LIST */}
+            <div
+              className={`${
+                mobilePane === 'chat' ? 'hidden lg:flex' : 'flex'
+              } surface-card overflow-hidden flex-col max-h-[680px]`}
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 px-3.5 py-2 text-[11px] font-medium text-stone-500">
+                <span>{conversations.length} conversations</span>
                 {counts.unreadTotal > 0 && (
-                  <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                    {counts.unreadTotal} unread
-                  </span>
+                  <span className="count-chip">{counts.unreadTotal} unread</span>
                 )}
               </div>
 
               <SkeletonTransition
-                loading={inboxLoading && conversations.length === 0}
+                loading={inboxLoading && allConversations.length === 0}
                 skeleton={
-                  <div className="p-4 space-y-2.5">
-                    <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
-                    <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
-                    <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
+                  <div className="space-y-2 p-3">
+                    <div className="h-14 animate-pulse rounded-lg bg-stone-100" />
+                    <div className="h-14 animate-pulse rounded-lg bg-stone-100" />
+                    <div className="h-14 animate-pulse rounded-lg bg-stone-100" />
                   </div>
                 }
                 className="flex-1 min-h-0"
@@ -777,10 +845,12 @@ export function AdminCrmTab({
                   count={conversations.length}
                   className="flex-1 min-h-0 flex flex-col"
                   empty={
-                    <div className="p-8 text-center text-xs text-stone-500 space-y-2">
-                      <CheckCircle2 size={26} className="mx-auto text-emerald-500" />
-                      <p className="font-semibold text-ink">You&apos;re all caught up</p>
-                      <p className="text-[11px] text-stone-400">No conversations in this queue</p>
+                    <div className="p-8 text-center text-xs text-stone-500 space-y-1.5">
+                      <CheckCircle2 size={22} className="mx-auto text-stone-400" />
+                      <p className="font-semibold text-ink">No conversations here</p>
+                      <p className="text-[11px] text-stone-400">
+                        Try another tab or clear your filters.
+                      </p>
                     </div>
                   }
                 >
@@ -788,22 +858,30 @@ export function AdminCrmTab({
                     {conversations.map((item) => {
                       const isSelected = selected?.id === item.id;
                       const badge = getCategoryBadgeInfo(item);
-                      const subHandle =
-                        item.platform === 'whatsapp'
-                          ? item.senderUsername || item.senderId
-                          : item.senderUsername
-                            ? `@${item.senderUsername.replace(/^@+/, '')}`
-                            : item.senderId;
                       return (
                         <SwipeActionRow
                           key={item.id}
-                          actionLabel={item.queue === 'needs_human' ? 'Done' : item.queue === 'booked_resolved' ? 'Reopen' : 'Take'}
-                          actionIcon={item.queue === 'needs_human' ? <Check size={14} /> : item.queue === 'booked_resolved' ? <RotateCcw size={13} /> : <Hand size={13} />}
+                          actionLabel={
+                            item.queue === 'needs_human'
+                              ? 'Done'
+                              : item.queue === 'booked_resolved'
+                                ? 'Reopen'
+                                : 'Take'
+                          }
+                          actionIcon={
+                            item.queue === 'needs_human' ? (
+                              <Check size={14} />
+                            ) : item.queue === 'booked_resolved' ? (
+                              <RotateCcw size={13} />
+                            ) : (
+                              <Hand size={13} />
+                            )
+                          }
                           actionTone={item.queue === 'needs_human' ? 'emerald' : 'ink'}
                           actionWidthPx={76}
                           onAction={() => {
                             if (item.queue === 'needs_human') {
-                              void runThreadAction(item.id, 'resolve', { resolved: true }, 'Conversation marked resolved.');
+                              void runThreadAction(item.id, 'resolve', { resolved: true }, 'Conversation resolved.');
                             } else if (item.queue === 'booked_resolved') {
                               void runThreadAction(item.id, 'resolve', { resolved: false }, 'Conversation reopened.');
                             } else {
@@ -815,68 +893,76 @@ export function AdminCrmTab({
                           <button
                             type="button"
                             onClick={() => void handleSelectThread(item)}
-                            className={`w-full text-left p-3 transition flex items-start gap-2.5 border-l-4 ${
-                          isSelected
-                            ? 'border-l-ink bg-stone-50'
-                            : item.queue === 'needs_human'
-                              ? 'border-l-rose-400 hover:bg-rose-50/30'
-                              : item.queue === 'bot_active'
-                                ? 'border-l-emerald-400 hover:bg-emerald-50/20'
-                                : 'border-l-transparent hover:bg-stone-50'
-                        }`}
-                      >
-                        <ChannelAvatarWithBadge name={item.senderName} platform={item.platform} size="sm" />
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="truncate text-xs font-semibold text-ink">{item.senderName}</span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {item.unreadCount > 0 && (
-                                <span className="grid h-4 min-w-[16px] place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
-                                  {item.unreadCount}
+                            className={`flex w-full items-center gap-2.5 border-l-2 px-3 py-2.5 text-start transition ${
+                              isSelected
+                                ? 'border-l-ink bg-stone-100/70'
+                                : 'border-l-transparent bg-white hover:bg-stone-50'
+                            }`}
+                          >
+                            <ChannelAvatarWithBadge
+                              name={item.senderName}
+                              platform={item.platform}
+                              size="sm"
+                            />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              {/* Line 1: Name + unread + time */}
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  dir="auto"
+                                  style={{ unicodeBidi: 'plaintext' }}
+                                  className="truncate text-xs font-semibold text-ink"
+                                >
+                                  {item.senderName}
                                 </span>
-                              )}
-                              <span className="text-[10px] text-stone-400">
-                                {formatRelativeTimeShort(item.lastMessageAt)}
-                              </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {item.unreadCount > 0 && (
+                                    <span className="grid h-4 min-w-[16px] place-items-center rounded bg-ink px-1 text-[10px] font-semibold text-white tabular-nums">
+                                      {item.unreadCount}
+                                    </span>
+                                  )}
+                                  <span className="text-[10.5px] text-stone-400 tabular-nums">
+                                    {formatRelativeTimeShort(item.lastMessageAt)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Line 2: Last message preview + compact status tag */}
+                              <div className="flex items-center justify-between gap-2">
+                                <p
+                                  dir="auto"
+                                  style={{ unicodeBidi: 'plaintext' }}
+                                  className="min-w-0 flex-1 truncate text-[11px] text-stone-500"
+                                >
+                                  {item.lastMessageText || item.journeyStageLabel}
+                                </p>
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded border border-stone-200 bg-stone-50 px-1.5 py-0.5 text-[10px] font-medium text-stone-600">
+                                  <span className={`h-[5px] w-[5px] rounded-full ${badge.dotClass}`} />
+                                  {badge.label}
+                                </span>
+                              </div>
                             </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${badge.className}`}>
-                              {badge.label}
-                            </span>
-                            {item.assignedStaffName && (
-                              <span className="rounded-full border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-stone-600">
-                                → {item.assignedStaffName}
-                              </span>
-                            )}
-                          </div>
-
-                          <p className="truncate text-[11px] text-stone-600">
-                            {item.lastMessageText || item.journeyStageLabel}
-                          </p>
-                          {subHandle && (
-                            <p className="truncate text-[10px] text-stone-400">{subHandle}</p>
-                          )}
-                        </div>
-                      </button>
-                      </SwipeActionRow>
-                    );
-                  })}
-                </div>
+                          </button>
+                        </SwipeActionRow>
+                      );
+                    })}
+                  </div>
                 </AnimatedEmptyTransition>
               </SkeletonTransition>
             </div>
 
-            {/* CENTER PANE: LIVE CONVERSATION & SAFE COMPOSER */}
-            <div className={`${mobilePane === 'list' ? 'hidden lg:flex' : 'flex'} rounded-2xl border border-stone-200 bg-white flex-col max-h-[75dvh] min-h-[460px] overflow-hidden lg:max-h-[680px]`}>
+            {/* CENTER PANE: WIDE CONVERSATION THREAD */}
+            <div
+              className={`${
+                mobilePane === 'list' ? 'hidden lg:flex' : 'flex'
+              } surface-card flex-col max-h-[75dvh] min-h-[480px] overflow-hidden lg:max-h-[680px]`}
+            >
               {!selected ? (
                 <div className="grid flex-1 place-items-center p-8 text-center text-xs text-stone-500">
-                  <div className="space-y-2 max-w-xs">
-                    <ChannelBrandIcon platform="whatsapp" size={28} className="mx-auto" />
+                  <div className="max-w-xs space-y-1.5">
+                    <Inbox size={24} className="mx-auto text-stone-300" />
                     <p className="text-sm font-semibold text-ink">Select a conversation</p>
-                    <p>
-                      Chats tagged <b className="text-rose-700">Needs Staff</b> are waiting for your team. Chats tagged <b className="text-emerald-700">Bot Handling</b> run automatically.
+                    <p className="text-stone-500">
+                      Choose a thread from the list to reply, add internal notes, or manage the linked booking.
                     </p>
                   </div>
                 </div>
@@ -889,12 +975,12 @@ export function AdminCrmTab({
                   return (
                     <>
                       {/* Thread Header */}
-                      <div className="border-b border-stone-200 bg-stone-50/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:px-4 sm:py-3">
-                        <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-white px-3.5 py-2.5 sm:px-4">
+                        <div className="flex min-w-0 items-center gap-2.5">
                           <button
                             type="button"
                             onClick={() => setMobilePane('list')}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 text-[11px] font-semibold text-ink lg:hidden"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 text-[11px] font-medium text-ink lg:hidden"
                           >
                             ← Chats
                           </button>
@@ -905,45 +991,53 @@ export function AdminCrmTab({
                           />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold text-ink">
+                              <span
+                                dir="auto"
+                                style={{ unicodeBidi: 'plaintext' }}
+                                className="truncate text-sm font-semibold text-ink"
+                              >
                                 {selected.senderName}
                               </span>
-                              <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.className}`}>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-1.5 py-0.5 text-[10px] font-medium text-stone-700">
+                                <span className={`h-[5px] w-[5px] rounded-full ${badge.dotClass}`} />
                                 {badge.label}
                               </span>
                             </div>
-                            <p className="truncate text-[11px] text-stone-500">
-                              {selected.platform === 'whatsapp' ? 'WhatsApp Business' : 'Instagram DM'}
-                              {selected.senderUsername
-                                ? ` · ${selected.platform === 'whatsapp' ? selected.senderUsername : `@${selected.senderUsername.replace(/^@+/, '')}`}`
-                                : selected.senderId
-                                  ? ` · ${selected.senderId}`
-                                  : ''}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-stone-500">
+                              <span className="truncate">
+                                {selected.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram'}
+                                {selected.senderUsername
+                                  ? ` · ${
+                                      selected.platform === 'whatsapp'
+                                        ? selected.senderUsername
+                                        : `@${selected.senderUsername.replace(/^@+/, '')}`
+                                    }`
+                                  : selected.senderId
+                                    ? ` · ${selected.senderId}`
+                                    : ''}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-stone-500">
+                                <Clock size={10} className="text-stone-400" />
+                                {windowStatus.expired ? (
+                                  <span className="inline-flex items-center gap-1 text-stone-700 font-medium">
+                                    <span className="h-[5px] w-[5px] rounded-full bg-rose-600" />
+                                    {windowStatus.label}
+                                  </span>
+                                ) : windowStatus.urgent ? (
+                                  <span className="inline-flex items-center gap-1 text-stone-700 font-medium">
+                                    <span className="h-[5px] w-[5px] rounded-full bg-amber-500" />
+                                    {windowStatus.label}
+                                  </span>
+                                ) : (
+                                  <span>{windowStatus.label}</span>
+                                )}
+                              </span>
+                            </div>
                           </div>
                         </div>
 
-                        {/* Actions & 24h Clock */}
+                        {/* Actions & Details Toggle */}
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setMobileDetailsOpen(true)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-semibold text-ink lg:hidden"
-                          >
-                            <UserCheck size={12} /> Info
-                          </button>
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
-                              windowStatus.expired
-                                ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                : windowStatus.urgent
-                                  ? 'border-amber-200 bg-amber-50 text-amber-900'
-                                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                            }`}
-                          >
-                            <Clock size={11} /> {windowStatus.label}
-                          </span>
-
                           {isBotActive ? (
                             <button
                               type="button"
@@ -953,12 +1047,12 @@ export function AdminCrmTab({
                                   selected.id,
                                   'takeover',
                                   undefined,
-                                  'AI paused — you have taken over this conversation.',
+                                  'Automation paused — you took over.',
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-medium text-ink hover:bg-stone-50 disabled:opacity-50"
                             >
-                              <Hand size={12} /> Take Over Chat
+                              <Hand size={12} /> Take Over
                             </button>
                           ) : selected.queue === 'needs_human' ? (
                             <>
@@ -970,12 +1064,12 @@ export function AdminCrmTab({
                                     selected.id,
                                     'resume',
                                     undefined,
-                                    'Automation resumed for this chat.',
+                                    'Automation resumed.',
                                   )
                                 }
-                                className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-medium text-ink hover:bg-stone-50 disabled:opacity-50"
                               >
-                                <Bot size={12} /> Resume AI
+                                <Bot size={12} /> Resume Bot
                               </button>
                               <button
                                 type="button"
@@ -986,12 +1080,12 @@ export function AdminCrmTab({
                                     selected.id,
                                     'resolve',
                                     { resolved: true },
-                                    'Conversation marked resolved.',
+                                    'Conversation resolved.',
                                   );
                                 }}
-                                className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:bg-stone-100 disabled:opacity-50"
+                                className="inline-flex h-8 items-center gap-1 rounded-lg bg-ink px-2.5 text-[11px] font-medium text-white hover:bg-stone-800 disabled:opacity-50"
                               >
-                                <Check size={12} /> Mark Done
+                                <Check size={12} /> Resolve
                               </button>
                             </>
                           ) : (
@@ -1003,39 +1097,118 @@ export function AdminCrmTab({
                                   selected.id,
                                   'resolve',
                                   { resolved: false },
-                                  'Conversation reopened for staff follow-up.',
+                                  'Conversation reopened.',
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:bg-stone-100 disabled:opacity-50"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-medium text-ink hover:bg-stone-50 disabled:opacity-50"
                             >
                               <RotateCcw size={12} /> Reopen
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() => setDesktopDetailsOpen((v) => !v)}
+                            aria-pressed={desktopDetailsOpen}
+                            className={`hidden h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition lg:inline-flex ${
+                              desktopDetailsOpen
+                                ? 'border-ink bg-ink text-white'
+                                : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+                            }`}
+                          >
+                            <PanelRight size={13} /> Details
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setMobileDetailsOpen(true)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-medium text-ink lg:hidden"
+                          >
+                            <PanelRight size={13} /> Details
+                          </button>
                         </div>
                       </div>
 
-                      {/* Bot Guard / Handoff Reason Banner */}
+                      {/* Compact 1-Line Linked Booking Bar */}
+                      {selected.linkedBooking && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/70 px-4 py-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="font-semibold text-ink truncate">
+                              {selected.linkedBooking.serviceSummary}
+                            </span>
+                            <span className="text-stone-500 tabular-nums">
+                              {selected.linkedBooking.bookingDate} · {selected.linkedBooking.startTime}–{selected.linkedBooking.endTime}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-medium capitalize text-stone-700">
+                              <span
+                                className={`h-[5px] w-[5px] rounded-full ${bookingStatusDotClass(
+                                  selected.linkedBooking.bookingStatus,
+                                )}`}
+                              />
+                              {selected.linkedBooking.bookingStatus.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {selected.linkedBooking.bookingStatus === 'pending' && canManageBookings && (
+                              <button
+                                type="button"
+                                disabled={confirmingBookingId === selected.linkedBooking.id}
+                                onClick={async (e) => {
+                                  triggerParticleBurst(e.currentTarget, { color: '#10b981' });
+                                  setConfirmingBookingId(selected.linkedBooking!.id);
+                                  try {
+                                    await onMutateBooking(selected.linkedBooking!.id, 'confirm');
+                                    await loadInbox({ silent: true });
+                                  } finally {
+                                    setConfirmingBookingId('');
+                                  }
+                                }}
+                                className="rounded-md bg-ink px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+                              >
+                                {confirmingBookingId === selected.linkedBooking.id
+                                  ? 'Confirming…'
+                                  : 'Confirm & Send QR'}
+                              </button>
+                            )}
+                            {selected.linkedBooking.qrToken && (
+                              <a
+                                href={`/check-in/${encodeURIComponent(selected.linkedBooking.qrToken)}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[10.5px] font-medium text-stone-700 hover:text-ink"
+                              >
+                                QR Pass <ExternalLink size={10} />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Subtle Bot / Handoff Context Strip */}
                       {isBotActive ? (
-                        <div className="border-b border-emerald-200 bg-emerald-50/70 px-4 py-2 text-[11px] text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-stone-50 px-4 py-1.5 text-[11px] text-stone-600">
                           <span>
-                            🤖 <b>Automation is actively handling this client</b> ({selected.journeyStageLabel}). Leave alone unless they get stuck.
+                            Automated flow active ({selected.journeyStageLabel}).
                           </span>
                           <button
                             type="button"
                             onClick={() => void runThreadAction(selected.id, 'takeover')}
-                            className="font-bold underline hover:no-underline"
+                            className="font-semibold text-ink underline hover:no-underline"
                           >
-                            Take Over Now
+                            Take over
                           </button>
                         </div>
                       ) : selected.handoffReason ? (
-                        <div className="border-b border-amber-200 bg-amber-50/70 px-4 py-2 text-[11px] text-amber-950">
-                          <b>Reason in staff queue:</b> {selected.handoffReason}
+                        <div className="border-b border-stone-200 bg-stone-50 px-4 py-1.5 text-[11px] text-stone-600">
+                          <span className="font-semibold text-ink">Reason:</span> {selected.handoffReason}
                         </div>
                       ) : null}
 
-                      {/* Timeline */}
-                      <div ref={messagesScrollRef} className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-stone-50/40">
+                      {/* Message Timeline */}
+                      <div
+                        ref={messagesScrollRef}
+                        className="flex-1 overflow-y-auto space-y-2.5 bg-stone-50/40 p-4"
+                      >
                         {msgs.length === 0 ? (
                           <p className="py-10 text-center text-xs text-stone-400">
                             No messages recorded in this thread yet.
@@ -1045,15 +1218,21 @@ export function AdminCrmTab({
                             if (msg.senderRole === 'note') {
                               return (
                                 <div key={msg.id} className="flex justify-center">
-                                  <div className="max-w-[85%] rounded-xl border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 space-y-0.5">
-                                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-amber-800">
+                                  <div className="max-w-[85%] space-y-0.5 rounded-lg border border-dashed border-stone-300 bg-stone-100 px-3 py-2 text-xs text-stone-800">
+                                    <div className="flex items-center gap-1.5 text-[10px] font-semibold text-stone-600">
                                       <NotebookPen size={11} />
                                       <span>Private Note · {msg.senderName}</span>
-                                      <span className="font-normal text-amber-700/80">
+                                      <span className="font-normal text-stone-400">
                                         {formatRelativeTimeShort(msg.createdAt)}
                                       </span>
                                     </div>
-                                    <p className="whitespace-pre-wrap break-words leading-5">{msg.bodyText}</p>
+                                    <p
+                                      dir="auto"
+                                      style={{ unicodeBidi: 'plaintext' }}
+                                      className="whitespace-pre-wrap break-words leading-5"
+                                    >
+                                      {msg.bodyText}
+                                    </p>
                                   </div>
                                 </div>
                               );
@@ -1068,19 +1247,21 @@ export function AdminCrmTab({
                                 className={`flex flex-col ${isInbound ? 'items-start' : 'items-end'}`}
                               >
                                 <div
-                                  className={`max-w-[84%] rounded-2xl px-3.5 py-2 text-xs shadow-xs ${
+                                  className={`max-w-[80%] rounded-xl px-3.5 py-2 text-xs ${
                                     isInbound
-                                      ? 'rounded-tl-sm border border-stone-200 bg-white text-ink'
+                                      ? 'border border-stone-200 bg-white text-ink'
                                       : isBot
-                                        ? 'rounded-tr-sm border border-stone-200 bg-stone-100 text-stone-800'
+                                        ? 'border border-stone-200 bg-stone-100 text-stone-800'
                                         : isPhoneApp
-                                          ? 'rounded-tr-sm border border-emerald-200 bg-emerald-50 text-emerald-950'
-                                          : 'rounded-tr-sm bg-ink text-white'
+                                          ? 'border border-stone-300 bg-stone-50 text-ink'
+                                          : 'bg-ink text-white'
                                   }`}
                                 >
                                   <div
-                                    className={`mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold ${
-                                      isInbound || isBot || isPhoneApp ? 'text-stone-500' : 'text-stone-300'
+                                    className={`mb-0.5 flex items-center gap-1.5 text-[10px] font-medium ${
+                                      isInbound || isBot || isPhoneApp
+                                        ? 'text-stone-500'
+                                        : 'text-stone-300'
                                     }`}
                                   >
                                     {isPhoneApp && <ChannelBrandIcon platform={selected.platform} size={11} />}
@@ -1088,16 +1269,22 @@ export function AdminCrmTab({
                                       {isInbound
                                         ? selected.senderName
                                         : isBot
-                                          ? '🤖 Zahya AI'
+                                          ? 'Automated'
                                           : isPhoneApp
-                                            ? `${selected.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram'} Phone App`
+                                            ? 'Phone App'
                                             : msg.senderName || 'Staff'}
                                     </span>
                                     <span className="font-normal opacity-75">
                                       {formatRelativeTimeShort(msg.createdAt)}
                                     </span>
                                   </div>
-                                  <p className="whitespace-pre-wrap break-words leading-5">{msg.bodyText}</p>
+                                  <p
+                                    dir="auto"
+                                    style={{ unicodeBidi: 'plaintext' }}
+                                    className="whitespace-pre-wrap break-words leading-5"
+                                  >
+                                    {msg.bodyText}
+                                  </p>
                                 </div>
                               </div>
                             );
@@ -1105,63 +1292,79 @@ export function AdminCrmTab({
                         )}
                       </div>
 
-                      {/* Composer */}
-                      <form onSubmit={handleComposerSubmit} className="border-t border-stone-200 bg-white p-3 space-y-2">
+                      {/* Clean Composer */}
+                      <form onSubmit={handleComposerSubmit} className="space-y-2 border-t border-stone-200 bg-white p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="inline-flex rounded-xl border border-stone-200 bg-stone-50 p-0.5 text-[11px]">
+                          <div className="inline-flex rounded-lg border border-stone-200 bg-stone-100 p-0.5 text-[11px]">
                             <button
                               type="button"
                               onClick={() => setComposerMode('reply')}
-                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
-                                composerMode === 'reply' ? 'bg-ink text-white' : 'text-stone-600 hover:text-ink'
+                              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                                composerMode === 'reply'
+                                  ? 'bg-white text-ink shadow-xs font-semibold'
+                                  : 'text-stone-600 hover:text-ink'
                               }`}
                             >
-                              <ChannelBrandIcon platform={selected.platform} size={13} />
-                              <span>Reply to Client</span>
+                              <ChannelBrandIcon platform={selected.platform} size={12} />
+                              <span>Reply</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setComposerMode('note')}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition ${
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
                                 composerMode === 'note'
-                                  ? 'bg-amber-500 text-white'
+                                  ? 'bg-white text-ink shadow-xs font-semibold'
                                   : 'text-stone-600 hover:text-ink'
                               }`}
                             >
-                              <NotebookPen size={12} /> Internal Staff Note
+                              <NotebookPen size={12} /> Private Note
                             </button>
                           </div>
 
                           {composerMode === 'reply' && !isBotActive && (
-                            <div className="flex flex-wrap gap-1">
-                              {QUICK_REPLY_SNIPPETS.map((snip) => (
-                                <button
-                                  key={snip.label}
-                                  type="button"
-                                  onClick={() =>
-                                    setDraftText((cur) => (cur ? `${cur}\n${snip.text}` : snip.text))
-                                  }
-                                  className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] font-medium text-stone-700 hover:bg-stone-100"
-                                >
-                                  + {snip.label}
-                                </button>
-                              ))}
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setShowSnippets((v) => !v)}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
+                                showSnippets
+                                  ? 'border-ink bg-stone-100 text-ink'
+                                  : 'border-stone-200 bg-white text-stone-600 hover:text-ink'
+                              }`}
+                            >
+                              <Plus size={11} /> Snippets
+                            </button>
                           )}
                         </div>
 
+                        {composerMode === 'reply' && !isBotActive && showSnippets && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {QUICK_REPLY_SNIPPETS.map((snip) => (
+                              <button
+                                key={snip.label}
+                                type="button"
+                                onClick={() => {
+                                  setDraftText((cur) => (cur ? `${cur}\n${snip.text}` : snip.text));
+                                  setShowSnippets(false);
+                                }}
+                                className="rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                              >
+                                {snip.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
                         {composerMode === 'reply' && isBotActive ? (
-                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-950">
-                            <span className="flex items-center gap-1.5">
-                              <ShieldAlert size={14} className="shrink-0 text-emerald-700" />
-                              Reply locked while automation handles this client (you can still write an <b>Internal Note</b>).
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-600">
+                            <span>
+                              Replies are paused while automation handles this chat. You can still leave a <b>Private Note</b>.
                             </span>
                             <button
                               type="button"
                               onClick={() => void runThreadAction(selected.id, 'takeover')}
-                              className="rounded-lg bg-ink px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800"
+                              className="rounded-md bg-ink px-3 py-1 text-[11px] font-semibold text-white hover:bg-stone-800"
                             >
-                              Take Over to Reply
+                              Take Over
                             </button>
                           </div>
                         ) : (
@@ -1174,6 +1377,7 @@ export function AdminCrmTab({
                             <textarea
                               ref={composerRef}
                               rows={2}
+                              dir="auto"
                               value={draftText}
                               onChange={(e) => setDraftText(e.target.value)}
                               onKeyDown={(e) => {
@@ -1186,24 +1390,18 @@ export function AdminCrmTab({
                               }}
                               placeholder={
                                 composerMode === 'note'
-                                  ? 'Write a private note for your team (client never sees this)…'
-                                  : `Reply live on ${selected.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram DM'}…`
+                                  ? 'Write a private team note…'
+                                  : `Message ${selected.senderName}…`
                               }
-                              className={`flex-1 resize-none rounded-xl border px-3 py-2 text-xs text-ink focus:outline-none ${
-                                composerMode === 'note'
-                                  ? 'border-amber-300 bg-amber-50/40 focus:border-amber-500'
-                                  : 'border-stone-200 bg-stone-50/60 focus:border-ink focus:bg-white'
-                              }`}
+                              className="flex-1 resize-none rounded-lg border border-stone-200 bg-stone-50/60 px-3 py-2 text-xs text-ink focus:border-ink focus:bg-white focus:outline-none"
                             />
                             <button
                               type="submit"
                               disabled={sendingMsg || !draftText.trim()}
-                              className={`inline-flex items-center gap-1.5 self-end rounded-xl px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50 ${
-                                composerMode === 'note' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-ink hover:bg-stone-800'
-                              }`}
+                              className="inline-flex items-center gap-1.5 self-end rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-45"
                             >
                               <Send size={13} />
-                              {sendingMsg ? 'Sending…' : composerMode === 'note' ? 'Save Note' : 'Send'}
+                              {sendingMsg ? 'Sending…' : composerMode === 'note' ? 'Save' : 'Send'}
                             </button>
                           </div>
                         )}
@@ -1211,7 +1409,7 @@ export function AdminCrmTab({
                         {composerFeedback && (
                           <p
                             className={`text-[11px] font-medium ${
-                              composerFeedback.kind === 'err' ? 'text-rose-700' : 'text-emerald-700'
+                              composerFeedback.kind === 'err' ? 'text-rose-700' : 'text-stone-600'
                             }`}
                           >
                             {composerFeedback.text}
@@ -1224,35 +1422,50 @@ export function AdminCrmTab({
               )}
             </div>
 
-            {/* RIGHT PANE: CUSTOMER & BOOKING INSPECTOR (Drawer on mobile) */}
-            <aside className={`${mobileDetailsOpen ? 'fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 max-h-[80dvh] shadow-2xl' : 'hidden lg:block lg:max-h-[680px]'} rounded-2xl border border-stone-200 bg-white p-4 space-y-4 overflow-y-auto`}>
-              {mobileDetailsOpen && (
-                <div className="flex items-center justify-between border-b border-stone-100 pb-2 lg:hidden">
-                  <span className="text-xs font-bold text-ink">Client Info</span>
-                  <button
-                    type="button"
-                    onClick={() => setMobileDetailsOpen(false)}
-                    className="grid h-7 w-7 place-items-center rounded-lg border border-stone-200 text-ink"
-                    aria-label="Close"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              )}
+            {/* RIGHT PANE: COLLAPSIBLE DETAILS INSPECTOR */}
+            <aside
+              className={`${
+                mobileDetailsOpen
+                  ? 'fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 max-h-[80dvh] shadow-2xl block'
+                  : desktopDetailsOpen
+                    ? 'hidden lg:block lg:max-h-[680px]'
+                    : 'hidden'
+              } surface-card p-4 space-y-4 overflow-y-auto`}
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                  Details
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDetailsOpen(false);
+                    setDesktopDetailsOpen(false);
+                  }}
+                  className="grid h-7 w-7 place-items-center rounded-md border border-stone-200 text-stone-600 hover:bg-stone-50 hover:text-ink"
+                  aria-label="Close details"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
               {!selected ? (
-                <p className="text-xs text-stone-400 text-center py-6">
-                  Select a thread to view client details, assign staff, manage tags, or confirm bookings.
+                <p className="py-6 text-center text-xs text-stone-400">
+                  Select a conversation to view details.
                 </p>
               ) : (
                 <>
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <ChannelBrandIcon platform={selected.platform} size={16} />
-                      <h3 className="text-xs font-bold uppercase tracking-wide text-stone-500">
-                        Client Details
-                      </h3>
+                      <ChannelBrandIcon platform={selected.platform} size={15} />
+                      <p
+                        dir="auto"
+                        style={{ unicodeBidi: 'plaintext' }}
+                        className="truncate text-sm font-semibold text-ink"
+                      >
+                        {selected.senderName}
+                      </p>
                     </div>
-                    <p className="text-sm font-semibold text-ink">{selected.senderName}</p>
                     <p className="text-xs text-stone-500">
                       {selected.platform === 'whatsapp'
                         ? selected.senderUsername || selected.senderId
@@ -1260,22 +1473,22 @@ export function AdminCrmTab({
                           ? `@${selected.senderUsername.replace(/^@+/, '')}`
                           : selected.senderId}
                     </p>
-                    <p className="text-[11px] text-stone-600 pt-1">
-                      Stage: <b className="text-ink">{selected.journeyStageLabel}</b>
+                    <p className="pt-0.5 text-[11px] text-stone-500">
+                      Stage: <span className="font-medium text-ink">{selected.journeyStageLabel}</span>
                     </p>
                   </div>
 
                   {/* Staff Assignment */}
-                  <div className="border-t border-stone-100 pt-3 space-y-1.5">
-                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-700">
-                      <UserCheck size={13} /> Assign to Staff Member
+                  <div className="space-y-1.5 border-t border-stone-100 pt-3">
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium text-stone-600">
+                      <UserCheck size={12} /> Assigned staff
                     </label>
                     <select
                       value={selected.assignedTeamMemberId}
                       onChange={(e) =>
                         void handleAssignPatch(selected.id, { assignedTeamMemberId: e.target.value })
                       }
-                      className="w-full rounded-xl border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs text-ink"
+                      className="h-9 w-full rounded-lg border border-stone-200 bg-stone-50 px-2.5 text-xs text-ink"
                     >
                       <option value="">Unassigned</option>
                       {activeStaffOptions.map((m) => (
@@ -1286,17 +1499,27 @@ export function AdminCrmTab({
                     </select>
                   </div>
 
-                  {/* Custom Labels / Tags */}
-                  <div className="border-t border-stone-100 pt-3 space-y-2">
-                    <p className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-700">
-                      <Tag size={13} /> Chat Labels
-                    </p>
-                    {selected.crmTags.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
+                  {/* Labels / Tags */}
+                  <div className="space-y-2 border-t border-stone-100 pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11px] font-medium text-stone-600">
+                        <Tag size={12} /> Labels
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowLabelPicker((v) => !v)}
+                        className="text-[11px] font-medium text-stone-600 hover:text-ink"
+                      >
+                        {showLabelPicker ? 'Done' : '+ Add label'}
+                      </button>
+                    </div>
+
+                    {selected.crmTags.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
                         {selected.crmTags.map((t) => (
                           <span
                             key={t}
-                            className="inline-flex items-center gap-1 rounded-full border border-stone-300 bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-ink"
+                            className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-[11px] font-medium text-stone-700"
                           >
                             {t}
                             <button
@@ -1306,79 +1529,91 @@ export function AdminCrmTab({
                                   tags: selected.crmTags.filter((x) => x !== t),
                                 })
                               }
-                              aria-label={`Remove tag ${t}`}
-                              className="text-stone-500 hover:text-rose-700"
+                              aria-label={`Remove label ${t}`}
+                              className="text-stone-400 hover:text-ink"
                             >
                               <X size={10} />
                             </button>
                           </span>
                         ))}
                       </div>
-                    )}
-                    <div className="flex flex-wrap gap-1">
-                      {PRESET_CRM_TAGS.filter((t) => !selected.crmTags.includes(t)).map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() =>
+                    ) : !showLabelPicker ? (
+                      <p className="text-[11px] text-stone-400">No labels added.</p>
+                    ) : null}
+
+                    {showLabelPicker && (
+                      <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-2.5">
+                        <div className="flex flex-wrap gap-1">
+                          {PRESET_CRM_TAGS.filter((t) => !selected.crmTags.includes(t)).map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() =>
+                                void handleAssignPatch(selected.id, {
+                                  tags: [...selected.crmTags, preset],
+                                })
+                              }
+                              className="rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[10.5px] font-medium text-stone-700 hover:border-ink hover:text-ink"
+                            >
+                              + {preset}
+                            </button>
+                          ))}
+                        </div>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const val = customTagInput.trim();
+                            if (!val) return;
+                            setCustomTagInput('');
                             void handleAssignPatch(selected.id, {
-                              tags: [...selected.crmTags, preset],
-                            })
-                          }
-                          className="rounded-full border border-dashed border-stone-300 px-2 py-0.5 text-[10px] text-stone-600 hover:border-ink hover:text-ink"
+                              tags: [...selected.crmTags, val],
+                            });
+                          }}
+                          className="flex gap-1"
                         >
-                          + {preset}
-                        </button>
-                      ))}
-                    </div>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const val = customTagInput.trim();
-                        if (!val) return;
-                        setCustomTagInput('');
-                        void handleAssignPatch(selected.id, {
-                          tags: [...selected.crmTags, val],
-                        });
-                      }}
-                      className="flex gap-1"
-                    >
-                      <input
-                        value={customTagInput}
-                        onChange={(e) => setCustomTagInput(e.target.value)}
-                        placeholder="Custom label…"
-                        maxLength={28}
-                        className="min-w-0 flex-1 rounded-lg border border-stone-200 px-2.5 py-1 text-[11px] text-ink"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!customTagInput.trim()}
-                        className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-stone-100 disabled:opacity-40"
-                      >
-                        Add
-                      </button>
-                    </form>
+                          <input
+                            value={customTagInput}
+                            onChange={(e) => setCustomTagInput(e.target.value)}
+                            placeholder="Custom label…"
+                            maxLength={28}
+                            className="h-8 min-w-0 flex-1 rounded-md border border-stone-200 bg-white px-2.5 text-[11px] text-ink"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!customTagInput.trim()}
+                            className="h-8 rounded-md bg-ink px-2.5 text-[11px] font-semibold text-white disabled:opacity-40"
+                          >
+                            Add
+                          </button>
+                        </form>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Linked Booking Card */}
-                  <div className="border-t border-stone-100 pt-3 space-y-2.5">
-                    <p className="text-[11px] font-bold uppercase tracking-wide text-stone-500">
-                      Booking &amp; Quick Actions
-                    </p>
+                  {/* Linked Booking Summary */}
+                  <div className="space-y-2.5 border-t border-stone-100 pt-3">
+                    <p className="text-[11px] font-medium text-stone-600">Booking</p>
 
                     {selected.linkedBooking ? (
-                      <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3 space-y-2 text-xs">
+                      <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-3 text-xs">
                         <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold text-ink">{selected.linkedBooking.serviceSummary}</span>
-                          <span className="rounded-full border border-stone-200 bg-white px-2 py-0.5 text-[10px] font-semibold capitalize text-ink">
-                            {selected.linkedBooking.bookingStatus}
+                          <span className="font-semibold text-ink">
+                            {selected.linkedBooking.serviceSummary}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-medium capitalize text-stone-700">
+                            <span
+                              className={`h-[5px] w-[5px] rounded-full ${bookingStatusDotClass(
+                                selected.linkedBooking.bookingStatus,
+                              )}`}
+                            />
+                            {selected.linkedBooking.bookingStatus.replace('_', ' ')}
                           </span>
                         </div>
-                        <p className="text-[11px] text-stone-600">
+                        <p className="text-[11px] text-stone-600 tabular-nums">
                           {selected.linkedBooking.bookingDate} · {selected.linkedBooking.startTime}–{selected.linkedBooking.endTime}
                         </p>
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-medium text-ink">
+                          <span className="font-medium text-ink tabular-nums">
                             {formatCurrency(selected.linkedBooking.totalPrice, selected.linkedBooking.currency)}
                           </span>
                           <span className="text-stone-500 capitalize">
@@ -1400,11 +1635,11 @@ export function AdminCrmTab({
                                 setConfirmingBookingId('');
                               }
                             }}
-                            className="w-full rounded-lg bg-emerald-700 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            className="w-full rounded-lg bg-ink py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
                           >
                             {confirmingBookingId === selected.linkedBooking.id
-                              ? 'Confirming & Sending QR…'
-                              : 'Confirm & Send QR Pass'}
+                              ? 'Confirming…'
+                              : 'Confirm & Send QR'}
                           </button>
                         )}
 
@@ -1413,16 +1648,14 @@ export function AdminCrmTab({
                             href={`/check-in/${encodeURIComponent(selected.linkedBooking.qrToken)}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white py-1.5 text-[11px] font-semibold text-ink hover:bg-stone-50"
+                            className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white py-1.5 text-[11px] font-medium text-ink hover:bg-stone-50"
                           >
-                            <ExternalLink size={11} /> View QR Check-In Pass
+                            <ExternalLink size={11} /> View QR Pass
                           </a>
                         )}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-stone-500">
-                        No booking linked to this client yet.
-                      </p>
+                      <p className="text-[11px] text-stone-400">No linked booking yet.</p>
                     )}
 
                     {canManageBookings && (
@@ -1447,9 +1680,9 @@ export function AdminCrmTab({
                             fromHandoffThreadId: selected.id,
                           });
                         }}
-                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-stone-800"
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-stone-800"
                       >
-                        <CalendarPlus size={13} /> Book Appointment for Client
+                        <CalendarPlus size={13} /> Book for Client
                       </button>
                     )}
                   </div>
@@ -1462,7 +1695,7 @@ export function AdminCrmTab({
 
       {/* SUB-TAB 2: CONNECTED PLATFORMS & 1,000 WHATSAPP QUOTA COUNTER */}
       {subTab === 'connections' && canManageSettings && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           <InstagramConnectCard
             storeName={provider.name}
             platform="whatsapp"
@@ -1500,63 +1733,65 @@ export function AdminCrmTab({
       {/* SUB-TAB 3: ORGANIZED AUTOMATION & MESSAGE TEMPLATES */}
       {subTab === 'automation' && canManageSettings && (
         <div className="space-y-5">
-          {/* Clean Platform Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex w-full rounded-2xl border border-stone-200 bg-white p-1 sm:w-auto">
-              <button
-                type="button"
-                onClick={() => setSetupChannel('whatsapp')}
-                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-initial ${
-                  setupChannel === 'whatsapp'
-                    ? 'bg-emerald-700 text-white shadow-sm'
-                    : 'text-stone-700 hover:bg-stone-50'
-                }`}
-              >
-                <WhatsAppBrandIcon size={16} /> WhatsApp
-              </button>
-              <button
-                type="button"
-                onClick={() => setSetupChannel('instagram')}
-                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-initial ${
-                  setupChannel === 'instagram'
-                    ? 'bg-pink-600 text-white shadow-sm'
-                    : 'text-stone-700 hover:bg-stone-50'
-                }`}
-              >
-                <InstagramBrandIcon size={16} /> Instagram
-              </button>
-            </div>
+          <div className="inline-flex w-full rounded-lg border border-stone-200 bg-stone-100 p-0.5 sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setSetupChannel('whatsapp')}
+              className={`inline-flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-1.5 text-xs font-semibold transition sm:flex-initial ${
+                setupChannel === 'whatsapp'
+                  ? 'bg-white text-ink shadow-xs'
+                  : 'text-stone-600 hover:text-ink'
+              }`}
+            >
+              <WhatsAppBrandIcon size={15} /> WhatsApp
+            </button>
+            <button
+              type="button"
+              onClick={() => setSetupChannel('instagram')}
+              className={`inline-flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-1.5 text-xs font-semibold transition sm:flex-initial ${
+                setupChannel === 'instagram'
+                  ? 'bg-white text-ink shadow-xs'
+                  : 'text-stone-600 hover:text-ink'
+              }`}
+            >
+              <InstagramBrandIcon size={15} /> Instagram
+            </button>
           </div>
 
           {setupChannel === 'whatsapp' ? (
-            <div className="space-y-5">
-              <section className="surface-card p-4 sm:p-6 space-y-5">
-                <DmMessageEditorCard
-                  embedded
-                  channel="whatsapp"
-                  adminFetch={adminFetch}
-                  onSaved={onSaved}
-                  onError={onError}
-                />
+            <section className="surface-card p-4 sm:p-6 space-y-5">
+              <DmMessageEditorCard
+                embedded
+                channel="whatsapp"
+                adminFetch={adminFetch}
+                onSaved={onSaved}
+                onError={onError}
+              />
 
-                <form onSubmit={(e) => void saveDelay(e, 'WhatsApp')} className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 text-xs">
-                  <span className="font-semibold text-ink">No-reply alert delay (min)</span>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      max={1440}
-                      value={greetingFollowupMinutes}
-                      onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-                      className="h-9 w-24 rounded-xl border border-stone-200 bg-white px-3 text-ink tabular-nums"
-                    />
-                    <button type="submit" disabled={savingDelay} className="primary-button min-h-9 bg-ink px-4 text-xs">
-                      {savingDelay ? 'Saving…' : 'Save'}
-                    </button>
-                  </div>
-                </form>
-              </section>
-            </div>
+              <form
+                onSubmit={(e) => void saveDelay(e, 'WhatsApp')}
+                className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 text-xs"
+              >
+                <span className="font-medium text-ink">No-reply alert delay (minutes)</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    value={greetingFollowupMinutes}
+                    onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
+                    className="h-9 w-24 rounded-lg border border-stone-200 bg-white px-3 text-ink tabular-nums"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingDelay}
+                    className="primary-button min-h-9 bg-ink px-4 text-xs"
+                  >
+                    {savingDelay ? 'Saving…' : 'Save'}
+                  </button>
+                </div>
+              </form>
+            </section>
           ) : (
             <IgGrowthPanel
               provider={provider}
@@ -1570,8 +1805,11 @@ export function AdminCrmTab({
               onSaved={onSaved}
               onError={onError}
               autoMessagesExtra={
-                <form onSubmit={(e) => void saveDelay(e, 'Instagram DM')} className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 text-xs">
-                  <span className="font-semibold text-ink">No-reply alert delay (min)</span>
+                <form
+                  onSubmit={(e) => void saveDelay(e, 'Instagram DM')}
+                  className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 text-xs"
+                >
+                  <span className="font-medium text-ink">No-reply alert delay (minutes)</span>
                   <div className="flex items-center gap-2">
                     <input
                       type="number"
@@ -1579,9 +1817,13 @@ export function AdminCrmTab({
                       max={1440}
                       value={greetingFollowupMinutes}
                       onChange={(e) => setGreetingFollowupMinutes(e.target.value)}
-                      className="h-9 w-24 rounded-xl border border-stone-200 bg-white px-3 text-ink tabular-nums"
+                      className="h-9 w-24 rounded-lg border border-stone-200 bg-white px-3 text-ink tabular-nums"
                     />
-                    <button type="submit" disabled={savingDelay} className="primary-button min-h-9 bg-ink px-4 text-xs">
+                    <button
+                      type="submit"
+                      disabled={savingDelay}
+                      className="primary-button min-h-9 bg-ink px-4 text-xs"
+                    >
                       {savingDelay ? 'Saving…' : 'Save'}
                     </button>
                   </div>

@@ -693,19 +693,20 @@ export function IgGrowthPanel({
 
       {/* Pro lock banner for Pro-only tabs */}
       {!effectiveIsPro && subTab !== 'auto_messages' && (
-        <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-white p-5 space-y-4">
+        <div className="surface-card p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-900">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-stone-200 bg-stone-50 text-stone-700">
                 <Zap size={18} />
               </span>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-base font-semibold text-ink">
                     Comment-to-DM, Story Replies &amp; Ice Breakers
                   </h3>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
-                    <Lock size={10} /> Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
+                  <span className="status-tag">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-5 text-stone-600">

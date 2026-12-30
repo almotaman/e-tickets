@@ -710,27 +710,35 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 )}
               </span>
               <div className="min-w-0 flex-1">
-                <h1 className="truncate font-display text-base font-medium leading-tight text-ink">
-                  {provider.name}
-                </h1>
+                <div className="flex items-center gap-1.5">
+                  <h1 className="truncate font-display text-base font-medium leading-tight text-ink">
+                    {provider.name}
+                  </h1>
+                  {isPro && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/admin/upgrade')}
+                      title="Manage Zahya Pro"
+                      className="shrink-0 rounded border border-stone-200 bg-stone-100 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-stone-600 hover:text-ink"
+                    >
+                      Pro
+                    </button>
+                  )}
+                </div>
                 <p className="truncate text-[11px] text-stone-400">
                   {access && !access.isOwner ? access.roleName : email}
                 </p>
               </div>
             </div>
 
-            {can('manage_settings') && (
+            {can('manage_settings') && !isPro && (
               <button
                 type="button"
                 onClick={() => navigate('/admin/upgrade')}
-                className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-bold transition ${
-                  isPro
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                    : 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
-                }`}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-[11px] font-semibold text-ink transition hover:bg-stone-100"
               >
-                <Crown size={12} />
-                {isPro ? 'Zahya Pro' : 'Upgrade to Pro'}
+                <Crown size={12} className="text-stone-500" />
+                Upgrade to Pro
               </button>
             )}
           </div>
@@ -743,7 +751,11 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                   <CalendarDays size={17} /> Schedule
                 </span>
                 {pendingReviewCount > 0 && (
-                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${tab === 'bookings' ? 'bg-amber-400 text-amber-950' : 'bg-amber-100 text-amber-900'}`}>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                      tab === 'bookings' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-700'
+                    }`}
+                  >
                     {pendingReviewCount}
                   </span>
                 )}
@@ -755,7 +767,12 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 <Inbox size={17} /> CRM
               </span>
               {crmNeedsHumanCount > 0 && (
-                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${tab === 'crm' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-800'}`}>
+                <span
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                    tab === 'crm' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-700'
+                  }`}
+                >
+                  <span className="h-[5px] w-[5px] rounded-full bg-rose-600" />
                   {crmNeedsHumanCount}
                 </span>
               )}
@@ -801,7 +818,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             <button
               type="button"
               onClick={() => navigate('/superadmin')}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 hover:text-ink"
             >
               <ShieldCheck size={14} /> Superadmin
             </button>
@@ -869,13 +886,9 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                 type="button"
                 onClick={() => navigate('/admin/upgrade')}
                 aria-label="Pro Plan"
-                className={`hidden min-[420px]:inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-bold ${
-                  isPro
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    : 'border-amber-300 bg-amber-50 text-amber-950'
-                }`}
+                className="hidden min-[420px]:inline-flex h-5 shrink-0 items-center gap-1 rounded border border-stone-200 bg-stone-100 px-1.5 text-[9.5px] font-semibold uppercase tracking-wider text-stone-600"
               >
-                <Crown size={10} /> {isPro ? 'Pro' : 'Free'}
+                {isPro ? 'Pro' : 'Free'}
               </button>
             )}
           </div>
@@ -948,20 +961,16 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
                   <button
                     type="button"
                     onClick={() => navigate('/admin/upgrade')}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold ${
-                      isPro
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                        : 'border-amber-300 bg-amber-50 text-amber-950'
-                    }`}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700"
                   >
-                    <Crown size={13} /> {isPro ? 'Zahya Pro' : 'Upgrade Pro'}
+                    <Crown size={12} className="text-stone-500" /> {isPro ? 'Zahya Pro' : 'Upgrade Pro'}
                   </button>
                 )}
                 {isSuperadmin && (
                   <button
                     type="button"
                     onClick={() => navigate('/superadmin')}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700"
                   >
                     <ShieldCheck size={13} /> Superadmin
                   </button>
@@ -1181,9 +1190,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               <CalendarDays size={20} strokeWidth={tab === 'bookings' ? 2.4 : 1.8} />
               <span>Schedule</span>
               {pendingReviewCount > 0 && (
-                <span className="absolute top-0.5 end-[24%] grid h-4 min-w-[16px] place-items-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
-                  {pendingReviewCount}
-                </span>
+                <span className="absolute top-1 end-[28%] h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white" />
               )}
             </button>
           )}
@@ -1198,9 +1205,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             <Inbox size={20} strokeWidth={tab === 'crm' ? 2.4 : 1.8} />
             <span>CRM</span>
             {crmNeedsHumanCount > 0 && (
-              <span className="absolute top-0.5 end-[24%] grid h-4 min-w-[16px] place-items-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
-                {crmNeedsHumanCount}
-              </span>
+              <span className="absolute top-1 end-[28%] h-2 w-2 rounded-full bg-rose-600 ring-2 ring-white" />
             )}
           </button>
 
@@ -1925,7 +1930,7 @@ function PortfolioTab({
                     <p className="truncate text-[11px] text-stone-400">{item.category}</p>
                   </div>
                   {linked.length > 0 && (
-                    <p className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                    <p className="inline-flex max-w-full items-center gap-1 truncate rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] font-medium text-stone-600">
                       <Link2 size={10} className="shrink-0" />
                       <span className="truncate">{linked.map((s) => s.title).join(' + ')}</span>
                     </p>

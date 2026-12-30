@@ -350,13 +350,12 @@ export function AdminTeamTab({
                         <h3 className="truncate font-display text-lg font-medium text-ink">
                           {member.displayName}
                         </h3>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            member.isActive
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-stone-200 text-stone-600'
-                          }`}
-                        >
+                        <span className="status-tag py-0.5 text-[10px]">
+                          <span
+                            className={`h-[5px] w-[5px] rounded-full ${
+                              member.isActive ? 'bg-emerald-600' : 'bg-stone-400'
+                            }`}
+                          />
                           {member.isActive ? 'Active' : 'Paused'}
                         </span>
                       </div>
@@ -367,25 +366,24 @@ export function AdminTeamTab({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                  <div className="flex flex-wrap gap-1.5 text-[10px] font-medium">
                     {member.isStaff && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-emerald-800 border border-emerald-200">
-                        <Sparkles size={10} /> Bookable Staff
+                      <span className="status-tag py-0.5 text-[10px]">
+                        <span className="h-[5px] w-[5px] rounded-full bg-emerald-600" />
+                        Bookable Staff
                       </span>
                     )}
                     {member.email ? (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 ${
-                          member.clerkUserId
-                            ? 'border-sky-200 bg-sky-50 text-sky-800'
-                            : 'border-amber-200 bg-amber-50 text-amber-900'
-                        }`}
-                      >
-                        <UserCheck size={10} />
+                      <span className="status-tag py-0.5 text-[10px]">
+                        <span
+                          className={`h-[5px] w-[5px] rounded-full ${
+                            member.clerkUserId ? 'bg-emerald-600' : 'bg-amber-500'
+                          }`}
+                        />
                         {member.clerkUserId ? 'Clerk Joined' : 'Clerk Invited'}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-stone-600">
+                      <span className="status-tag py-0.5 text-[10px] text-stone-600">
                         Booking-only profile
                       </span>
                     )}
@@ -497,7 +495,8 @@ export function AdminTeamTab({
                 </div>
 
                 {role.isStaffDefault && (
-                  <span className="inline-block rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800 border border-emerald-200">
+                  <span className="status-tag py-0.5 text-[10px]">
+                    <span className="h-[5px] w-[5px] rounded-full bg-emerald-600" />
                     Bookable Staff by default
                   </span>
                 )}

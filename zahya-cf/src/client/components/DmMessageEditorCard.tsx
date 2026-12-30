@@ -1263,7 +1263,7 @@ export function DmMessageEditorCard({
                 {/* Narrow mobile DM editable thread canvas */}
                 <div className="space-y-2.5 p-3">
                   <div className={`flex ${editLang === 'ar' ? 'justify-start' : 'justify-end'}`}>
-                    <span className="inline-block rounded-2xl bg-gradient-to-tr from-indigo-600 to-purple-600 px-3 py-1.5 text-xs text-white">
+                    <span className="inline-block rounded-xl bg-ink px-3 py-1.5 text-xs text-white">
                       {editLang === 'ar' ? 'هلا' : 'Hi, can I book?'}
                     </span>
                   </div>
@@ -1307,9 +1307,9 @@ export function DmMessageEditorCard({
                                       <div
                                         key={segIdx}
                                         title={`🔒 ${label} ({${seg.token}})`}
-                                        className="my-0.5 w-full rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-2 text-[11.5px] text-ink"
+                                        className="my-0.5 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-[11.5px] text-ink"
                                       >
-                                        <div className="mb-1 flex items-center justify-between gap-1 text-[10px] font-semibold text-indigo-800">
+                                        <div className="mb-1 flex items-center justify-between gap-1 text-[10px] font-semibold text-stone-600">
                                           <span className="inline-flex items-center gap-1">
                                             <Lock size={10} />
                                             {label}
@@ -1318,7 +1318,7 @@ export function DmMessageEditorCard({
                                             type="button"
                                             title={editLang === 'ar' ? 'فك القفل للتعديل اليدوي' : 'Unlock to edit manually'}
                                             onClick={() => handleAttemptUnlockChip(lineIdx, segIdx, seg.token)}
-                                            className="rounded p-0.5 text-indigo-600 hover:bg-indigo-100"
+                                            className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-ink"
                                           >
                                             <Unlock size={10} />
                                           </button>
@@ -1338,9 +1338,9 @@ export function DmMessageEditorCard({
                                     <span
                                       key={segIdx}
                                       title={`🔒 ${label} ({${seg.token}}) — ${editLang === 'ar' ? 'مقفول: قيمة متغيرة تلقائياً' : 'Locked dynamic token'}`}
-                                      className="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-950 select-none"
+                                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-0.5 text-[11px] font-medium text-ink select-none"
                                     >
-                                      <Lock size={9} className="shrink-0 text-indigo-600" />
+                                      <Lock size={9} className="shrink-0 text-stone-500" />
                                       <span className="truncate max-w-[175px]" style={{ unicodeBidi: 'plaintext' }}>
                                         {rawSample || label}
                                       </span>
@@ -1349,7 +1349,7 @@ export function DmMessageEditorCard({
                                           type="button"
                                           title={editLang === 'ar' ? 'تحريك للخلف' : 'Move left'}
                                           onClick={() => moveChipWithinLine(lineIdx, segIdx, -1)}
-                                          className="rounded p-0.5 text-indigo-600 hover:bg-indigo-100"
+                                          className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-ink"
                                         >
                                           <ArrowLeft size={9} />
                                         </button>
@@ -1359,7 +1359,7 @@ export function DmMessageEditorCard({
                                           type="button"
                                           title={editLang === 'ar' ? 'تحريك للأمام' : 'Move right'}
                                           onClick={() => moveChipWithinLine(lineIdx, segIdx, 1)}
-                                          className="rounded p-0.5 text-indigo-600 hover:bg-indigo-100"
+                                          className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-ink"
                                         >
                                           <ArrowRight size={9} />
                                         </button>
@@ -1368,7 +1368,7 @@ export function DmMessageEditorCard({
                                         type="button"
                                         title={editLang === 'ar' ? 'فك القفل (تجاوز يدوي)' : 'Unlock / override manually'}
                                         onClick={() => handleAttemptUnlockChip(lineIdx, segIdx, seg.token)}
-                                        className="rounded p-0.5 text-indigo-500 hover:bg-indigo-100 hover:text-amber-700"
+                                        className="rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-ink"
                                       >
                                         <Unlock size={9} />
                                       </button>

@@ -109,16 +109,12 @@ export function AdminAnalyticsTab({
           <button
             type="button"
             onClick={() => (isPro ? setPixelModalOpen(true) : onOpenUpgrade())}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-              isPro && data?.metaPixelId
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
-            }`}
+            className="status-tag h-9 px-3 text-xs hover:bg-stone-100"
           >
             {isPro ? (
-              <span className={`h-2 w-2 rounded-full ${data?.metaPixelId ? 'bg-emerald-500' : 'bg-stone-300'}`} />
+              <span className={`h-1.5 w-1.5 rounded-full ${data?.metaPixelId ? 'bg-emerald-600' : 'bg-stone-300'}`} />
             ) : (
-              <Lock size={12} className="text-amber-700" />
+              <Lock size={12} className="text-stone-500" />
             )}
             <span>Meta Pixel</span>
           </button>
@@ -288,12 +284,13 @@ export function AdminAnalyticsTab({
       )}
 
       {!isPro ? (
-        <section className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-white p-5 sm:p-6">
+        <section className="surface-card p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-display text-xl font-medium text-ink">Funnel, Sources &amp; Pixel</h3>
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
-                <Lock size={10} /> Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
+              <span className="status-tag">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                Pro · {PRO_PLAN_PRICE_EGP.toLocaleString('en-US')} EGP/mo
               </span>
             </div>
             <button type="button" onClick={onOpenUpgrade} className="primary-button min-h-10 bg-ink px-4 text-xs">
@@ -318,7 +315,8 @@ export function AdminAnalyticsTab({
                   <h3 className="text-sm font-semibold text-ink">Instagram Growth ROI</h3>
                   <p className="mt-0.5 text-xs text-stone-500">Bookings driven by IG DM, Story Replies &amp; Comment-to-DM</p>
                 </div>
-                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                <span className="status-tag">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
                   {data.proInsights.igAutomationRoi.activeRules} active rules
                 </span>
               </div>
