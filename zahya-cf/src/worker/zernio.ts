@@ -4359,7 +4359,7 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       conversationId: string,
       accountId: string,
       payload: DmStructuredReply,
-    ) => Promise<ZernioSendResult>;
+    ) => Promise<Pick<ZernioSendResult, 'ok'> & Partial<ZernioSendResult>>;
   },
 ): Promise<{ ok: boolean; skipped?: string }> {
   const { igContext, provider, booking } = opts;
@@ -4606,7 +4606,7 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
       conversationId: string,
       accountId: string,
       payload: DmStructuredReply,
-    ) => Promise<ZernioSendResult>;
+    ) => Promise<Pick<ZernioSendResult, 'ok'> & Partial<ZernioSendResult>>;
   },
 ): Promise<{ sent: boolean; reason?: string; checkInUrl?: string; threadId?: string }> {
   const { booking, provider } = opts;
@@ -4760,6 +4760,298 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
   }
 
   return { sent: true, checkInUrl, threadId };
+}
+
+export interface CrmManualBookingNotifyResult {
+  linked: boolean;
+  sent: boolean;
+  kind?: 'qr_confirmed' | 'pending_ack';
+  reason?: string;
+  platform?: DmChannelPlatform;
+  checkInUrl?: string;
+}
+
+export async function sendCrmManualBookingNotification(
+  db: D1Database,
+  opts: {
+    apiKey?: string;
+    provider: Pick<ProviderRow, 'id' | 'slug' | 'name' | 'require_deposit_receipt'>;
+    conversationId: string;
+    booking: Pick<
+      BookingRow,
+      | 'id'
+      | 'client_name'
+      | 'service_summary'
+      | 'booking_date'
+      | 'start_time'
+      | 'end_time'
+      | 'qr_token'
+      | 'booking_status'
+      | 'deposit_status'
+      | 'deposit_required'
+      | 'branch_name'
+    >;
+    generateQr: boolean;
+    origin: string;
+    nowIso?: string;
+    sendStructuredReply?: (
+      conversationId: string,
+      accountId: string,
+      payload: DmStructuredReply,
+    ) => Promise<Pick<ZernioSendResult, 'ok'> & Partial<ZernioSendResult>>;
+  },
+): Promise<CrmManualBookingNotifyResult> {
+  const cleanConvoId = (opts.conversationId || '').trim();
+  if (!cleanConvoId) {
+    return { linked: false, sent: false, reason: 'missing_conversation_id' };
+  }
+
+  const convo = await db
+    .prepare('SELECT * FROM dm_conversations WHERE id = ? AND store_slug = ? LIMIT 1')
+    .bind(cleanConvoId, opts.provider.slug)
+    .first<DmConversationRow>();
+
+  if (!convo) {
+    return { linked: false, sent: false, reason: 'conversation_not_found' };
+  }
+
+  const initialPlatform = normalizeZernioPlatform(convo.platform);
+  const nowIso = (opts.nowIso || '').trim() || new Date().toISOString();
+
+  // Always link the CRM conversation to the newly created booking and mark it booked/resolved
+  // so it moves out of Needs Reply / Questions into Booked (or Pending if status === 'pending').
+  await db
+    .prepare(
+      `UPDATE dm_conversations SET
+        state = 'booked', handoff_paused = 0, crm_status = 'resolved', last_booking_id = ?,
+        followup_due_at = '', alert_type = ''
+       WHERE id = ? AND store_slug = ?`,
+    )
+    .bind(opts.booking.id, convo.id, opts.provider.slug)
+    .run()
+    .catch(() => {});
+
+  // Verify the 24-hour inbound messaging window before attempting automated dispatch.
+  let rawLastInbound = (convo.last_inbound_at || '').trim();
+  if (!rawLastInbound) {
+    const latestIn = await db
+      .prepare(
+        "SELECT created_at FROM dm_messages WHERE conversation_id = ? AND store_slug = ? AND direction = 'inbound' ORDER BY created_at DESC LIMIT 1",
+      )
+      .bind(convo.id, opts.provider.slug)
+      .first<{ created_at?: string }>()
+      .catch(() => null);
+    rawLastInbound = (latestIn?.created_at || convo.last_message_at || '').trim();
+  }
+
+  const nowMs = Date.parse(nowIso);
+  const lastInboundMs = rawLastInbound ? Date.parse(rawLastInbound) : Number.NaN;
+  const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+  if (
+    !Number.isFinite(lastInboundMs) ||
+    !Number.isFinite(nowMs) ||
+    nowMs - lastInboundMs >= TWENTY_FOUR_HOURS_MS
+  ) {
+    return {
+      linked: true,
+      sent: false,
+      reason: 'window_expired',
+      platform: initialPlatform,
+    };
+  }
+
+  const convoAccountId = (convo.zernio_account_id || '').trim();
+  const conn = convoAccountId
+    ? await db
+        .prepare(
+          "SELECT * FROM zernio_connections WHERE store_slug = ? AND zernio_account_id = ? AND status = 'connected' LIMIT 1",
+        )
+        .bind(opts.provider.slug, convoAccountId)
+        .first<ZernioConnectionRow>()
+    : await db
+        .prepare(
+          "SELECT * FROM zernio_connections WHERE store_slug = ? AND LOWER(COALESCE(platform, 'instagram')) = ? AND status = 'connected' LIMIT 1",
+        )
+        .bind(opts.provider.slug, initialPlatform)
+        .first<ZernioConnectionRow>();
+
+  const accountId = (conn?.zernio_account_id || convoAccountId).trim();
+  const threadId = (convo.thread_id || '').trim();
+  const channelPlatform = normalizeZernioPlatform(conn?.platform || convo.platform);
+  if (!conn || !accountId || !threadId) {
+    return {
+      linked: true,
+      sent: false,
+      reason: 'channel_disconnected',
+      platform: channelPlatform,
+    };
+  }
+
+  const apiKey = (opts.apiKey || '').trim();
+  if (!apiKey && !opts.sendStructuredReply) {
+    return {
+      linked: true,
+      sent: false,
+      reason: 'missing_api_key',
+      platform: channelPlatform,
+    };
+  }
+
+  const templatesByLang = await loadDmTemplatesByLang(db, opts.provider.slug);
+  const storeArabicTemplateHint = doesStorePreferArabicTemplates(templatesByLang);
+  const useArabic = preferArabicForStoreAndBooking(
+    `${opts.provider.name} ${opts.booking.service_summary} ${opts.booking.client_name}`,
+    convo.preferred_lang,
+    storeArabicTemplateHint,
+  );
+  const langKey = useArabic ? 'ar' : 'en';
+  const storeTemplates = langKey === 'en' ? templatesByLang.en : templatesByLang.ar;
+  const cleanOrigin = opts.origin.trim().replace(/\/+$/, '');
+  const hasActiveQr =
+    opts.generateQr && Boolean(opts.booking.qr_token) && !opts.booking.qr_token.startsWith('noqr_');
+  const checkInUrl = hasActiveQr
+    ? `${cleanOrigin}/check-in/${encodeURIComponent(opts.booking.qr_token)}`
+    : '';
+  const dateLabel = formatDmWeekdayDateLabel(opts.booking.booking_date, langKey);
+  const timeLabel = formatDmBookingTimeLabel(opts.booking.start_time, opts.booking.end_time, langKey);
+  const branchLine = (opts.booking.branch_name || '').trim();
+  const qrBtnTitle = sliceSafeUnicode(
+    storeTemplates.btn_open_qr?.trim() || DM_TEMPLATE_SPECS.btn_open_qr.defaults[langKey],
+    20,
+  );
+
+  const isConfirmed = opts.booking.booking_status === 'confirmed';
+  const kind: 'qr_confirmed' | 'pending_ack' = isConfirmed ? 'qr_confirmed' : 'pending_ack';
+
+  let messageText = '';
+  let payload: DmStructuredReply;
+
+  if (isConfirmed) {
+    const rawConfirmText = hasActiveQr
+      ? renderDmTemplateSafely({
+          key: 'qr_confirm_dm',
+          lang: langKey,
+          customBody: storeTemplates.qr_confirm_dm,
+          values: {
+            client_name: opts.booking.client_name || convo.sender_name || '',
+            store_name: opts.provider.name,
+            service_name: opts.booking.service_summary,
+            date: dateLabel,
+            time: timeLabel,
+          },
+        })
+      : useArabic
+        ? `✅ تم تأكيد حجزك في ${opts.provider.name}!\n\n✨ ${opts.booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`
+        : `✅ Your appointment is confirmed at ${opts.provider.name}!\n\n✨ ${opts.booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}`;
+
+    messageText =
+      branchLine && !rawConfirmText.includes(branchLine)
+        ? rawConfirmText.includes(timeLabel)
+          ? rawConfirmText.replace(timeLabel, `${timeLabel}\n📍 ${branchLine}`)
+          : `${rawConfirmText}\n📍 ${branchLine}`
+        : rawConfirmText;
+
+    payload = hasActiveQr
+      ? {
+          text: sliceSafeUnicode(messageText, 640),
+          fallbackText: sliceSafeUnicode(`${messageText}\n\n🎟️ ${checkInUrl}`, 900),
+          buttons: [
+            {
+              type: 'url',
+              title: qrBtnTitle,
+              url: checkInUrl,
+            },
+          ],
+        }
+      : { text: sliceSafeUnicode(messageText, 900) };
+  } else {
+    const rawPendingText = storeTemplates.booking_submitted_dm?.trim()
+      ? renderDmTemplateSafely({
+          key: 'booking_submitted_dm',
+          lang: langKey,
+          customBody: storeTemplates.booking_submitted_dm,
+          values: {
+            client_name: opts.booking.client_name || convo.sender_name || '',
+            store_name: opts.provider.name,
+            service_name: opts.booking.service_summary,
+            date: dateLabel,
+            time: timeLabel,
+          },
+        })
+      : useArabic
+        ? `📩 تم تسجيل طلب حجزك في ${opts.provider.name} وهو قيد التأكيد!\n\n✨ ${opts.booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}\n\nبمجرد تأكيد الحجز من الإدارة، هيتبعتلك كود الدخول (QR) هنا تلقائياً ✅`
+        : `📩 Booking request recorded at ${opts.provider.name}!\n\n✨ ${opts.booking.service_summary}\n📅 ${dateLabel}\n🕒 ${timeLabel}\n\nOnce confirmed by our team, your QR Check-In Pass will be sent right here automatically ✅`;
+
+    messageText =
+      branchLine && !rawPendingText.includes(branchLine)
+        ? rawPendingText.includes(timeLabel)
+          ? rawPendingText.replace(timeLabel, `${timeLabel}\n📍 ${branchLine}`)
+          : `${rawPendingText}\n📍 ${branchLine}`
+        : rawPendingText;
+
+    payload = { text: sliceSafeUnicode(messageText, 900) };
+  }
+
+  const sendResult = opts.sendStructuredReply
+    ? await opts.sendStructuredReply(threadId, accountId, payload)
+    : await sendZernioStructuredMessage(apiKey, threadId, accountId, payload, {
+        channel: channelPlatform,
+      });
+
+  if (!sendResult.ok) {
+    return {
+      linked: true,
+      sent: false,
+      reason: sendResult.windowExpired ? 'window_expired' : sendResult.error || 'send_failed',
+      platform: channelPlatform,
+    };
+  }
+
+  await recordDispatchedExternalIds(
+    db,
+    accountId,
+    sendResult.externalMessageIds ?? [sendResult.externalMessageId],
+    nowIso,
+  );
+  await db
+    .prepare(
+      'UPDATE dm_conversations SET last_reply_text = ?, last_reply_at = ? WHERE id = ? AND store_slug = ?',
+    )
+    .bind(messageText.slice(0, 1000), nowIso, convo.id, opts.provider.slug)
+    .run()
+    .catch(() => {});
+
+  await recordDmMessage(db, {
+    conversationId: convo.id,
+    storeSlug: opts.provider.slug,
+    accountId,
+    threadId,
+    senderId: convo.sender_id,
+    direction: 'outbound',
+    senderRole: 'bot',
+    senderName: 'Zahya AI',
+    bodyText: messageText,
+    externalMessageId: sendResult.externalMessageId,
+    createdAt: nowIso,
+  }).catch(() => {});
+
+  if (channelPlatform === 'whatsapp' && (sendResult.sentCount ?? 1) > 1) {
+    await recordWhatsappExtraUnits(db, {
+      storeSlug: opts.provider.slug,
+      accountId,
+      conversationId: convo.id,
+      extraUnits: (sendResult.sentCount ?? 1) - 1,
+      createdAt: nowIso,
+    });
+  }
+
+  return {
+    linked: true,
+    sent: true,
+    kind,
+    platform: channelPlatform,
+    ...(checkInUrl ? { checkInUrl } : {}),
+  };
 }
 
 export type ExtractedStoryReply = {

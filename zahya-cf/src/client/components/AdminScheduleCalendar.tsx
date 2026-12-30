@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -39,6 +40,7 @@ import { getEligibleStaffForServices } from '../../shared/staffAllocation.ts';
 import { bookingWhatsAppUrl, buildBookingWhatsAppMessage } from '../../shared/whatsappMessage.ts';
 import type {
   Booking,
+  DmChannelPlatform,
   DmHandoffThread,
   Provider,
   Service,
@@ -90,6 +92,7 @@ export interface ManualBookingInput {
   generateQr: boolean;
   allowConflictOverride: boolean;
   notes: string;
+  conversationId?: string;
 }
 
 export interface ManualBookingConflict {
@@ -101,6 +104,15 @@ export interface ManualBookingConflict {
   staffMemberName: string;
 }
 
+export interface ManualBookingDmNotification {
+  linked: boolean;
+  sent: boolean;
+  kind?: 'qr_confirmed' | 'pending_ack';
+  reason?: string;
+  platform?: DmChannelPlatform;
+  checkInUrl?: string;
+}
+
 export interface ManualBookingResult {
   ok: boolean;
   error?: string;
@@ -108,6 +120,7 @@ export interface ManualBookingResult {
   conflicts?: ManualBookingConflict[];
   booking?: Booking;
   checkInUrl?: string;
+  dmNotification?: ManualBookingDmNotification;
 }
 
 function isArchivedBooking(booking: Booking): boolean {
@@ -533,6 +546,7 @@ export function AdminScheduleCalendar({
         generateQr: manualGenerateQr,
         allowConflictOverride: manualAllowOverride,
         notes: manualNotes.trim(),
+        ...(manualFromThreadId ? { conversationId: manualFromThreadId } : {}),
       });
       if (!res.ok) {
         setManualConflicts(res.conflict ? (res.conflicts ?? []) : []);
@@ -540,6 +554,9 @@ export function AdminScheduleCalendar({
         return;
       }
       setManualConflicts([]);
+      if (res.dmNotification?.sent) {
+        setSentQrToChat(true);
+      }
       if (res.booking?.bookingDate) {
         setCursorDate(res.booking.bookingDate);
       }
@@ -2298,6 +2315,10 @@ export function LiveDmChatCard({
   onBook?: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pinnedBottomRef = useRef(true);
+  const prevMsgCountRef = useRef(0);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [unseenBelow, setUnseenBelow] = useState(0);
   const lastInboundIdRef = useRef<string | null>(null);
   const onClearFeedbackRef = useRef(onClearFeedback);
   onClearFeedbackRef.current = onClearFeedback;
@@ -2321,18 +2342,38 @@ export function LiveDmChatCard({
     [thread.id, thread.lastMessageAt, thread.lastMessageText, thread.recentMessages, thread.senderName],
   );
 
-  const lastMessageKey = messages.length > 0 ? `${messages.length}:${messages[messages.length - 1].id}` : '';
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const lastMessageKey = lastMessage ? `${messages.length}:${lastMessage.id}` : '';
   const latestInbound = useMemo(
     () => [...messages].reverse().find((m) => m.direction === 'inbound') ?? null,
     [messages],
   );
 
-  // Auto-scroll to the bottom whenever new client replies or staff messages arrive
+  const jumpToBottom = (behavior: ScrollBehavior = 'auto') => {
+    const el = scrollRef.current;
+    if (!el) return;
+    pinnedBottomRef.current = true;
+    setShowScrollBottom(false);
+    setUnseenBelow(0);
+    if (behavior === 'smooth') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
+  // Auto-scroll when already near bottom or when outbound reply is sent; otherwise show down arrow badge
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [lastMessageKey]);
+    if (prevMsgCountRef.current === 0 || pinnedBottomRef.current || lastMessage?.direction === 'outbound') {
+      jumpToBottom(prevMsgCountRef.current === 0 ? 'auto' : 'smooth');
+    } else if (messages.length > prevMsgCountRef.current) {
+      setShowScrollBottom(true);
+      setUnseenBelow((c) => c + (messages.length - prevMsgCountRef.current));
+    }
+    prevMsgCountRef.current = messages.length;
+  }, [lastMessageKey, lastMessage?.direction, messages.length]);
 
   // Clear old "Sent via Instagram DM" status notice when a fresh client message arrives
   useEffect(() => {
@@ -2408,53 +2449,79 @@ export function LiveDmChatCard({
           </p>
         )}
 
-        <div
-          ref={scrollRef}
-          className="h-72 space-y-2 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50/80 p-3"
-        >
-          {messages.length === 0 ? (
-            <p className="py-12 text-center text-[11px] text-stone-400">
-              Waiting for client message...
-            </p>
-          ) : (
-            messages.map((msg) => {
-              const isOutbound = msg.direction === 'outbound';
-              const roleLabel =
-                msg.senderRole === 'staff'
-                  ? `Staff · ${msg.senderName || 'Team'}`
-                  : msg.senderRole === 'bot'
-                    ? 'Zahya AI'
-                    : thread.senderName || handleLabel || 'Client';
-              const timeLabel = (() => {
-                if (!msg.createdAt) return '';
-                const dt = new Date(msg.createdAt);
-                if (Number.isNaN(dt.getTime())) return '';
-                return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-              })();
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex flex-col ${isOutbound ? 'items-end' : 'items-start'}`}
-                >
+        <div className="relative">
+          <div
+            ref={scrollRef}
+            onScroll={() => {
+              const el = scrollRef.current;
+              if (!el) return;
+              const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+              pinnedBottomRef.current = nearBottom;
+              setShowScrollBottom(!nearBottom);
+              if (nearBottom) setUnseenBelow(0);
+            }}
+            className="h-72 space-y-2 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50/80 p-3"
+          >
+            {messages.length === 0 ? (
+              <p className="py-12 text-center text-[11px] text-stone-400">
+                Waiting for client message...
+              </p>
+            ) : (
+              messages.map((msg) => {
+                const isOutbound = msg.direction === 'outbound';
+                const roleLabel =
+                  msg.senderRole === 'staff'
+                    ? `Staff · ${msg.senderName || 'Team'}`
+                    : msg.senderRole === 'bot'
+                      ? 'Zahya AI'
+                      : thread.senderName || handleLabel || 'Client';
+                const timeLabel = (() => {
+                  if (!msg.createdAt) return '';
+                  const dt = new Date(msg.createdAt);
+                  if (Number.isNaN(dt.getTime())) return '';
+                  return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                })();
+                return (
                   <div
-                    className={`max-w-[90%] rounded-xl px-3 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap ${
-                      msg.senderRole === 'staff'
-                        ? 'bg-ink text-white shadow-sm'
-                        : msg.senderRole === 'bot'
-                          ? 'border border-stone-200 bg-stone-100 text-stone-700'
-                          : 'border border-stone-200 bg-white text-ink shadow-xs'
-                    }`}
-                    dir="auto"
+                    key={msg.id}
+                    className={`flex flex-col ${isOutbound ? 'items-end' : 'items-start'}`}
                   >
-                    <p>{msg.bodyText}</p>
+                    <div
+                      className={`max-w-[90%] rounded-xl px-3 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap ${
+                        msg.senderRole === 'staff'
+                          ? 'bg-ink text-white shadow-sm'
+                          : msg.senderRole === 'bot'
+                            ? 'border border-stone-200 bg-stone-100 text-stone-700'
+                            : 'border border-stone-200 bg-white text-ink shadow-xs'
+                      }`}
+                      dir="auto"
+                    >
+                      <p>{msg.bodyText}</p>
+                    </div>
+                    <span className="mt-0.5 px-1 text-[10px] text-stone-400">
+                      {roleLabel}
+                      {timeLabel ? ` · ${timeLabel}` : ''}
+                    </span>
                   </div>
-                  <span className="mt-0.5 px-1 text-[10px] text-stone-400">
-                    {roleLabel}
-                    {timeLabel ? ` · ${timeLabel}` : ''}
-                  </span>
-                </div>
-              );
-            })
+                );
+              })
+            )}
+          </div>
+          {showScrollBottom && (
+            <button
+              type="button"
+              onClick={() => jumpToBottom('smooth')}
+              aria-label="Scroll to latest messages"
+              title="Jump to bottom"
+              className="absolute bottom-2.5 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-stone-200 bg-white text-ink shadow-md transition hover:bg-stone-50 active:scale-95"
+            >
+              <ChevronDown size={16} />
+              {unseenBelow > 0 && (
+                <span className="absolute -right-1 -top-1 grid h-4 min-w-[16px] place-items-center rounded-full bg-emerald-600 px-1 text-[9.5px] font-bold text-white tabular-nums">
+                  {unseenBelow > 99 ? '99+' : unseenBelow}
+                </span>
+              )}
+            </button>
           )}
         </div>
       </div>

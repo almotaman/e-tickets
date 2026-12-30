@@ -234,7 +234,12 @@ function createInMemoryZernioDb(seed: {
               }
               if (norm.includes('FROM zernio_connections WHERE store_slug = ? AND zernio_account_id = ?')) {
                 return (
-                  connections.find((c) => c.store_slug === params[0] && c.zernio_account_id === params[1]) ?? null
+                  connections.find(
+                    (c) =>
+                      c.store_slug === params[0] &&
+                      c.zernio_account_id === params[1] &&
+                      (!norm.includes("status = 'connected'") || c.status === 'connected'),
+                  ) ?? null
                 ) as unknown as T;
               }
               if (norm.includes('FROM zernio_connections WHERE store_slug = ?')) {
@@ -367,6 +372,21 @@ function createInMemoryZernioDb(seed: {
               }
               if (norm.includes('FROM bookings WHERE id = ?')) {
                 return (bookings.find((b) => b.id === params[0]) ?? null) as unknown as T;
+              }
+              if (
+                norm.includes(
+                  "FROM dm_messages WHERE conversation_id = ? AND store_slug = ? AND direction = 'inbound'",
+                )
+              ) {
+                const matching = dmMessages
+                  .filter(
+                    (m) =>
+                      m.conversation_id === params[0] &&
+                      m.store_slug === params[1] &&
+                      m.direction === 'inbound',
+                  )
+                  .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
+                return (matching[0] ?? null) as unknown as T;
               }
               if (norm.includes('FROM dm_messages WHERE conversation_id = ? AND sender_role')) {
                 const convoId = String(params[0]);
@@ -10967,6 +10987,208 @@ test('multi-branch manual booking isolates branch capacity and persists branch d
   assert.equal(d3.booking.branchId, 'br_zayed');
   assert.equal(d3.booking.branchName, 'Sheikh Zayed');
   assert.equal(d3.booking.branchAddress, 'Arkan');
+});
+
+test('POST /api/admin/bookings with CRM conversationId links booking and auto-sends Confirmation + QR inside 24h window, or skips DM when 24h window expired', async () => {
+  const { db, bookings, conversations, dmMessages } = createInMemoryZernioDb({
+    providers: [{ ...SAMPLE_SALON, plan_tier: 'pro', pro_expires_at: '2027-06-01T00:00:00.000Z' }],
+    services: [HAIR_SERVICE],
+    connections: [
+      {
+        id: 'zc_wa_crm_book',
+        store_slug: SAMPLE_SALON.slug,
+        platform: 'whatsapp',
+        zernio_profile_id: 'prf_wa_1',
+        zernio_account_id: 'acc_wa_crm_1',
+        ig_handle: '+201286667988',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  // Thread 1: Inside 24h window (inbound 2 hours ago)
+  conversations.push({
+    id: 'conv_wa_active_24h',
+    store_slug: SAMPLE_SALON.slug,
+    platform: 'whatsapp',
+    zernio_account_id: 'acc_wa_crm_1',
+    sender_id: '201012345678',
+    thread_id: 'thr_wa_active_24h',
+    state: 'handoff',
+    draft_service_id: '',
+    draft_date: '',
+    draft_time: '',
+    handoff_paused: 1,
+    crm_status: 'needs_human',
+    handoff_reason: 'Client selected Questions & Inquiries button',
+    sender_name: 'Nourhan',
+    sender_username: '201012345678',
+    preferred_lang: 'ar',
+    last_message_at: '2026-12-30T10:00:00.000Z',
+    last_inbound_at: '2026-12-30T10:00:00.000Z',
+    last_message_text: 'ممكن تحجزولي سشوار يوم السبت الساعة 2؟',
+  });
+
+  // Thread 2: Outside 24h window (inbound 30 hours ago)
+  conversations.push({
+    id: 'conv_wa_expired_24h',
+    store_slug: SAMPLE_SALON.slug,
+    platform: 'whatsapp',
+    zernio_account_id: 'acc_wa_crm_1',
+    sender_id: '201099998888',
+    thread_id: 'thr_wa_expired_24h',
+    state: 'handoff',
+    draft_service_id: '',
+    draft_date: '',
+    draft_time: '',
+    handoff_paused: 1,
+    crm_status: 'needs_human',
+    handoff_reason: 'Client asked a question',
+    sender_name: 'Mariam',
+    sender_username: '201099998888',
+    preferred_lang: 'en',
+    last_message_at: '2026-12-29T05:00:00.000Z',
+    last_inbound_at: '2026-12-29T05:00:00.000Z',
+    last_message_text: 'Can you book me in?',
+  });
+
+  const auth = {
+    clerkUserId: 'usr_owner_crm_book',
+    email: SAMPLE_SALON.email,
+    provider: SAMPLE_SALON,
+    authSource: 'clerk' as const,
+    accessType: 'owner' as const,
+    teamMember: null,
+    roleName: 'Owner',
+    permissions: ['view_schedule', 'manage_bookings'] as const,
+  };
+
+  const sentPayloads: Array<{
+    threadId: string;
+    accountId: string;
+    text: string;
+    buttonUrl?: string;
+  }> = [];
+
+  // 1. Confirmed booking inside 24h window -> auto-dispatches Confirmation + QR Pass URL button & resolves thread to Booked
+  const resInside = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Nourhan',
+        clientWhatsapp: '201012345678',
+        serviceIds: [HAIR_SERVICE.id],
+        bookingDate: '2027-01-03',
+        startTime: '14:00',
+        bookingStatus: 'confirmed',
+        depositStatus: 'verified',
+        generateQr: true,
+        conversationId: 'conv_wa_active_24h',
+      }),
+    }),
+    { DB: db, ZERNIO_API_KEY: 'test_zernio_key' },
+    auth as never,
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      nowIso: '2026-12-30T12:00:00.000Z',
+      sendStructuredReply: async (threadId, accountId, payload) => {
+        sentPayloads.push({
+          threadId,
+          accountId,
+          text: payload.text,
+          buttonUrl: payload.buttons?.[0]?.url,
+        });
+        return {
+          ok: true,
+          externalMessageId: 'wamid_crm_qr_1',
+          externalMessageIds: ['wamid_crm_qr_1'],
+          sentCount: 1,
+        };
+      },
+    },
+  );
+
+  assert.equal(resInside.status, 201);
+  const bodyInside = (await resInside.json()) as {
+    booking: { id: string; qrToken: string; bookingStatus: string };
+    checkInUrl: string;
+    dmNotification?: { linked: boolean; sent: boolean; kind?: string; platform?: string };
+  };
+  assert.equal(bodyInside.dmNotification?.linked, true);
+  assert.equal(bodyInside.dmNotification?.sent, true);
+  assert.equal(bodyInside.dmNotification?.kind, 'qr_confirmed');
+  assert.equal(bodyInside.dmNotification?.platform, 'whatsapp');
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(sentPayloads[0].threadId, 'thr_wa_active_24h');
+  assert.equal(sentPayloads[0].accountId, 'acc_wa_crm_1');
+  assert.equal(sentPayloads[0].buttonUrl, bodyInside.checkInUrl);
+  assert.match(sentPayloads[0].text, /Silk Press & Waves/);
+
+  // Booking row is linked to WhatsApp sender_id & source_channel='wa_dm'
+  const insertedRow = bookings.find((b) => b.id === bodyInside.booking.id);
+  assert.equal(insertedRow?.ig_sender_id, '201012345678');
+  assert.equal(insertedRow?.source_channel, 'wa_dm');
+
+  // CRM conversation moved cleanly to Booked & outbound message logged in dm_messages
+  const updatedConvo1 = conversations.find((c) => c.id === 'conv_wa_active_24h');
+  assert.equal(updatedConvo1?.last_booking_id, bodyInside.booking.id);
+  assert.equal(updatedConvo1?.state, 'booked');
+  assert.equal(updatedConvo1?.handoff_paused, 0);
+  assert.equal(updatedConvo1?.crm_status, 'resolved');
+  assert.equal(
+    dmMessages.some(
+      (m) =>
+        m.conversation_id === 'conv_wa_active_24h' &&
+        m.direction === 'outbound' &&
+        String(m.body_text).includes('Silk Press & Waves'),
+    ),
+    true,
+  );
+
+  // 2. Confirmed booking OUTSIDE 24h window -> saves & links booking, skips external DM cleanly with reason='window_expired'
+  const resExpired = await handleAdminCreateManualBookingRoute(
+    new Request('https://www.zahya.tech/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientName: 'Mariam',
+        clientWhatsapp: '201099998888',
+        serviceIds: [HAIR_SERVICE.id],
+        bookingDate: '2027-01-04',
+        startTime: '15:00',
+        bookingStatus: 'confirmed',
+        generateQr: true,
+        conversationId: 'conv_wa_expired_24h',
+      }),
+    }),
+    { DB: db, ZERNIO_API_KEY: 'test_zernio_key' },
+    auth as never,
+    'https://www.zahya.tech',
+    async () => {},
+    {
+      nowIso: '2026-12-30T12:00:00.000Z',
+      sendStructuredReply: async () => {
+        throw new Error('Should not attempt Zernio send outside 24h window');
+      },
+    },
+  );
+
+  assert.equal(resExpired.status, 201);
+  const bodyExpired = (await resExpired.json()) as {
+    booking: { id: string };
+    checkInUrl: string;
+    dmNotification?: { linked: boolean; sent: boolean; reason?: string };
+  };
+  assert.equal(bodyExpired.dmNotification?.linked, true);
+  assert.equal(bodyExpired.dmNotification?.sent, false);
+  assert.equal(bodyExpired.dmNotification?.reason, 'window_expired');
+  assert.equal(sentPayloads.length, 1);
+  const updatedConvo2 = conversations.find((c) => c.id === 'conv_wa_expired_24h');
+  assert.equal(updatedConvo2?.last_booking_id, bodyExpired.booking.id);
 });
 
 

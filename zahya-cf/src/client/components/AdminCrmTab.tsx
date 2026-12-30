@@ -1,9 +1,12 @@
 import {
+  AlertTriangle,
   Bot,
   CalendarPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
+  Copy,
   ExternalLink,
   Hand,
   Inbox,
@@ -22,12 +25,23 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  getActiveBranches,
+  getEligibleStaffForBranch,
+  isItemAvailableAtBranch,
+} from '../../shared/branches.ts';
+import {
   classifyCrmPipelineBucket,
   computeCrmPipelineCounts,
   type CrmPipelineTab,
 } from '../../shared/crmPipeline.ts';
-import { formatCurrency } from '../../shared/pricing.ts';
+import {
+  computeMultiServiceQuote,
+  formatCurrency,
+  getServicePriceLines,
+  resolveAvailableCurrencyLines,
+} from '../../shared/pricing.ts';
 import { PRO_PLAN_PRICE_EGP, isProviderProActive } from '../../shared/proPlan.ts';
+import { getEligibleStaffForServices } from '../../shared/staffAllocation.ts';
 import type {
   CrmConversationItem,
   CrmInboxResponse,
@@ -37,7 +51,13 @@ import type {
   Service,
   StoreTeamMember,
 } from '../../shared/types.ts';
-import type { BookingMutationAction, ExternalManualBookingPrefill } from './AdminScheduleCalendar.tsx';
+import type {
+  BookingMutationAction,
+  ExternalManualBookingPrefill,
+  ManualBookingConflict,
+  ManualBookingInput,
+  ManualBookingResult,
+} from './AdminScheduleCalendar.tsx';
 import { DmMessageEditorCard } from './DmMessageEditorCard.tsx';
 import { IgGrowthPanel } from './IgGrowthPanel.tsx';
 import { InstagramConnectCard } from './InstagramConnectCard.tsx';
@@ -158,6 +178,692 @@ function bookingStatusDotClass(status: string): string {
   return 'bg-stone-400';
 }
 
+function cairoTodayYmd(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '01';
+  return `${pick('year')}-${pick('month')}-${pick('day')}`;
+}
+
+type CrmRightPaneMode = 'closed' | 'details' | 'book';
+
+function CrmInlineBookingPanel({
+  conversation,
+  provider,
+  services,
+  offers,
+  teamMembers,
+  windowExpired,
+  onCreateManualBooking,
+  onBookingCreated,
+  onClose,
+}: {
+  conversation: CrmConversationItem;
+  provider: Provider;
+  services: Service[];
+  offers: Service[];
+  teamMembers: StoreTeamMember[];
+  windowExpired: boolean;
+  onCreateManualBooking: (input: ManualBookingInput) => Promise<ManualBookingResult>;
+  onBookingCreated: (res: ManualBookingResult) => Promise<void>;
+  onClose: () => void;
+}) {
+  const activeBranches = useMemo(() => getActiveBranches(provider), [provider]);
+  const defaultContact = useMemo(() => {
+    if (conversation.platform === 'whatsapp') {
+      return conversation.senderUsername || conversation.senderId || '';
+    }
+    if (conversation.senderUsername) {
+      return `@${conversation.senderUsername.replace(/^@+/, '')}`;
+    }
+    return '';
+  }, [conversation.platform, conversation.senderId, conversation.senderUsername]);
+
+  const allBookableItems = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Array<{ svc: Service; isOffer: boolean }> = [];
+    for (const s of services) {
+      if (s.isActive === false || seen.has(s.id)) continue;
+      seen.add(s.id);
+      out.push({ svc: s, isOffer: s.itemType === 'offer' });
+    }
+    for (const o of offers) {
+      if (o.isActive === false || seen.has(o.id)) continue;
+      seen.add(o.id);
+      out.push({ svc: o, isOffer: true });
+    }
+    return out;
+  }, [offers, services]);
+
+  const [locationMode, setLocationMode] = useState<'studio' | 'home'>('studio');
+  const [branchId, setBranchId] = useState<string>(() => activeBranches[0]?.id ?? '');
+  const visibleItems = useMemo(() => {
+    if (locationMode !== 'studio' || !branchId || activeBranches.length <= 1) {
+      return allBookableItems;
+    }
+    return allBookableItems.filter((item) => isItemAvailableAtBranch(item.svc, branchId));
+  }, [activeBranches.length, allBookableItems, branchId, locationMode]);
+
+  const [clientName, setClientName] = useState(() => conversation.senderName || '');
+  const [clientContact, setClientContact] = useState(() => defaultContact);
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(() => {
+    const draftIds = conversation.draftServiceId
+      ? conversation.draftServiceId
+          .split(',')
+          .map((id) => id.trim())
+          .filter((id) => allBookableItems.some((item) => item.svc.id === id))
+      : [];
+    if (draftIds.length > 0) return draftIds;
+    return allBookableItems[0] ? [allBookableItems[0].svc.id] : [];
+  });
+  const [bookingDate, setBookingDate] = useState(() =>
+    /^\d{4}-\d{2}-\d{2}$/.test(conversation.draftDate || '')
+      ? conversation.draftDate
+      : cairoTodayYmd(),
+  );
+  const [startTime, setStartTime] = useState(() =>
+    /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(conversation.draftTime || '')
+      ? conversation.draftTime
+      : '12:00',
+  );
+  const [currency, setCurrency] = useState('');
+  const [clientAddress, setClientAddress] = useState('');
+  const [bookingStatus, setBookingStatus] = useState<'confirmed' | 'pending'>('confirmed');
+  const [depositStatus, setDepositStatus] = useState<'verified' | 'unpaid' | 'pending_review'>('unpaid');
+  const [generateQr, setGenerateQr] = useState(true);
+  const [notes, setNotes] = useState('');
+  const [allowOverride, setAllowOverride] = useState(false);
+  const [conflicts, setConflicts] = useState<ManualBookingConflict[]>([]);
+  const [formError, setFormError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [savedResult, setSavedResult] = useState<ManualBookingResult | null>(null);
+  const [copiedQr, setCopiedQr] = useState(false);
+
+  const selectedServices = useMemo(
+    () =>
+      selectedServiceIds
+        .map((id) => visibleItems.find((item) => item.svc.id === id)?.svc ?? allBookableItems.find((item) => item.svc.id === id)?.svc)
+        .filter((s): s is Service => Boolean(s)),
+    [allBookableItems, selectedServiceIds, visibleItems],
+  );
+
+  const activeBookableStaff = useMemo(
+    () => teamMembers.filter((m) => m.isStaff && m.isActive),
+    [teamMembers],
+  );
+  const eligibleStaff = useMemo(
+    () =>
+      getEligibleStaffForServices(
+        locationMode === 'studio' && branchId
+          ? getEligibleStaffForBranch(activeBookableStaff, branchId)
+          : activeBookableStaff,
+        selectedServices,
+      ),
+    [activeBookableStaff, branchId, locationMode, selectedServices],
+  );
+  const [staffMemberId, setStaffMemberId] = useState<string>(() => {
+    if (
+      conversation.assignedTeamMemberId &&
+      teamMembers.some((m) => m.id === conversation.assignedTeamMemberId && m.isStaff && m.isActive)
+    ) {
+      return conversation.assignedTeamMemberId;
+    }
+    return 'any';
+  });
+
+  useEffect(() => {
+    if (staffMemberId !== 'any' && !eligibleStaff.some((s) => s.id === staffMemberId)) {
+      setStaffMemberId('any');
+    }
+  }, [eligibleStaff, staffMemberId]);
+
+  const currencyLines = useMemo(
+    () =>
+      selectedServices.length > 0
+        ? resolveAvailableCurrencyLines(provider, selectedServices)
+        : [],
+    [provider, selectedServices],
+  );
+
+  const quote = useMemo(() => {
+    if (selectedServices.length === 0) return null;
+    try {
+      return computeMultiServiceQuote(provider, selectedServices, currency || undefined);
+    } catch {
+      return null;
+    }
+  }, [currency, provider, selectedServices]);
+
+  const channelLabel = conversation.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram';
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    if (!clientName.trim()) {
+      setFormError('Enter the client name.');
+      return;
+    }
+    if (selectedServiceIds.length === 0) {
+      setFormError('Select at least one service.');
+      return;
+    }
+    if (locationMode === 'home' && !clientAddress.trim()) {
+      setFormError('Enter the client address for a home visit.');
+      return;
+    }
+    setSubmitting(true);
+    setFormError('');
+    try {
+      const res = await onCreateManualBooking({
+        clientName: clientName.trim(),
+        clientWhatsapp: clientContact.trim(),
+        serviceIds: selectedServiceIds,
+        bookingDate,
+        startTime,
+        staffMemberId,
+        ...(locationMode === 'studio' && branchId ? { branchId } : {}),
+        currency: quote?.currency,
+        locationMode,
+        clientAddress: clientAddress.trim(),
+        bookingStatus,
+        depositStatus,
+        generateQr,
+        allowConflictOverride: allowOverride,
+        notes:
+          notes.trim() ||
+          `Booked from CRM (${channelLabel}${clientContact.trim() ? `: ${clientContact.trim()}` : ''})`,
+        conversationId: conversation.id,
+      });
+      if (!res.ok) {
+        setConflicts(res.conflict ? (res.conflicts ?? []) : []);
+        setFormError(res.error || 'Could not create booking.');
+        return;
+      }
+      setConflicts([]);
+      setSavedResult(res);
+      setCopiedQr(false);
+      await onBookingCreated(res);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (savedResult?.ok) {
+    const dmRes = savedResult.dmNotification;
+    const sentAuto = Boolean(dmRes?.sent);
+    const bk = savedResult.booking;
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="space-y-1.5 rounded-lg border border-stone-200 bg-stone-50 p-3">
+          <div className="flex items-center gap-1.5 font-semibold text-ink">
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                sentAuto ? 'bg-emerald-600' : 'bg-amber-500'
+              }`}
+            />
+            <span>
+              {sentAuto
+                ? dmRes?.kind === 'qr_confirmed'
+                  ? `Booked & QR Pass sent on ${channelLabel}`
+                  : `Booked & confirmation notice sent on ${channelLabel}`
+                : dmRes?.reason === 'window_expired'
+                  ? 'Booked & linked (24h window expired)'
+                  : 'Booking saved & linked to chat'}
+            </span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-stone-600">
+            {sentAuto
+              ? `The automated ${
+                  dmRes?.kind === 'qr_confirmed' ? 'confirmation and QR Check-In Pass' : 'pending booking acknowledgement'
+                } was delivered directly into ${conversation.senderName}'s ${channelLabel} chat.`
+              : dmRes?.reason === 'window_expired'
+                ? `More than 24 hours passed since ${conversation.senderName}'s last message, so automatic DM delivery was skipped. Copy the QR Pass link below if needed.`
+                : 'The appointment is now linked to this conversation and visible on your schedule.'}
+          </p>
+        </div>
+
+        {bk && (
+          <div className="space-y-1 rounded-lg border border-stone-200 bg-white p-3">
+            <div className="flex items-start justify-between gap-2">
+              <span className="font-semibold text-ink">{bk.serviceSummary}</span>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-stone-200 bg-stone-50 px-1.5 py-0.5 text-[10px] font-medium capitalize text-stone-700">
+                <span className={`h-[5px] w-[5px] rounded-full ${bookingStatusDotClass(bk.bookingStatus)}`} />
+                {bk.bookingStatus}
+              </span>
+            </div>
+            <p className="text-[11px] text-stone-600 tabular-nums">
+              {bk.bookingDate} · {bk.startTime}–{bk.endTime}
+              {bk.branchName ? ` · ${bk.branchName}` : ''}
+            </p>
+            <p className="text-[11px] font-medium text-ink tabular-nums">
+              {formatCurrency(bk.totalPrice, bk.currency)}
+              {bk.staffMemberName ? ` · ${bk.staffMemberName}` : ''}
+            </p>
+          </div>
+        )}
+
+        {savedResult.checkInUrl && (
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(savedResult.checkInUrl || '');
+                setCopiedQr(true);
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[11px] font-semibold text-ink hover:bg-stone-50"
+            >
+              {copiedQr ? <Check size={12} /> : <Copy size={12} />}
+              {copiedQr ? 'Copied Link' : 'Copy QR Link'}
+            </button>
+            <a
+              href={savedResult.checkInUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[11px] font-semibold text-ink hover:bg-stone-50"
+            >
+              QR Pass <ExternalLink size={11} />
+            </a>
+          </div>
+        )}
+
+        <div className="flex gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              setSavedResult(null);
+              setAllowOverride(false);
+              setConflicts([]);
+              setFormError('');
+            }}
+            className="flex-1 rounded-lg border border-stone-200 bg-white py-2 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
+          >
+            Book Another
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 rounded-lg bg-ink py-2 text-[11px] font-semibold text-white hover:bg-stone-800"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-3 text-xs">
+      {/* 24h Window Auto-Dispatch Notice */}
+      <div className="flex items-start gap-2 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-2 text-[11px] text-stone-700">
+        <span
+          className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+            windowExpired ? 'bg-amber-500' : 'bg-emerald-600'
+          }`}
+        />
+        <span>
+          {windowExpired
+            ? `24h ${channelLabel} window expired — booking will save & link with a copyable QR link.`
+            : bookingStatus === 'confirmed' && generateQr
+              ? `Inside 24h window — Confirmation & QR Pass send automatically on ${channelLabel}.`
+              : bookingStatus === 'confirmed'
+                ? `Inside 24h window — Confirmation message sends automatically on ${channelLabel}.`
+                : `Inside 24h window — Pending booking notice sends automatically on ${channelLabel}.`}
+        </span>
+      </div>
+
+      {/* Client Name & Contact */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-stone-600">Client name *</label>
+          <input
+            required
+            dir="auto"
+            value={clientName}
+            onChange={(e) => setClientName(e.target.value)}
+            placeholder="Client name"
+            className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-ink focus:border-ink focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-stone-600">
+            {conversation.platform === 'whatsapp' ? 'Phone / WhatsApp' : 'Phone or @handle'}
+          </label>
+          <input
+            value={clientContact}
+            onChange={(e) => setClientContact(e.target.value)}
+            placeholder={conversation.platform === 'whatsapp' ? '+201...' : '@username or phone'}
+            className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-ink focus:border-ink focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Location & Branch (when applicable) */}
+      {(provider.offersHomeService || activeBranches.length > 1) && (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {provider.offersHomeService && (
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-stone-600">Location</label>
+              <select
+                value={locationMode}
+                onChange={(e) => setLocationMode(e.target.value === 'home' ? 'home' : 'studio')}
+                className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2 text-xs text-ink"
+              >
+                <option value="studio">At Studio</option>
+                <option value="home">Home Visit</option>
+              </select>
+            </div>
+          )}
+          {locationMode === 'studio' && activeBranches.length > 1 && (
+            <div className={provider.offersHomeService ? '' : 'sm:col-span-2'}>
+              <label className="mb-1 block text-[11px] font-medium text-stone-600">Branch</label>
+              <select
+                value={branchId}
+                onChange={(e) => {
+                  const nextBranchId = e.target.value;
+                  setBranchId(nextBranchId);
+                  setConflicts([]);
+                  setAllowOverride(false);
+                  setSelectedServiceIds((prev) => {
+                    const kept = prev.filter((id) => {
+                      const found = allBookableItems.find((x) => x.svc.id === id);
+                      return found ? isItemAvailableAtBranch(found.svc, nextBranchId) : false;
+                    });
+                    if (kept.length > 0) return kept;
+                    const firstForBranch = allBookableItems.find((x) =>
+                      isItemAvailableAtBranch(x.svc, nextBranchId),
+                    );
+                    return firstForBranch ? [firstForBranch.svc.id] : [];
+                  });
+                }}
+                className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2 text-xs text-ink"
+              >
+                {activeBranches.map((br) => (
+                  <option key={br.id} value={br.id}>
+                    {br.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {locationMode === 'home' && (
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-stone-600">Client address *</label>
+              <input
+                required
+                dir="auto"
+                value={clientAddress}
+                onChange={(e) => setClientAddress(e.target.value)}
+                placeholder="Street, building, floor…"
+                className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-ink focus:border-ink focus:outline-none"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Services & Offers Checklist */}
+      <div>
+        <div className="mb-1 flex items-center justify-between">
+          <label className="text-[11px] font-medium text-stone-600">Services *</label>
+          {selectedServiceIds.length > 0 && (
+            <span className="text-[10.5px] font-medium text-stone-500">
+              {selectedServiceIds.length} selected
+            </span>
+          )}
+        </div>
+        {visibleItems.length === 0 ? (
+          <p className="rounded-lg border border-stone-200 bg-stone-50 p-2.5 text-[11px] text-stone-500">
+            No active services available for this selection.
+          </p>
+        ) : (
+          <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-stone-200 bg-stone-50/70 p-1.5">
+            {visibleItems.map(({ svc, isOffer }) => {
+              const checked = selectedServiceIds.includes(svc.id);
+              const priceLines = getServicePriceLines(provider, svc).filter((l) => l.amount > 0);
+              const priceText =
+                priceLines.length > 0
+                  ? priceLines.map((l) => formatCurrency(l.amount, l.currency)).join(' / ')
+                  : 'Quoted';
+              return (
+                <label
+                  key={svc.id}
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2 py-1.5 transition ${
+                    checked
+                      ? 'border-ink bg-white font-semibold text-ink'
+                      : 'border-transparent text-stone-700 hover:bg-white/70'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        setConflicts([]);
+                        setAllowOverride(false);
+                        setSelectedServiceIds((prev) =>
+                          e.target.checked ? [...prev, svc.id] : prev.filter((id) => id !== svc.id),
+                        );
+                      }}
+                    />
+                    <span dir="auto" className="truncate text-[11.5px]">
+                      {svc.title}
+                    </span>
+                    {isOffer && (
+                      <span className="shrink-0 rounded border border-stone-200 bg-stone-100 px-1 py-0.2 text-[9.5px] font-medium text-stone-600">
+                        Offer
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 text-[10.5px] text-stone-500 tabular-nums">
+                    {priceText} · {svc.durationMinutes}m
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {currencyLines.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px]">
+          <span className="font-medium text-stone-600">Currency:</span>
+          {currencyLines.map((line) => (
+            <button
+              key={line.currency}
+              type="button"
+              onClick={() => setCurrency(line.currency)}
+              className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                quote?.currency === line.currency
+                  ? 'bg-ink text-white'
+                  : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+              }`}
+            >
+              {line.currency}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {quote && (
+        <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-[11px] text-stone-700 tabular-nums">
+          <span>
+            <b>{quote.totalDurationMinutes}m</b>
+          </span>
+          <span>
+            Total <b>{formatCurrency(quote.totalPrice, quote.currency)}</b>
+            {quote.depositRequired > 0
+              ? ` · Dep ${formatCurrency(quote.depositRequired, quote.currency)}`
+              : ''}
+          </span>
+        </div>
+      )}
+
+      {/* Date, Time & Specialist */}
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-stone-600">Date *</label>
+          <input
+            type="date"
+            required
+            value={bookingDate}
+            onChange={(e) => {
+              setBookingDate(e.target.value);
+              setConflicts([]);
+              setAllowOverride(false);
+            }}
+            className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-stone-600">Start time *</label>
+          <input
+            type="time"
+            required
+            value={startTime}
+            onChange={(e) => {
+              setStartTime(e.target.value);
+              setConflicts([]);
+              setAllowOverride(false);
+            }}
+            className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2 text-xs text-ink"
+          />
+        </div>
+      </div>
+
+      <div>
+        <label className="mb-1 block text-[11px] font-medium text-stone-600">Specialist</label>
+        <select
+          value={staffMemberId}
+          onChange={(e) => {
+            setStaffMemberId(e.target.value);
+            setConflicts([]);
+            setAllowOverride(false);
+          }}
+          className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2 text-xs text-ink"
+        >
+          <option value="any">Any Available (Auto)</option>
+          {eligibleStaff.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.displayName}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Status & Deposit */}
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-stone-600">Status</label>
+          <select
+            value={bookingStatus}
+            onChange={(e) => setBookingStatus(e.target.value === 'pending' ? 'pending' : 'confirmed')}
+            className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2 text-xs text-ink"
+          >
+            <option value="confirmed">Confirmed</option>
+            <option value="pending">Pending</option>
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-stone-600">Deposit</label>
+          <select
+            value={depositStatus}
+            onChange={(e) => {
+              const v = e.target.value;
+              setDepositStatus(v === 'verified' || v === 'pending_review' ? v : 'unpaid');
+            }}
+            className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2 text-xs text-ink"
+          >
+            <option value="unpaid">Unpaid / Later</option>
+            <option value="verified">Verified / Paid</option>
+            <option value="pending_review">Pending Review</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <label className="flex items-center gap-2 text-[11px] font-medium text-stone-700">
+          <input
+            type="checkbox"
+            checked={generateQr}
+            onChange={(e) => setGenerateQr(e.target.checked)}
+          />
+          <span>Generate QR Check-In Pass</span>
+        </label>
+        <input
+          dir="auto"
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          placeholder="Optional booking notes…"
+          className="h-8 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-xs text-ink focus:border-ink focus:outline-none"
+        />
+      </div>
+
+      {conflicts.length > 0 && (
+        <div className="space-y-1.5 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <AlertTriangle size={13} className="shrink-0 text-amber-700" />
+            <span>
+              Slot conflict on {bookingDate} at {startTime}
+            </span>
+          </div>
+          <ul className="list-disc space-y-0.5 pl-4 text-[10.5px]">
+            {conflicts.map((c) => (
+              <li key={c.id}>
+                <b>{c.clientName}</b> · {c.serviceSummary} ({c.startTime}–{c.endTime}
+                {c.staffMemberName ? ` · ${c.staffMemberName}` : ''})
+              </li>
+            ))}
+          </ul>
+          <label className="flex items-center gap-1.5 pt-0.5 font-semibold">
+            <input
+              type="checkbox"
+              checked={allowOverride}
+              onChange={(e) => setAllowOverride(e.target.checked)}
+            />
+            <span>Override conflict and book anyway</span>
+          </label>
+        </div>
+      )}
+
+      {formError && conflicts.length === 0 && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-800">
+          {formError}
+        </div>
+      )}
+
+      <div className="flex gap-2 pt-0.5">
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-lg border border-stone-200 bg-white px-3 py-2 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={submitting || visibleItems.length === 0}
+          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+        >
+          <CalendarPlus size={13} />
+          {submitting
+            ? 'Booking…'
+            : conflicts.length > 0 && allowOverride
+              ? 'Override & Book'
+              : !windowExpired
+                ? bookingStatus === 'confirmed' && generateQr
+                  ? 'Save & Send QR Pass'
+                  : 'Save & Notify Client'
+                : 'Save Booking'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function AdminCrmTab({
   provider,
   services,
@@ -176,6 +882,7 @@ export function AdminCrmTab({
   onOpenUpgrade,
   adminFetch,
   onMutateBooking,
+  onCreateManualBooking,
   onBookFromCrm,
   onSaved,
   onError,
@@ -198,6 +905,7 @@ export function AdminCrmTab({
   onOpenUpgrade: (feature?: string) => void;
   adminFetch: AuthedFetcher;
   onMutateBooking: (id: string, action: BookingMutationAction) => Promise<void>;
+  onCreateManualBooking?: (input: ManualBookingInput) => Promise<ManualBookingResult>;
   onBookFromCrm: (prefill: Omit<ExternalManualBookingPrefill, 'nonce'>) => void;
   onSaved: (msg: string) => Promise<void>;
   onError: (msg: string) => void;
@@ -263,8 +971,8 @@ export function AdminCrmTab({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [mobilePane, setMobilePane] = useState<'list' | 'chat'>('list');
-  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
-  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(false);
+  const [mobileSheetMode, setMobileSheetMode] = useState<CrmRightPaneMode>('closed');
+  const [desktopRightMode, setDesktopRightMode] = useState<CrmRightPaneMode>('closed');
   const [showSnippets, setShowSnippets] = useState(false);
   const [showLabelPicker, setShowLabelPicker] = useState(false);
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
@@ -274,10 +982,16 @@ export function AdminCrmTab({
   const [composerFeedback, setComposerFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [customTagInput, setCustomTagInput] = useState('');
   const [confirmingBookingId, setConfirmingBookingId] = useState('');
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
+  const [unseenBelowCount, setUnseenBelowCount] = useState(0);
 
   const messagesScrollRef = useElasticOverscroll<HTMLDivElement>();
   const convosScrollRef = useElasticOverscroll<HTMLDivElement>();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const isPinnedToBottomRef = useRef(true);
+  const prevThreadIdRef = useRef('');
+  const prevMsgCountRef = useRef(0);
+  const prevLastMsgIdRef = useRef('');
 
   const loadInbox = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -360,14 +1074,129 @@ export function AdminCrmTab({
     [conversations, selectedId],
   );
 
-  const selectedMessageKey = selected?.recentMessages?.length
-    ? `${selected.id}:${selected.recentMessages.length}:${selected.recentMessages[selected.recentMessages.length - 1]?.id}`
-    : selected?.id ?? '';
+  const scrollToChatBottom = useCallback(
+    (behavior: ScrollBehavior = 'auto') => {
+      const el = messagesScrollRef.current;
+      if (!el) return;
+      isPinnedToBottomRef.current = true;
+      setShowScrollBottomBtn(false);
+      setUnseenBelowCount(0);
+      if (behavior === 'smooth') {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+    },
+    [messagesScrollRef],
+  );
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 56;
+    isPinnedToBottomRef.current = nearBottom;
+    setShowScrollBottomBtn(!nearBottom);
+    if (nearBottom) {
+      setUnseenBelowCount(0);
+    }
+  }, [messagesScrollRef]);
+
+  const selectedThreadId = selected?.id ?? '';
+  const selectedMessages = selected?.recentMessages ?? [];
+  const lastThreadMsg =
+    selectedMessages.length > 0 ? selectedMessages[selectedMessages.length - 1] : null;
+  const lastThreadMsgId = lastThreadMsg?.id ?? '';
 
   useEffect(() => {
+    if (!selectedThreadId) {
+      prevThreadIdRef.current = '';
+      prevMsgCountRef.current = 0;
+      prevLastMsgIdRef.current = '';
+      setShowScrollBottomBtn(false);
+      setUnseenBelowCount(0);
+      return;
+    }
+
+    if (prevThreadIdRef.current !== selectedThreadId) {
+      prevThreadIdRef.current = selectedThreadId;
+      prevMsgCountRef.current = selectedMessages.length;
+      prevLastMsgIdRef.current = lastThreadMsgId;
+      scrollToChatBottom('auto');
+      const raf = window.requestAnimationFrame(() => scrollToChatBottom('auto'));
+      return () => window.cancelAnimationFrame(raf);
+    }
+
+    if (lastThreadMsgId && lastThreadMsgId !== prevLastMsgIdRef.current) {
+      const added = Math.max(1, selectedMessages.length - prevMsgCountRef.current);
+      const isOutbound = lastThreadMsg?.direction === 'outbound';
+      prevMsgCountRef.current = selectedMessages.length;
+      prevLastMsgIdRef.current = lastThreadMsgId;
+      if (isOutbound || isPinnedToBottomRef.current) {
+        const raf = window.requestAnimationFrame(() => scrollToChatBottom('smooth'));
+        return () => window.cancelAnimationFrame(raf);
+      }
+      setShowScrollBottomBtn(true);
+      setUnseenBelowCount((c) => c + added);
+      return;
+    }
+
+    prevMsgCountRef.current = selectedMessages.length;
+  }, [
+    lastThreadMsg?.direction,
+    lastThreadMsgId,
+    scrollToChatBottom,
+    selectedMessages.length,
+    selectedThreadId,
+  ]);
+
+  // Keep chat anchored to bottom when opening/closing the right side panel wraps message bubbles
+  useEffect(() => {
     const el = messagesScrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [selectedMessageKey]);
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (isPinnedToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        setShowScrollBottomBtn(false);
+      } else {
+        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 56;
+        setShowScrollBottomBtn(!nearBottom);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [messagesScrollRef, selectedThreadId]);
+
+  const openBookPanelForSelected = useCallback(
+    (target: CrmConversationItem) => {
+      if (!onCreateManualBooking) {
+        const contact =
+          target.platform === 'whatsapp'
+            ? target.senderUsername || target.senderId
+            : target.senderUsername
+              ? `@${target.senderUsername.replace(/^@+/, '')}`
+              : `ig:${target.senderId}`;
+        onBookFromCrm({
+          clientName: target.senderName,
+          contact,
+          serviceIds: target.draftServiceId
+            ? target.draftServiceId.split(',').map((s) => s.trim()).filter(Boolean)
+            : [],
+          date: target.draftDate || undefined,
+          time: target.draftTime || undefined,
+          notes: `Booked from CRM (${target.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram'}: ${contact})`,
+          fromHandoffThreadId: target.id,
+        });
+        return;
+      }
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setMobileSheetMode('book');
+      } else {
+        setDesktopRightMode((cur) => (cur === 'book' ? 'closed' : 'book'));
+      }
+    },
+    [onBookFromCrm, onCreateManualBooking],
+  );
 
   const handleSelectThread = async (item: CrmConversationItem) => {
     setSelectedId(item.id);
@@ -809,12 +1638,14 @@ export function AdminCrmTab({
             </div>
           </div>
 
-          {/* Split Workspace (Wide Chat Thread; Right Details Panel Toggleable on Desktop) */}
+          {/* Split Workspace (Wide Chat Thread; Side-by-Side Book for Client / Details Inspector) */}
           <div
             className={`grid grid-cols-1 gap-3 ${
-              desktopDetailsOpen
-                ? 'lg:grid-cols-[290px_minmax(0,1fr)_265px]'
-                : 'lg:grid-cols-[300px_minmax(0,1fr)]'
+              desktopRightMode === 'book'
+                ? 'lg:grid-cols-[255px_minmax(0,1fr)_360px]'
+                : desktopRightMode === 'details'
+                  ? 'lg:grid-cols-[275px_minmax(0,1fr)_275px]'
+                  : 'lg:grid-cols-[300px_minmax(0,1fr)]'
             }`}
           >
             {/* LEFT PANE: CLEAN 2-LINE CONVERSATIONS LIST */}
@@ -1106,12 +1937,30 @@ export function AdminCrmTab({
                             </button>
                           )}
 
+                          {canManageBookings && (
+                            <button
+                              type="button"
+                              onClick={() => openBookPanelForSelected(selected)}
+                              aria-pressed={desktopRightMode === 'book' || mobileSheetMode === 'book'}
+                              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition ${
+                                desktopRightMode === 'book' || mobileSheetMode === 'book'
+                                  ? 'border-ink bg-ink text-white'
+                                  : 'border-stone-200 bg-white text-ink hover:bg-stone-50'
+                              }`}
+                            >
+                              <CalendarPlus size={12} />
+                              <span>Book for Client</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            onClick={() => setDesktopDetailsOpen((v) => !v)}
-                            aria-pressed={desktopDetailsOpen}
+                            onClick={() =>
+                              setDesktopRightMode((cur) => (cur === 'details' ? 'closed' : 'details'))
+                            }
+                            aria-pressed={desktopRightMode === 'details'}
                             className={`hidden h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition lg:inline-flex ${
-                              desktopDetailsOpen
+                              desktopRightMode === 'details'
                                 ? 'border-ink bg-ink text-white'
                                 : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
                             }`}
@@ -1121,7 +1970,7 @@ export function AdminCrmTab({
 
                           <button
                             type="button"
-                            onClick={() => setMobileDetailsOpen(true)}
+                            onClick={() => setMobileSheetMode('details')}
                             className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-medium text-ink lg:hidden"
                           >
                             <PanelRight size={13} /> Details
@@ -1205,25 +2054,79 @@ export function AdminCrmTab({
                         </div>
                       ) : null}
 
-                      {/* Message Timeline */}
-                      <div
-                        ref={messagesScrollRef}
-                        className="flex-1 overflow-y-auto space-y-2.5 bg-stone-50/40 p-4"
-                      >
-                        {msgs.length === 0 ? (
-                          <p className="py-10 text-center text-xs text-stone-400">
-                            No messages recorded in this thread yet.
-                          </p>
-                        ) : (
-                          msgs.map((msg) => {
-                            if (msg.senderRole === 'note') {
+                      {/* Message Timeline + Floating WhatsApp/Instagram Scroll-to-Bottom Arrow */}
+                      <div className="relative flex min-h-0 flex-1 flex-col">
+                        <div
+                          ref={messagesScrollRef}
+                          onScroll={handleMessagesScroll}
+                          className="flex-1 space-y-2.5 overflow-y-auto bg-stone-50/40 p-4"
+                        >
+                          {msgs.length === 0 ? (
+                            <p className="py-10 text-center text-xs text-stone-400">
+                              No messages recorded in this thread yet.
+                            </p>
+                          ) : (
+                            msgs.map((msg) => {
+                              if (msg.senderRole === 'note') {
+                                return (
+                                  <div key={msg.id} className="flex justify-center">
+                                    <div className="max-w-[85%] space-y-0.5 rounded-lg border border-dashed border-stone-300 bg-stone-100 px-3 py-2 text-xs text-stone-800">
+                                      <div className="flex items-center gap-1.5 text-[10px] font-semibold text-stone-600">
+                                        <NotebookPen size={11} />
+                                        <span>Private Note · {msg.senderName}</span>
+                                        <span className="font-normal text-stone-400">
+                                          {formatRelativeTimeShort(msg.createdAt)}
+                                        </span>
+                                      </div>
+                                      <p
+                                        dir="auto"
+                                        style={{ unicodeBidi: 'plaintext' }}
+                                        className="whitespace-pre-wrap break-words leading-5"
+                                      >
+                                        {msg.bodyText}
+                                      </p>
+                                    </div>
+                                  </div>
+                                );
+                              }
+
+                              const isInbound = msg.direction === 'inbound';
+                              const isPhoneApp = msg.senderRole === 'phone_app';
+                              const isBot = msg.senderRole === 'bot';
                               return (
-                                <div key={msg.id} className="flex justify-center">
-                                  <div className="max-w-[85%] space-y-0.5 rounded-lg border border-dashed border-stone-300 bg-stone-100 px-3 py-2 text-xs text-stone-800">
-                                    <div className="flex items-center gap-1.5 text-[10px] font-semibold text-stone-600">
-                                      <NotebookPen size={11} />
-                                      <span>Private Note · {msg.senderName}</span>
-                                      <span className="font-normal text-stone-400">
+                                <div
+                                  key={msg.id}
+                                  className={`flex flex-col ${isInbound ? 'items-start' : 'items-end'}`}
+                                >
+                                  <div
+                                    className={`max-w-[80%] rounded-xl px-3.5 py-2 text-xs ${
+                                      isInbound
+                                        ? 'border border-stone-200 bg-white text-ink'
+                                        : isBot
+                                          ? 'border border-stone-200 bg-stone-100 text-stone-800'
+                                          : isPhoneApp
+                                            ? 'border border-stone-300 bg-stone-50 text-ink'
+                                            : 'bg-ink text-white'
+                                    }`}
+                                  >
+                                    <div
+                                      className={`mb-0.5 flex items-center gap-1.5 text-[10px] font-medium ${
+                                        isInbound || isBot || isPhoneApp
+                                          ? 'text-stone-500'
+                                          : 'text-stone-300'
+                                      }`}
+                                    >
+                                      {isPhoneApp && <ChannelBrandIcon platform={selected.platform} size={11} />}
+                                      <span>
+                                        {isInbound
+                                          ? selected.senderName
+                                          : isBot
+                                            ? 'Automated'
+                                            : isPhoneApp
+                                              ? 'Phone App'
+                                              : msg.senderName || 'Staff'}
+                                      </span>
+                                      <span className="font-normal opacity-75">
                                         {formatRelativeTimeShort(msg.createdAt)}
                                       </span>
                                     </div>
@@ -1237,59 +2140,25 @@ export function AdminCrmTab({
                                   </div>
                                 </div>
                               );
-                            }
+                            })
+                          )}
+                        </div>
 
-                            const isInbound = msg.direction === 'inbound';
-                            const isPhoneApp = msg.senderRole === 'phone_app';
-                            const isBot = msg.senderRole === 'bot';
-                            return (
-                              <div
-                                key={msg.id}
-                                className={`flex flex-col ${isInbound ? 'items-start' : 'items-end'}`}
-                              >
-                                <div
-                                  className={`max-w-[80%] rounded-xl px-3.5 py-2 text-xs ${
-                                    isInbound
-                                      ? 'border border-stone-200 bg-white text-ink'
-                                      : isBot
-                                        ? 'border border-stone-200 bg-stone-100 text-stone-800'
-                                        : isPhoneApp
-                                          ? 'border border-stone-300 bg-stone-50 text-ink'
-                                          : 'bg-ink text-white'
-                                  }`}
-                                >
-                                  <div
-                                    className={`mb-0.5 flex items-center gap-1.5 text-[10px] font-medium ${
-                                      isInbound || isBot || isPhoneApp
-                                        ? 'text-stone-500'
-                                        : 'text-stone-300'
-                                    }`}
-                                  >
-                                    {isPhoneApp && <ChannelBrandIcon platform={selected.platform} size={11} />}
-                                    <span>
-                                      {isInbound
-                                        ? selected.senderName
-                                        : isBot
-                                          ? 'Automated'
-                                          : isPhoneApp
-                                            ? 'Phone App'
-                                            : msg.senderName || 'Staff'}
-                                    </span>
-                                    <span className="font-normal opacity-75">
-                                      {formatRelativeTimeShort(msg.createdAt)}
-                                    </span>
-                                  </div>
-                                  <p
-                                    dir="auto"
-                                    style={{ unicodeBidi: 'plaintext' }}
-                                    className="whitespace-pre-wrap break-words leading-5"
-                                  >
-                                    {msg.bodyText}
-                                  </p>
-                                </div>
-                              </div>
-                            );
-                          })
+                        {showScrollBottomBtn && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToChatBottom('smooth')}
+                            aria-label="Scroll to latest messages"
+                            title="Jump to latest messages"
+                            className="absolute bottom-3 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-stone-200 bg-white text-ink shadow-md transition hover:bg-stone-50 active:scale-95"
+                          >
+                            <ChevronDown size={18} />
+                            {unseenBelowCount > 0 && (
+                              <span className="absolute -right-1 -top-1.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white tabular-nums">
+                                {unseenBelowCount > 99 ? '99+' : unseenBelowCount}
+                              </span>
+                            )}
+                          </button>
                         )}
                       </div>
 
@@ -1423,273 +2292,344 @@ export function AdminCrmTab({
               )}
             </div>
 
-            {/* RIGHT PANE: COLLAPSIBLE DETAILS INSPECTOR */}
+            {/* MOBILE SHEET BACKDROP */}
+            {mobileSheetMode !== 'closed' && (
+              <div
+                className="fixed inset-0 z-40 bg-black/35 lg:hidden"
+                onClick={() => setMobileSheetMode('closed')}
+              />
+            )}
+
+            {/* RIGHT PANE: SIDE-BY-SIDE BOOK FOR CLIENT / DETAILS INSPECTOR */}
             <aside
               className={`${
-                mobileDetailsOpen
-                  ? 'fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 max-h-[80dvh] shadow-2xl block'
-                  : desktopDetailsOpen
+                mobileSheetMode !== 'closed'
+                  ? 'fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 block max-h-[84dvh] shadow-2xl'
+                  : desktopRightMode !== 'closed'
                     ? 'hidden lg:block lg:max-h-[680px]'
                     : 'hidden'
-              } surface-card p-4 space-y-4 overflow-y-auto`}
+              } surface-card space-y-3.5 overflow-y-auto p-4`}
             >
-              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                  Details
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileDetailsOpen(false);
-                    setDesktopDetailsOpen(false);
-                  }}
-                  className="grid h-7 w-7 place-items-center rounded-md border border-stone-200 text-stone-600 hover:bg-stone-50 hover:text-ink"
-                  aria-label="Close details"
-                >
-                  <X size={13} />
-                </button>
-              </div>
+              {(() => {
+                const activeRightMode: 'details' | 'book' =
+                  mobileSheetMode !== 'closed'
+                    ? mobileSheetMode === 'book' && canManageBookings && onCreateManualBooking
+                      ? 'book'
+                      : 'details'
+                    : desktopRightMode === 'book' && canManageBookings && onCreateManualBooking
+                      ? 'book'
+                      : 'details';
 
-              {!selected ? (
-                <p className="py-6 text-center text-xs text-stone-400">
-                  Select a conversation to view details.
-                </p>
-              ) : (
-                <>
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <ChannelBrandIcon platform={selected.platform} size={15} />
-                      <p
-                        dir="auto"
-                        style={{ unicodeBidi: 'plaintext' }}
-                        className="truncate text-sm font-semibold text-ink"
-                      >
-                        {selected.senderName}
-                      </p>
-                    </div>
-                    <p className="text-xs text-stone-500">
-                      {selected.platform === 'whatsapp'
-                        ? selected.senderUsername || selected.senderId
-                        : selected.senderUsername
-                          ? `@${selected.senderUsername.replace(/^@+/, '')}`
-                          : selected.senderId}
-                    </p>
-                    <p className="pt-0.5 text-[11px] text-stone-500">
-                      Stage: <span className="font-medium text-ink">{selected.journeyStageLabel}</span>
-                    </p>
-                  </div>
+                const setRightMode = (mode: 'details' | 'book') => {
+                  if (mobileSheetMode !== 'closed') {
+                    setMobileSheetMode(mode);
+                  } else {
+                    setDesktopRightMode(mode);
+                  }
+                };
 
-                  {/* Staff Assignment */}
-                  <div className="space-y-1.5 border-t border-stone-100 pt-3">
-                    <label className="flex items-center gap-1.5 text-[11px] font-medium text-stone-600">
-                      <UserCheck size={12} /> Assigned staff
-                    </label>
-                    <select
-                      value={selected.assignedTeamMemberId}
-                      onChange={(e) =>
-                        void handleAssignPatch(selected.id, { assignedTeamMemberId: e.target.value })
-                      }
-                      className="h-9 w-full rounded-lg border border-stone-200 bg-stone-50 px-2.5 text-xs text-ink"
-                    >
-                      <option value="">Unassigned</option>
-                      {activeStaffOptions.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.displayName} ({m.roleName})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                const closeRightPane = () => {
+                  setMobileSheetMode('closed');
+                  setDesktopRightMode('closed');
+                };
 
-                  {/* Labels / Tags */}
-                  <div className="space-y-2 border-t border-stone-100 pt-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-[11px] font-medium text-stone-600">
-                        <Tag size={12} /> Labels
-                      </span>
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2 border-b border-stone-100 pb-2">
+                      {canManageBookings && onCreateManualBooking ? (
+                        <div className="inline-flex rounded-lg border border-stone-200 bg-stone-100 p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setRightMode('book')}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                              activeRightMode === 'book'
+                                ? 'bg-white text-ink shadow-xs'
+                                : 'text-stone-600 hover:text-ink'
+                            }`}
+                          >
+                            <CalendarPlus size={12} /> Book for Client
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRightMode('details')}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                              activeRightMode === 'details'
+                                ? 'bg-white text-ink shadow-xs'
+                                : 'text-stone-600 hover:text-ink'
+                            }`}
+                          >
+                            <PanelRight size={12} /> Details
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                          Details
+                        </span>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setShowLabelPicker((v) => !v)}
-                        className="text-[11px] font-medium text-stone-600 hover:text-ink"
+                        onClick={closeRightPane}
+                        className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-stone-200 text-stone-600 hover:bg-stone-50 hover:text-ink"
+                        aria-label="Close side panel"
                       >
-                        {showLabelPicker ? 'Done' : '+ Add label'}
+                        <X size={13} />
                       </button>
                     </div>
 
-                    {selected.crmTags.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {selected.crmTags.map((t) => (
-                          <span
-                            key={t}
-                            className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-[11px] font-medium text-stone-700"
-                          >
-                            {t}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleAssignPatch(selected.id, {
-                                  tags: selected.crmTags.filter((x) => x !== t),
-                                })
-                              }
-                              aria-label={`Remove label ${t}`}
-                              className="text-stone-400 hover:text-ink"
-                            >
-                              <X size={10} />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    ) : !showLabelPicker ? (
-                      <p className="text-[11px] text-stone-400">No labels added.</p>
-                    ) : null}
-
-                    {showLabelPicker && (
-                      <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          {PRESET_CRM_TAGS.filter((t) => !selected.crmTags.includes(t)).map((preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() =>
-                                void handleAssignPatch(selected.id, {
-                                  tags: [...selected.crmTags, preset],
-                                })
-                              }
-                              className="rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[10.5px] font-medium text-stone-700 hover:border-ink hover:text-ink"
-                            >
-                              + {preset}
-                            </button>
-                          ))}
-                        </div>
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const val = customTagInput.trim();
-                            if (!val) return;
-                            setCustomTagInput('');
-                            void handleAssignPatch(selected.id, {
-                              tags: [...selected.crmTags, val],
-                            });
-                          }}
-                          className="flex gap-1"
-                        >
-                          <input
-                            value={customTagInput}
-                            onChange={(e) => setCustomTagInput(e.target.value)}
-                            placeholder="Custom label…"
-                            maxLength={28}
-                            className="h-8 min-w-0 flex-1 rounded-md border border-stone-200 bg-white px-2.5 text-[11px] text-ink"
-                          />
-                          <button
-                            type="submit"
-                            disabled={!customTagInput.trim()}
-                            className="h-8 rounded-md bg-ink px-2.5 text-[11px] font-semibold text-white disabled:opacity-40"
-                          >
-                            Add
-                          </button>
-                        </form>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Linked Booking Summary */}
-                  <div className="space-y-2.5 border-t border-stone-100 pt-3">
-                    <p className="text-[11px] font-medium text-stone-600">Booking</p>
-
-                    {selected.linkedBooking ? (
-                      <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-3 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold text-ink">
-                            {selected.linkedBooking.serviceSummary}
-                          </span>
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-medium capitalize text-stone-700">
-                            <span
-                              className={`h-[5px] w-[5px] rounded-full ${bookingStatusDotClass(
-                                selected.linkedBooking.bookingStatus,
-                              )}`}
-                            />
-                            {selected.linkedBooking.bookingStatus.replace('_', ' ')}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-stone-600 tabular-nums">
-                          {selected.linkedBooking.bookingDate} · {selected.linkedBooking.startTime}–{selected.linkedBooking.endTime}
-                          {selected.linkedBooking.branchName ? ` · ${selected.linkedBooking.branchName}` : ''}
-                        </p>
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-medium text-ink tabular-nums">
-                            {formatCurrency(selected.linkedBooking.totalPrice, selected.linkedBooking.currency)}
-                          </span>
-                          <span className="text-stone-500 capitalize">
-                            Deposit: {selected.linkedBooking.depositStatus.replace('_', ' ')}
-                          </span>
-                        </div>
-
-                        {selected.linkedBooking.bookingStatus === 'pending' && canManageBookings && (
-                          <button
-                            type="button"
-                            disabled={confirmingBookingId === selected.linkedBooking.id}
-                            onClick={async (e) => {
-                              triggerParticleBurst(e.currentTarget, { color: '#10b981' });
-                              setConfirmingBookingId(selected.linkedBooking!.id);
-                              try {
-                                await onMutateBooking(selected.linkedBooking!.id, 'confirm');
-                                await loadInbox({ silent: true });
-                              } finally {
-                                setConfirmingBookingId('');
-                              }
-                            }}
-                            className="w-full rounded-lg bg-ink py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
-                          >
-                            {confirmingBookingId === selected.linkedBooking.id
-                              ? 'Confirming…'
-                              : 'Confirm & Send QR'}
-                          </button>
-                        )}
-
-                        {selected.linkedBooking.qrToken && (
-                          <a
-                            href={`/check-in/${encodeURIComponent(selected.linkedBooking.qrToken)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white py-1.5 text-[11px] font-medium text-ink hover:bg-stone-50"
-                          >
-                            <ExternalLink size={11} /> View QR Pass
-                          </a>
-                        )}
-                      </div>
+                    {!selected ? (
+                      <p className="py-6 text-center text-xs text-stone-400">
+                        Select a conversation first.
+                      </p>
+                    ) : activeRightMode === 'book' && canManageBookings && onCreateManualBooking ? (
+                      <CrmInlineBookingPanel
+                        key={selected.id}
+                        conversation={selected}
+                        provider={provider}
+                        services={services}
+                        offers={offers}
+                        teamMembers={teamMembers}
+                        windowExpired={describeWindowCountdown(selected.windowExpiresAt, selected.platform).expired}
+                        onCreateManualBooking={onCreateManualBooking}
+                        onBookingCreated={async (res) => {
+                          const targetConvoId = selected.id;
+                          setSelectedId(targetConvoId);
+                          if (pipelineTab !== 'all') {
+                            const nextBucket: CrmPipelineTab =
+                              res.booking?.bookingStatus === 'pending' ? 'pending' : 'booked';
+                            setPipelineTab(nextBucket);
+                          }
+                          await loadInbox({ silent: true });
+                          window.requestAnimationFrame(() => scrollToChatBottom('smooth'));
+                        }}
+                        onClose={closeRightPane}
+                      />
                     ) : (
-                      <p className="text-[11px] text-stone-400">No linked booking yet.</p>
-                    )}
-
-                    {canManageBookings && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const contact =
-                            selected.platform === 'whatsapp'
+                      <>
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <ChannelBrandIcon platform={selected.platform} size={15} />
+                            <p
+                              dir="auto"
+                              style={{ unicodeBidi: 'plaintext' }}
+                              className="truncate text-sm font-semibold text-ink"
+                            >
+                              {selected.senderName}
+                            </p>
+                          </div>
+                          <p className="text-xs text-stone-500">
+                            {selected.platform === 'whatsapp'
                               ? selected.senderUsername || selected.senderId
                               : selected.senderUsername
                                 ? `@${selected.senderUsername.replace(/^@+/, '')}`
-                                : `ig:${selected.senderId}`;
-                          onBookFromCrm({
-                            clientName: selected.senderName,
-                            contact,
-                            serviceIds: selected.draftServiceId
-                              ? selected.draftServiceId.split(',').map((s) => s.trim()).filter(Boolean)
-                              : [],
-                            date: selected.draftDate || undefined,
-                            time: selected.draftTime || undefined,
-                            notes: `Booked from CRM (${selected.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram'}: ${contact})`,
-                            fromHandoffThreadId: selected.id,
-                          });
-                        }}
-                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-stone-800"
-                      >
-                        <CalendarPlus size={13} /> Book for Client
-                      </button>
+                                : selected.senderId}
+                          </p>
+                          <p className="pt-0.5 text-[11px] text-stone-500">
+                            Stage: <span className="font-medium text-ink">{selected.journeyStageLabel}</span>
+                          </p>
+                        </div>
+
+                        {/* Staff Assignment */}
+                        <div className="space-y-1.5 border-t border-stone-100 pt-3">
+                          <label className="flex items-center gap-1.5 text-[11px] font-medium text-stone-600">
+                            <UserCheck size={12} /> Assigned staff
+                          </label>
+                          <select
+                            value={selected.assignedTeamMemberId}
+                            onChange={(e) =>
+                              void handleAssignPatch(selected.id, { assignedTeamMemberId: e.target.value })
+                            }
+                            className="h-9 w-full rounded-lg border border-stone-200 bg-stone-50 px-2.5 text-xs text-ink"
+                          >
+                            <option value="">Unassigned</option>
+                            {activeStaffOptions.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.displayName} ({m.roleName})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Labels / Tags */}
+                        <div className="space-y-2 border-t border-stone-100 pt-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-[11px] font-medium text-stone-600">
+                              <Tag size={12} /> Labels
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowLabelPicker((v) => !v)}
+                              className="text-[11px] font-medium text-stone-600 hover:text-ink"
+                            >
+                              {showLabelPicker ? 'Done' : '+ Add label'}
+                            </button>
+                          </div>
+
+                          {selected.crmTags.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {selected.crmTags.map((t) => (
+                                <span
+                                  key={t}
+                                  className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-[11px] font-medium text-stone-700"
+                                >
+                                  {t}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleAssignPatch(selected.id, {
+                                        tags: selected.crmTags.filter((x) => x !== t),
+                                      })
+                                    }
+                                    aria-label={`Remove label ${t}`}
+                                    className="text-stone-400 hover:text-ink"
+                                  >
+                                    <X size={10} />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          ) : !showLabelPicker ? (
+                            <p className="text-[11px] text-stone-400">No labels added.</p>
+                          ) : null}
+
+                          {showLabelPicker && (
+                            <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-2.5">
+                              <div className="flex flex-wrap gap-1">
+                                {PRESET_CRM_TAGS.filter((t) => !selected.crmTags.includes(t)).map((preset) => (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() =>
+                                      void handleAssignPatch(selected.id, {
+                                        tags: [...selected.crmTags, preset],
+                                      })
+                                    }
+                                    className="rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[10.5px] font-medium text-stone-700 hover:border-ink hover:text-ink"
+                                  >
+                                    + {preset}
+                                  </button>
+                                ))}
+                              </div>
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const val = customTagInput.trim();
+                                  if (!val) return;
+                                  setCustomTagInput('');
+                                  void handleAssignPatch(selected.id, {
+                                    tags: [...selected.crmTags, val],
+                                  });
+                                }}
+                                className="flex gap-1"
+                              >
+                                <input
+                                  value={customTagInput}
+                                  onChange={(e) => setCustomTagInput(e.target.value)}
+                                  placeholder="Custom label…"
+                                  maxLength={28}
+                                  className="h-8 min-w-0 flex-1 rounded-md border border-stone-200 bg-white px-2.5 text-[11px] text-ink"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={!customTagInput.trim()}
+                                  className="h-8 rounded-md bg-ink px-2.5 text-[11px] font-semibold text-white disabled:opacity-40"
+                                >
+                                  Add
+                                </button>
+                              </form>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Linked Booking Summary */}
+                        <div className="space-y-2.5 border-t border-stone-100 pt-3">
+                          <p className="text-[11px] font-medium text-stone-600">Booking</p>
+
+                          {selected.linkedBooking ? (
+                            <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-3 text-xs">
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-semibold text-ink">
+                                  {selected.linkedBooking.serviceSummary}
+                                </span>
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-medium capitalize text-stone-700">
+                                  <span
+                                    className={`h-[5px] w-[5px] rounded-full ${bookingStatusDotClass(
+                                      selected.linkedBooking.bookingStatus,
+                                    )}`}
+                                  />
+                                  {selected.linkedBooking.bookingStatus.replace('_', ' ')}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-stone-600 tabular-nums">
+                                {selected.linkedBooking.bookingDate} · {selected.linkedBooking.startTime}–{selected.linkedBooking.endTime}
+                                {selected.linkedBooking.branchName ? ` · ${selected.linkedBooking.branchName}` : ''}
+                              </p>
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-medium text-ink tabular-nums">
+                                  {formatCurrency(selected.linkedBooking.totalPrice, selected.linkedBooking.currency)}
+                                </span>
+                                <span className="text-stone-500 capitalize">
+                                  Deposit: {selected.linkedBooking.depositStatus.replace('_', ' ')}
+                                </span>
+                              </div>
+
+                              {selected.linkedBooking.bookingStatus === 'pending' && canManageBookings && (
+                                <button
+                                  type="button"
+                                  disabled={confirmingBookingId === selected.linkedBooking.id}
+                                  onClick={async (e) => {
+                                    triggerParticleBurst(e.currentTarget, { color: '#10b981' });
+                                    setConfirmingBookingId(selected.linkedBooking!.id);
+                                    try {
+                                      await onMutateBooking(selected.linkedBooking!.id, 'confirm');
+                                      await loadInbox({ silent: true });
+                                    } finally {
+                                      setConfirmingBookingId('');
+                                    }
+                                  }}
+                                  className="w-full rounded-lg bg-ink py-1.5 text-[11px] font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+                                >
+                                  {confirmingBookingId === selected.linkedBooking.id
+                                    ? 'Confirming…'
+                                    : 'Confirm & Send QR'}
+                                </button>
+                              )}
+
+                              {selected.linkedBooking.qrToken && (
+                                <a
+                                  href={`/check-in/${encodeURIComponent(selected.linkedBooking.qrToken)}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white py-1.5 text-[11px] font-medium text-ink hover:bg-stone-50"
+                                >
+                                  <ExternalLink size={11} /> View QR Pass
+                                </a>
+                              )}
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-stone-400">No linked booking yet.</p>
+                          )}
+
+                          {canManageBookings && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onCreateManualBooking) {
+                                  setRightMode('book');
+                                } else {
+                                  openBookPanelForSelected(selected);
+                                }
+                              }}
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-stone-800"
+                            >
+                              <CalendarPlus size={13} /> Book for Client
+                            </button>
+                          )}
+                        </div>
+                      </>
                     )}
-                  </div>
-                </>
-              )}
+                  </>
+                );
+              })()}
             </aside>
           </div>
         </div>

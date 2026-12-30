@@ -220,6 +220,16 @@ const db = {
               const match = connections.find((c) => c.store_slug === params[0] && Boolean(c.zernio_profile_id));
               return match ? { zernio_profile_id: match.zernio_profile_id } : null;
             }
+            if (norm.includes('FROM zernio_connections WHERE store_slug = ? AND zernio_account_id = ?')) {
+              return (
+                connections.find(
+                  (c) =>
+                    c.store_slug === params[0] &&
+                    c.zernio_account_id === params[1] &&
+                    (!norm.includes("status = 'connected'") || c.status === 'connected'),
+                ) ?? null
+              );
+            }
             if (norm.includes('FROM zernio_connections WHERE store_slug = ?')) {
               const filterPlat =
                 (norm.includes('AND platform = ?') || norm.includes("COALESCE(NULLIF(platform, ''), 'instagram') = ?")) &&
@@ -2593,4 +2603,92 @@ assert.equal(waVoiceOut.length, 1);
 assert.equal(waVoiceOut[0].payload.buttons?.length, 3);
 assert.equal(dmMessages.some((m) => m.sender_id === '201299990001' && String(m.body_text).includes('Voice note')), true);
 console.log('[PASS] 39. WhatsApp voice-note greeting trigger & CRM audio transcription label verified');
+
+// Check 40: Manual booking created from inside CRM client chat auto-sends Confirmation + QR Pass within 24h window and skips outside 24h
+const voiceConvo = conversations.find((c) => c.sender_id === '201299990001');
+assert.ok(voiceConvo);
+const crmAutoDispatched = [];
+const ownerAuthForManual = {
+  clerkUserId: 'usr_owner_verify',
+  email: providers[0].email,
+  provider: providers[0],
+  authSource: 'clerk',
+  accessType: 'owner',
+  teamMember: null,
+  roleName: 'Owner',
+  permissions: ['view_schedule', 'manage_bookings'],
+};
+const manualInside24hRes = await handleAdminCreateManualBookingRoute(
+  new Request('https://www.zahya.tech/api/admin/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientName: 'Salma',
+      clientWhatsapp: '201299990001',
+      serviceIds: [services[0].id],
+      bookingDate: '2027-01-05',
+      startTime: '13:00',
+      bookingStatus: 'confirmed',
+      depositStatus: 'verified',
+      generateQr: true,
+      conversationId: voiceConvo.id,
+    }),
+  }),
+  { DB: db, ZERNIO_API_KEY: 'k_verify' },
+  ownerAuthForManual,
+  'https://www.zahya.tech',
+  async () => {},
+  {
+    nowIso: '2026-12-30T11:30:00.000Z',
+    sendStructuredReply: async (threadId, accountId, payload) => {
+      crmAutoDispatched.push({ threadId, accountId, payload });
+      return {
+        ok: true,
+        externalMessageId: 'wamid_verify_crm_auto_1',
+        externalMessageIds: ['wamid_verify_crm_auto_1'],
+        sentCount: 1,
+      };
+    },
+  },
+);
+assert.equal(manualInside24hRes.status, 201);
+const manualInside24hBody = await manualInside24hRes.json();
+assert.equal(manualInside24hBody.dmNotification?.sent, true);
+assert.equal(manualInside24hBody.dmNotification?.kind, 'qr_confirmed');
+assert.equal(crmAutoDispatched.length, 1);
+assert.equal(crmAutoDispatched[0].payload.buttons?.[0]?.url, manualInside24hBody.checkInUrl);
+
+// Verify outside 24h (>24h later) skips external Zernio send cleanly with reason='window_expired'
+const manualOutside24hRes = await handleAdminCreateManualBookingRoute(
+  new Request('https://www.zahya.tech/api/admin/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientName: 'Salma',
+      clientWhatsapp: '201299990001',
+      serviceIds: [services[0].id],
+      bookingDate: '2027-01-06',
+      startTime: '15:00',
+      bookingStatus: 'confirmed',
+      generateQr: true,
+      conversationId: voiceConvo.id,
+    }),
+  }),
+  { DB: db, ZERNIO_API_KEY: 'k_verify' },
+  ownerAuthForManual,
+  'https://www.zahya.tech',
+  async () => {},
+  {
+    nowIso: '2027-01-02T12:00:00.000Z',
+    sendStructuredReply: async () => {
+      throw new Error('Must not dispatch outside 24h window');
+    },
+  },
+);
+assert.equal(manualOutside24hRes.status, 201);
+const manualOutside24hBody = await manualOutside24hRes.json();
+assert.equal(manualOutside24hBody.dmNotification?.linked, true);
+assert.equal(manualOutside24hBody.dmNotification?.sent, false);
+assert.equal(manualOutside24hBody.dmNotification?.reason, 'window_expired');
+console.log('[PASS] 40. CRM manual booking links thread & auto-dispatches Confirmation + QR inside 24h window (and skips outside 24h)');
 

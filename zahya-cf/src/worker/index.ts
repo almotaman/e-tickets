@@ -27,11 +27,14 @@ import {
   handleMerchantZernioRoutes,
   handleZernioWebhook,
   loadDmHandoffsForStore,
+  normalizeZernioPlatform,
+  sendCrmManualBookingNotification,
   sendInstagramBookingSubmittedAckIfLinked,
   sendInstagramQrPassOnConfirmIfLinked,
+  type CrmManualBookingNotifyResult,
 } from './zernio.ts';
 import { verifyIgBookingContextToken } from './igLinkToken.ts';
-import { processDueGreetingFollowups } from './dmBookingBot.ts';
+import { processDueGreetingFollowups, type DmConversationRow } from './dmBookingBot.ts';
 import { encodeQrCheckInPngBytes, encodeServicePlaceholderPngBytes } from './qrPng.ts';
 import {
   mapBookingRow,
@@ -1714,10 +1717,14 @@ export default {
 
 export async function handleAdminCreateManualBookingRoute(
   request: Request,
-  env: { DB: D1Database },
+  env: { DB: D1Database; ZERNIO_API_KEY?: string },
   auth: Awaited<ReturnType<typeof resolveAuthedProviderFromRequest>>,
   origin: string,
   bumpSync: (db: D1Database, providerId: string) => Promise<void> = bumpSyncVersion,
+  testHooks?: {
+    nowIso?: string;
+    sendStructuredReply?: Parameters<typeof sendCrmManualBookingNotification>[1]['sendStructuredReply'];
+  },
 ): Promise<Response> {
   if (!auth.provider || auth.accessType === 'none') {
     return json({ error: 'Unauthorized' }, 401);
@@ -1730,7 +1737,8 @@ export async function handleAdminCreateManualBookingRoute(
   const body = await readJsonBody(request);
   const clientName = String(body.clientName ?? '').trim().slice(0, 100);
   const rawContact = String(body.clientWhatsapp ?? body.igUsername ?? '').trim();
-  const clientWhatsapp = rawContact.slice(0, 64);
+  let clientWhatsapp = rawContact.slice(0, 64);
+  const conversationId = String(body.conversationId ?? body.fromHandoffThreadId ?? '').trim().slice(0, 160);
   const rawServiceIds = body.serviceIds ?? body.serviceId;
   const bookingDate = String(body.bookingDate ?? '').trim();
   const startTime = String(body.startTime ?? '').trim();
@@ -1947,12 +1955,39 @@ export async function handleAdminCreateManualBookingRoute(
     ? `qr_${crypto.randomUUID().replace(/-/g, '')}`
     : `noqr_${crypto.randomUUID().replace(/-/g, '')}`;
   const qrStatus = generateQr ? 'active' : 'disabled';
-  const createdAt = new Date().toISOString();
+  const createdAt = (testHooks?.nowIso || '').trim() || new Date().toISOString();
   const finalNotes =
     notes ||
     (allowConflictOverride && conflicts.length > 0
       ? 'Manual booking by staff (slot conflict override)'
       : 'Manual booking by staff');
+
+  let linkedConvo: DmConversationRow | null = null;
+  let linkedIgSenderId = '';
+  let linkedIgUsername = '';
+  let linkedSourceChannel = 'direct';
+  if (conversationId) {
+    linkedConvo = await env.DB.prepare(
+      'SELECT * FROM dm_conversations WHERE id = ? AND store_slug = ? LIMIT 1',
+    )
+      .bind(conversationId, authedProvider.slug)
+      .first<DmConversationRow>();
+    if (linkedConvo) {
+      linkedIgSenderId = (linkedConvo.sender_id || '').trim();
+      linkedIgUsername = (linkedConvo.sender_username || '').trim();
+      const convoPlatform = normalizeZernioPlatform(linkedConvo.platform);
+      linkedSourceChannel = convoPlatform === 'whatsapp' ? 'wa_dm' : 'ig_dm';
+      if (!clientWhatsapp) {
+        clientWhatsapp = (
+          convoPlatform === 'whatsapp'
+            ? linkedIgUsername || linkedIgSenderId
+            : linkedIgUsername
+              ? `@${linkedIgUsername.replace(/^@+/, '')}`
+              : ''
+        ).slice(0, 64);
+      }
+    }
+  }
 
   await env.DB.prepare(
     `INSERT INTO bookings (
@@ -1960,8 +1995,9 @@ export async function handleAdminCreateManualBookingRoute(
       client_name, client_whatsapp, booking_date, start_time, end_time,
       location_mode, client_address, branch_id, branch_name, branch_address, total_price, deposit_required, currency,
       receipt_url, deposit_status, booking_status, qr_token, qr_status, notes,
+      ig_sender_id, ig_username, source_channel,
       staff_member_id, staff_member_name, staff_assignment_mode, created_at
-    ) VALUES (?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       bookingId,
@@ -1987,6 +2023,9 @@ export async function handleAdminCreateManualBookingRoute(
       qrToken,
       qrStatus,
       finalNotes,
+      linkedIgSenderId,
+      linkedIgUsername,
+      linkedSourceChannel,
       assignedStaffId,
       assignedStaffName,
       staffAssignmentMode,
@@ -1994,17 +2033,41 @@ export async function handleAdminCreateManualBookingRoute(
     )
     .run();
 
-  await bumpSync(env.DB, provider.id);
-
   const inserted = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? LIMIT 1')
     .bind(bookingId)
     .first<BookingRow>();
+
+  let dmNotification: CrmManualBookingNotifyResult | undefined;
+  if (conversationId && inserted) {
+    dmNotification = await sendCrmManualBookingNotification(env.DB, {
+      apiKey: env.ZERNIO_API_KEY,
+      provider: {
+        id: authedProvider.id,
+        slug: authedProvider.slug,
+        name: authedProvider.name,
+        require_deposit_receipt: authedProvider.require_deposit_receipt,
+      },
+      conversationId,
+      booking: inserted,
+      generateQr,
+      origin,
+      nowIso: testHooks?.nowIso,
+      sendStructuredReply: testHooks?.sendStructuredReply,
+    }).catch(() => ({
+      linked: Boolean(linkedConvo),
+      sent: false,
+      reason: 'unexpected_error',
+    }));
+  }
+
+  await bumpSync(env.DB, provider.id);
 
   return json(
     {
       booking: inserted ? mapBookingRow(inserted) : null,
       checkInUrl: generateQr ? `${origin}/check-in/${qrToken}` : '',
       overrodeConflict: allowConflictOverride && conflicts.length > 0,
+      ...(dmNotification ? { dmNotification } : {}),
     },
     201,
   );

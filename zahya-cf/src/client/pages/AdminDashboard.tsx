@@ -631,6 +631,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
         conflicts?: ManualBookingConflict[];
         booking?: Booking;
         checkInUrl?: string;
+        dmNotification?: ManualBookingResult['dmNotification'];
       };
       if (!res.ok) {
         return {
@@ -640,13 +641,23 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
           conflicts: data.conflicts ?? [],
         };
       }
-      setNotice('Booking added!');
+      if (data.dmNotification?.sent) {
+        const chName = data.dmNotification.platform === 'whatsapp' ? 'WhatsApp' : 'Instagram';
+        setNotice(
+          data.dmNotification.kind === 'qr_confirmed'
+            ? `Booking added & QR Pass sent on ${chName}!`
+            : `Booking added & confirmation notice sent on ${chName}!`,
+        );
+      } else {
+        setNotice('Booking added!');
+      }
       broadcastLiveChange();
       await load({ silent: true });
       return {
         ok: true,
         booking: data.booking,
         checkInUrl: data.checkInUrl || '',
+        dmNotification: data.dmNotification,
       };
     } catch (err) {
       return {
@@ -1046,6 +1057,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               }
               adminFetch={adminFetch}
               onMutateBooking={mutateBooking}
+              onCreateManualBooking={createManualBooking}
               onBookFromCrm={(prefill) => {
                 setExternalManualPrefill({ ...prefill, nonce: Date.now() });
                 switchAdminTab('bookings');
