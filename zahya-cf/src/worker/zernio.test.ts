@@ -11191,6 +11191,205 @@ test('POST /api/admin/bookings with CRM conversationId links booking and auto-se
   assert.equal(updatedConvo2?.last_booking_id, bodyExpired.booking.id);
 });
 
+test('QR confirmation message includes Google Maps location button on Instagram (2 stacked URL buttons) and WhatsApp (2 consecutive cta_url buttons), and omits it for home visits', async () => {
+  const storeWithMaps: ProviderRow = {
+    ...SAMPLE_SALON,
+    id: 'prv_maps_qr_1',
+    slug: 'atelier-maps',
+    name: 'Atelier Maps',
+    studio_address: '54 Shehab St, Mohandessin',
+    studio_maps_url: 'https://maps.app.goo.gl/atelierMapsPin',
+    plan_tier: 'pro',
+    pro_expires_at: '2027-06-01T00:00:00.000Z',
+  };
+  const { db, conversations, messageTemplates } = createInMemoryZernioDb({
+    providers: [storeWithMaps],
+    services: [{ ...HAIR_SERVICE, id: 'svc_maps_1', provider_id: storeWithMaps.id }],
+    connections: [
+      {
+        id: 'zc_ig_maps',
+        store_slug: storeWithMaps.slug,
+        platform: 'instagram',
+        zernio_profile_id: 'prf_maps',
+        zernio_account_id: 'acc_ig_maps',
+        ig_handle: '@atelier.maps',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+      {
+        id: 'zc_wa_maps',
+        store_slug: storeWithMaps.slug,
+        platform: 'whatsapp',
+        zernio_profile_id: 'prf_maps',
+        zernio_account_id: 'acc_wa_maps',
+        ig_handle: '+201286667988',
+        status: 'connected',
+        connected_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  // Custom Arabic Maps button label
+  messageTemplates.push({
+    store_slug: storeWithMaps.slug,
+    template_key: 'btn_open_location',
+    lang: 'ar',
+    body_text: 'موقع الاستوديو 📍',
+    updated_at: '2026-12-30T00:00:00.000Z',
+  });
+
+  conversations.push(
+    {
+      id: 'conv_ig_maps_1',
+      store_slug: storeWithMaps.slug,
+      platform: 'instagram',
+      zernio_account_id: 'acc_ig_maps',
+      sender_id: 'ig_u_maps_1',
+      thread_id: 'thr_ig_maps_1',
+      state: 'idle',
+      draft_service_id: '',
+      draft_date: '',
+      draft_time: '',
+      handoff_paused: 0,
+      preferred_lang: 'ar',
+      sender_name: 'Huda',
+      last_message_at: '2026-12-30T10:00:00.000Z',
+      last_inbound_at: '2026-12-30T10:00:00.000Z',
+    },
+    {
+      id: 'conv_wa_maps_1',
+      store_slug: storeWithMaps.slug,
+      platform: 'whatsapp',
+      zernio_account_id: 'acc_wa_maps',
+      sender_id: '201155556666',
+      thread_id: 'thr_wa_maps_1',
+      state: 'idle',
+      draft_service_id: '',
+      draft_date: '',
+      draft_time: '',
+      handoff_paused: 0,
+      preferred_lang: 'en',
+      sender_name: 'Lara',
+      last_message_at: '2026-12-30T10:00:00.000Z',
+      last_inbound_at: '2026-12-30T10:00:00.000Z',
+    },
+  );
+
+  const originalFetch = globalThis.fetch;
+  const capturedZernioBodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const parsed = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    capturedZernioBodies.push(parsed);
+    return new Response(
+      JSON.stringify({ message: { id: `ext_maps_${capturedZernioBodies.length}` } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    // 1. Instagram confirm -> single Zernio payload with 2 URL buttons (Open QR Pass + Custom Arabic Maps button)
+    const igConfirm = await sendInstagramQrPassOnConfirmIfLinked(db, {
+      apiKey: 'test_maps_key',
+      provider: storeWithMaps,
+      booking: {
+        id: 'bk_ig_maps_1',
+        ig_sender_id: 'ig_u_maps_1',
+        client_name: 'Huda',
+        service_summary: 'Silk Press & Waves',
+        booking_date: '2027-01-05',
+        start_time: '13:00',
+        end_time: '14:00',
+        qr_token: 'qr_ig_maps_1',
+        booking_status: 'confirmed',
+        deposit_status: 'verified',
+        location_mode: 'studio',
+        branch_name: '',
+      },
+      previousBookingStatus: 'pending',
+      previousDepositStatus: 'pending_review',
+      origin: 'https://www.zahya.tech',
+    });
+    assert.equal(igConfirm.sent, true);
+    assert.equal(capturedZernioBodies.length, 1);
+    const igBtns = capturedZernioBodies[0].buttons as Array<{ type: string; title: string; url: string }>;
+    assert.equal(igBtns.length, 2);
+    assert.equal(igBtns[0].url, 'https://www.zahya.tech/check-in/qr_ig_maps_1');
+    assert.equal(igBtns[1].title, 'موقع الاستوديو 📍');
+    assert.equal(igBtns[1].url, 'https://maps.app.goo.gl/atelierMapsPin');
+
+    // 2. WhatsApp confirm -> 2 consecutive cta_url interactive messages (QR Pass button + Google Maps button)
+    capturedZernioBodies.length = 0;
+    const waConfirm = await sendInstagramQrPassOnConfirmIfLinked(db, {
+      apiKey: 'test_maps_key',
+      provider: storeWithMaps,
+      booking: {
+        id: 'bk_wa_maps_1',
+        ig_sender_id: '201155556666',
+        client_name: 'Lara',
+        service_summary: 'Silk Press & Waves',
+        booking_date: '2027-01-05',
+        start_time: '15:00',
+        end_time: '16:00',
+        qr_token: 'qr_wa_maps_1',
+        booking_status: 'confirmed',
+        deposit_status: 'verified',
+        location_mode: 'studio',
+        branch_name: '',
+      },
+      previousBookingStatus: 'pending',
+      previousDepositStatus: 'pending_review',
+      origin: 'https://www.zahya.tech',
+    });
+    assert.equal(waConfirm.sent, true);
+    assert.equal(capturedZernioBodies.length, 2);
+    const waCta1 = capturedZernioBodies[0].interactive as {
+      type: string;
+      action: { parameters: { display_text: string; url: string } };
+    };
+    const waCta2 = capturedZernioBodies[1].interactive as {
+      type: string;
+      body: { text: string };
+      action: { parameters: { display_text: string; url: string } };
+    };
+    assert.equal(waCta1.type, 'cta_url');
+    assert.equal(waCta1.action.parameters.url, 'https://www.zahya.tech/check-in/qr_wa_maps_1');
+    assert.equal(waCta2.type, 'cta_url');
+    assert.equal(waCta2.action.parameters.display_text, 'Google Maps 📍');
+    assert.equal(waCta2.action.parameters.url, 'https://maps.app.goo.gl/atelierMapsPin');
+    assert.match(waCta2.body.text, /54 Shehab St/);
+
+    // 3. Home visit -> omits studio Google Maps button (only 1 cta_url sent for QR Pass)
+    capturedZernioBodies.length = 0;
+    const waHomeConfirm = await sendInstagramQrPassOnConfirmIfLinked(db, {
+      apiKey: 'test_maps_key',
+      provider: storeWithMaps,
+      booking: {
+        id: 'bk_wa_home_1',
+        ig_sender_id: '201155556666',
+        client_name: 'Lara',
+        service_summary: 'Silk Press & Waves',
+        booking_date: '2027-01-06',
+        start_time: '15:00',
+        end_time: '16:00',
+        qr_token: 'qr_wa_home_1',
+        booking_status: 'confirmed',
+        deposit_status: 'verified',
+        location_mode: 'home',
+        branch_name: '',
+      },
+      previousBookingStatus: 'pending',
+      previousDepositStatus: 'pending_review',
+      origin: 'https://www.zahya.tech',
+    });
+    assert.equal(waHomeConfirm.sent, true);
+    assert.equal(capturedZernioBodies.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 
 

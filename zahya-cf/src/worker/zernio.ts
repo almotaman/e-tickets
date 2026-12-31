@@ -1,3 +1,4 @@
+import { resolveBookingGoogleMapsInfo } from '../shared/branches.ts';
 import {
   DM_TEMPLATE_KEYS,
   DM_TEMPLATE_SPECS,
@@ -765,16 +766,38 @@ export function buildWhatsAppZernioBodies(
   if (payload.buttons && payload.buttons.length > 0) {
     const urlBtns = payload.buttons.filter((b) => b.type === 'url' && b.url);
     const postbackBtns = payload.buttons.filter((b) => b.type !== 'url');
+    const isArabicBody = /[\u0600-\u06FF]/.test(payload.text);
     if (urlBtns.length > 0 && postbackBtns.length === 0) {
-      return [makeCtaUrlBody(payload.text, urlBtns[0].title, urlBtns[0].url!)];
+      return urlBtns.map((btn, idx) => {
+        if (idx === 0) {
+          return makeCtaUrlBody(payload.text, btn.title, btn.url!);
+        }
+        const followText =
+          btn.waFollowBody?.trim() ||
+          (isArabicBody
+            ? '📍 موقع الموعد على خرائط Google:'
+            : '📍 Studio location on Google Maps:');
+        return makeCtaUrlBody(followText, btn.title, btn.url!);
+      });
     }
     if (postbackBtns.length > 0 && urlBtns.length === 0) {
       return [makeReplyButtonsBody(payload.text, postbackBtns)];
     }
     if (urlBtns.length > 0 && postbackBtns.length > 0) {
-      const followPrompt = /[\u0600-\u06FF]/.test(payload.text) ? 'أو اختر من هنا 👇' : 'Or choose an option 👇';
+      const followPrompt = isArabicBody ? 'أو اختر من هنا 👇' : 'Or choose an option 👇';
       return [
-        makeCtaUrlBody(payload.text, urlBtns[0].title, urlBtns[0].url!),
+        ...urlBtns.map((btn, idx) =>
+          makeCtaUrlBody(
+            idx === 0
+              ? payload.text
+              : btn.waFollowBody?.trim() ||
+                  (isArabicBody
+                    ? '📍 موقع الموعد على خرائط Google:'
+                    : '📍 Studio location on Google Maps:'),
+            btn.title,
+            btn.url!,
+          ),
+        ),
         makeReplyButtonsBody(followPrompt, postbackBtns),
       ];
     }
@@ -910,7 +933,8 @@ export async function sendZernioStructuredMessage(
       bodies: Array<Record<string, unknown>>,
     ): Promise<{ lastOk: ZernioSendResult | null; failure: { status: number; data: Record<string, unknown> } | null }> => {
       let lastOk: ZernioSendResult | null = null;
-      for (const waBody of bodies) {
+      for (let idx = 0; idx < bodies.length; idx++) {
+        const waBody = bodies[idx];
         const resWa = await sendBody(waBody);
         if (resWa.ok) {
           totalSentCount += 1;
@@ -930,6 +954,42 @@ export async function sendZernioStructuredMessage(
             windowExpired: false,
           };
         } else {
+          const interactiveObj = waBody.interactive as
+            | {
+                type?: string;
+                body?: { text?: string };
+                action?: { parameters?: { url?: string } };
+              }
+            | undefined;
+          const followUrl =
+            interactiveObj?.type === 'cta_url' ? (interactiveObj.action?.parameters?.url || '').trim() : '';
+          if (idx > 0 && totalSentCount > 0 && followUrl && (resWa.status === 400 || resWa.status === 422)) {
+            const followLabel = (interactiveObj?.body?.text || '').trim();
+            const plainFollow = await sendZernioReplyDetailed(
+              apiKey,
+              conversationId,
+              accountId,
+              followLabel ? `${followLabel}\n${followUrl}` : followUrl,
+              'whatsapp',
+              { linkPreview: true },
+            );
+            if (plainFollow.ok) {
+              totalSentCount += 1;
+              if (plainFollow.externalMessageId) sentExtIds.push(plainFollow.externalMessageId);
+              lastOk = {
+                ok: true,
+                httpStatus: 200,
+                upstreamStatus: plainFollow.upstreamStatus,
+                externalMessageId: sentExtIds[0] ?? plainFollow.externalMessageId,
+                externalMessageIds: [...sentExtIds],
+                sentCount: totalSentCount,
+                error: '',
+                code: '',
+                windowExpired: false,
+              };
+              continue;
+            }
+          }
           return { lastOk: null, failure: { status: resWa.status, data: resWa.data } };
         }
       }
@@ -4334,11 +4394,66 @@ function preferArabicForStoreAndBooking(
   return /[\u0600-\u06FF]/.test(textSample) || storeArabicCustomHint;
 }
 
+async function resolveQrLocationButton(
+  db: D1Database,
+  opts: {
+    provider: Pick<ProviderRow, 'id' | 'slug' | 'name'> &
+      Partial<Pick<ProviderRow, 'studio_address' | 'studio_maps_url' | 'branches_json'>>;
+    booking: {
+      location_mode?: string | null;
+      branch_id?: string | null;
+      branch_name?: string | null;
+      branch_address?: string | null;
+    };
+    langKey: 'ar' | 'en';
+    customBtnTitle?: string;
+  },
+): Promise<{ mapsUrl: string; button: DmInteractiveButton | null }> {
+  let providerLoc = opts.provider;
+  if (
+    providerLoc.studio_maps_url === undefined &&
+    providerLoc.branches_json === undefined
+  ) {
+    const row = await db
+      .prepare(
+        'SELECT studio_address, studio_maps_url, branches_json FROM providers WHERE id = ? LIMIT 1',
+      )
+      .bind(opts.provider.id)
+      .first<Pick<ProviderRow, 'studio_address' | 'studio_maps_url' | 'branches_json'>>()
+      .catch(() => null);
+    if (row) {
+      providerLoc = { ...providerLoc, ...row };
+    }
+  }
+  const { mapsUrl, locationLabel } = resolveBookingGoogleMapsInfo(opts.booking, providerLoc);
+  if (!mapsUrl) {
+    return { mapsUrl: '', button: null };
+  }
+  const title = sliceSafeUnicode(
+    opts.customBtnTitle?.trim() || DM_TEMPLATE_SPECS.btn_open_location.defaults[opts.langKey],
+    20,
+  );
+  const waFollowBody =
+    opts.langKey === 'ar'
+      ? `📍 موقع الموعد${locationLabel ? ` — ${locationLabel}` : ''}:`
+      : `📍 Studio location${locationLabel ? ` — ${locationLabel}` : ''}:`;
+  return {
+    mapsUrl,
+    button: {
+      type: 'url',
+      title,
+      url: mapsUrl,
+      waFollowBody,
+    },
+  };
+}
+
 export async function sendInstagramBookingSubmittedAckIfLinked(
   db: D1Database,
   opts: {
     apiKey?: string;
-    provider: Pick<ProviderRow, 'id' | 'slug' | 'name' | 'require_deposit_receipt'>;
+    provider: Pick<ProviderRow, 'id' | 'slug' | 'name' | 'require_deposit_receipt'> &
+      Partial<Pick<ProviderRow, 'studio_address' | 'studio_maps_url' | 'branches_json'>>;
     booking: Pick<
       BookingRow,
       | 'id'
@@ -4352,7 +4467,8 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
       | 'qr_token'
       | 'client_name'
       | 'branch_name'
-    >;
+    > &
+      Partial<Pick<BookingRow, 'location_mode' | 'branch_id' | 'branch_address'>>;
     igContext: IgBookingTokenPayload;
     origin: string;
     sendStructuredReply?: (
@@ -4514,17 +4630,29 @@ export async function sendInstagramBookingSubmittedAckIfLinked(
     storeTemplates.btn_open_qr?.trim() || DM_TEMPLATE_SPECS.btn_open_qr.defaults[langKey],
     20,
   );
+  const locAction = !waitingApproval
+    ? await resolveQrLocationButton(db, {
+        provider,
+        booking,
+        langKey,
+        customBtnTitle: storeTemplates.btn_open_location,
+      })
+    : { mapsUrl: '', button: null };
   const payload: DmStructuredReply = waitingApproval
     ? { text: sliceSafeUnicode(ackText, 900) }
     : {
         text: sliceSafeUnicode(ackText, 640),
-        fallbackText: sliceSafeUnicode(`${ackText}\n\n🎟️ ${passUrl}`, 900),
+        fallbackText: sliceSafeUnicode(
+          `${ackText}\n\n🎟️ ${passUrl}${locAction.mapsUrl ? `\n📍 ${locAction.mapsUrl}` : ''}`,
+          900,
+        ),
         buttons: [
           {
             type: 'url',
             title: qrBtnTitle,
             url: passUrl,
           },
+          ...(locAction.button ? [locAction.button] : []),
         ],
       };
 
@@ -4585,7 +4713,8 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
   db: D1Database,
   opts: {
     apiKey?: string;
-    provider: Pick<ProviderRow, 'id' | 'slug' | 'name'>;
+    provider: Pick<ProviderRow, 'id' | 'slug' | 'name'> &
+      Partial<Pick<ProviderRow, 'studio_address' | 'studio_maps_url' | 'branches_json'>>;
     booking: Pick<
       BookingRow,
       | 'id'
@@ -4598,7 +4727,10 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
       | 'booking_status'
       | 'deposit_status'
       | 'branch_name'
-    > & { client_name?: string };
+    > &
+      Partial<Pick<BookingRow, 'location_mode' | 'branch_id' | 'branch_address'>> & {
+        client_name?: string;
+      };
     previousBookingStatus?: string;
     previousDepositStatus?: string;
     origin: string;
@@ -4685,16 +4817,26 @@ export async function sendInstagramQrPassOnConfirmIfLinked(
     storeTemplates.btn_open_qr?.trim() || DM_TEMPLATE_SPECS.btn_open_qr.defaults[langKey],
     20,
   );
+  const locAction = await resolveQrLocationButton(db, {
+    provider,
+    booking,
+    langKey,
+    customBtnTitle: storeTemplates.btn_open_location,
+  });
 
   const payload: DmStructuredReply = {
     text: sliceSafeUnicode(qrText, 640),
-    fallbackText: sliceSafeUnicode(`${qrText}\n\n🎟️ ${checkInUrl}`, 900),
+    fallbackText: sliceSafeUnicode(
+      `${qrText}\n\n🎟️ ${checkInUrl}${locAction.mapsUrl ? `\n📍 ${locAction.mapsUrl}` : ''}`,
+      900,
+    ),
     buttons: [
       {
         type: 'url',
         title: qrBtnTitle,
         url: checkInUrl,
       },
+      ...(locAction.button ? [locAction.button] : []),
     ],
   };
 
@@ -4775,7 +4917,8 @@ export async function sendCrmManualBookingNotification(
   db: D1Database,
   opts: {
     apiKey?: string;
-    provider: Pick<ProviderRow, 'id' | 'slug' | 'name' | 'require_deposit_receipt'>;
+    provider: Pick<ProviderRow, 'id' | 'slug' | 'name' | 'require_deposit_receipt'> &
+      Partial<Pick<ProviderRow, 'studio_address' | 'studio_maps_url' | 'branches_json'>>;
     conversationId: string;
     booking: Pick<
       BookingRow,
@@ -4790,7 +4933,8 @@ export async function sendCrmManualBookingNotification(
       | 'deposit_status'
       | 'deposit_required'
       | 'branch_name'
-    >;
+    > &
+      Partial<Pick<BookingRow, 'location_mode' | 'branch_id' | 'branch_address'>>;
     generateQr: boolean;
     origin: string;
     nowIso?: string;
@@ -4927,6 +5071,12 @@ export async function sendCrmManualBookingNotification(
   let payload: DmStructuredReply;
 
   if (isConfirmed) {
+    const locAction = await resolveQrLocationButton(db, {
+      provider: opts.provider,
+      booking: opts.booking,
+      langKey,
+      customBtnTitle: storeTemplates.btn_open_location,
+    });
     const rawConfirmText = hasActiveQr
       ? renderDmTemplateSafely({
           key: 'qr_confirm_dm',
@@ -4951,19 +5101,34 @@ export async function sendCrmManualBookingNotification(
           : `${rawConfirmText}\n📍 ${branchLine}`
         : rawConfirmText;
 
-    payload = hasActiveQr
-      ? {
-          text: sliceSafeUnicode(messageText, 640),
-          fallbackText: sliceSafeUnicode(`${messageText}\n\n🎟️ ${checkInUrl}`, 900),
-          buttons: [
+    const confirmButtons: DmInteractiveButton[] = [
+      ...(hasActiveQr
+        ? [
             {
-              type: 'url',
+              type: 'url' as const,
               title: qrBtnTitle,
               url: checkInUrl,
             },
-          ],
-        }
-      : { text: sliceSafeUnicode(messageText, 900) };
+          ]
+        : []),
+      ...(locAction.button ? [locAction.button] : []),
+    ];
+    const fallbackLinks = [
+      ...(hasActiveQr ? [`🎟️ ${checkInUrl}`] : []),
+      ...(locAction.mapsUrl ? [`📍 ${locAction.mapsUrl}`] : []),
+    ].join('\n');
+
+    payload =
+      confirmButtons.length > 0
+        ? {
+            text: sliceSafeUnicode(messageText, 640),
+            fallbackText: sliceSafeUnicode(
+              fallbackLinks ? `${messageText}\n\n${fallbackLinks}` : messageText,
+              900,
+            ),
+            buttons: confirmButtons,
+          }
+        : { text: sliceSafeUnicode(messageText, 900) };
   } else {
     const rawPendingText = storeTemplates.booking_submitted_dm?.trim()
       ? renderDmTemplateSafely({

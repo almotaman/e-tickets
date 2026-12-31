@@ -453,6 +453,7 @@ export type DmTemplateKey =
   | 'btn_inquiry'
   | 'btn_cancel'
   | 'btn_open_qr'
+  | 'btn_open_location'
   | 'inquiry_prompt'
   | 'complaint_prompt'
   | 'booking_submitted_dm'

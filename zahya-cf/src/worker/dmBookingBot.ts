@@ -1,3 +1,4 @@
+import { resolveBookingGoogleMapsInfo } from '../shared/branches.ts';
 import {
   buildDynamicServiceTokenValues,
   DM_TEMPLATE_SPECS,
@@ -165,6 +166,7 @@ export interface DmInteractiveButton {
   title: string;
   payload?: string;
   url?: string;
+  waFollowBody?: string;
 }
 
 export interface DmQuickReplyChip {
@@ -1899,6 +1901,7 @@ export function doesStorePreferArabicTemplates(byLang: DmTemplatesByLangMap): bo
     'btn_inquiry',
     'btn_cancel',
     'btn_open_qr',
+    'btn_open_location',
     'inquiry_prompt',
     'complaint_prompt',
     'booking_submitted_dm',
@@ -6696,6 +6699,11 @@ async function processIncomingDmBookingCore(
       const qrBtnTitle = sanitizeButtonTitle(
         buttonTemplates.btn_open_qr?.trim() || DM_TEMPLATE_SPECS.btn_open_qr.defaults[buttonLang],
       );
+      const mapsBtnTitle = sanitizeButtonTitle(
+        buttonTemplates.btn_open_location?.trim() ||
+          DM_TEMPLATE_SPECS.btn_open_location.defaults[buttonLang],
+      );
+      const reschedMaps = resolveBookingGoogleMapsInfo(existingBk, provider);
       const replyText =
         lang === 'ar'
           ? `تم تعديل موعد حجزك بنجاح ✅\n${combinedTitleSummary}\n${formatDmWeekdayDateLabel(selectedDate, 'ar', true)}\n${timeRange}${specialistLine}${isWaAlreadyConfirmed ? '' : `\nبطاقة الدخول (QR)\n${passUrl}`}`
@@ -6733,13 +6741,29 @@ async function processIncomingDmBookingCore(
               structuredReplies: [
                 {
                   text: sliceSafeUnicode(replyText, 640),
-                  fallbackText: sliceSafeUnicode(`${replyText}\n🎟️ ${passUrl}`, 900),
+                  fallbackText: sliceSafeUnicode(
+                    `${replyText}\n🎟️ ${passUrl}${reschedMaps.mapsUrl ? `\n📍 ${reschedMaps.mapsUrl}` : ''}`,
+                    900,
+                  ),
                   buttons: [
                     {
                       type: 'url',
                       title: qrBtnTitle,
                       url: passUrl,
                     },
+                    ...(reschedMaps.mapsUrl
+                      ? [
+                          {
+                            type: 'url' as const,
+                            title: mapsBtnTitle,
+                            url: reschedMaps.mapsUrl,
+                            waFollowBody:
+                              lang === 'ar'
+                                ? `📍 موقع الموعد${reschedMaps.locationLabel ? ` — ${reschedMaps.locationLabel}` : ''}:`
+                                : `📍 Studio location${reschedMaps.locationLabel ? ` — ${reschedMaps.locationLabel}` : ''}:`,
+                          },
+                        ]
+                      : []),
                   ],
                 },
               ],

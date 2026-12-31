@@ -1029,6 +1029,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               onSendDmHandoffReply={sendDmHandoffReply}
               onRedeemQr={redeemQrToken}
               externalManualPrefill={externalManualPrefill}
+              onConsumeExternalManualPrefill={() => setExternalManualPrefill(null)}
               onOpenCrmInbox={() => {
                 setCrmSubTab('inbox');
                 switchAdminTab('crm');
@@ -2317,7 +2318,15 @@ function SettingsTab({
             </div>
             <div>
               <label className="field-label">Google Maps Link</label>
-              <input value={studioMapsUrl} onChange={(e) => setStudioMapsUrl(e.target.value)} className="field-input" />
+              <input
+                value={studioMapsUrl}
+                onChange={(e) => setStudioMapsUrl(e.target.value)}
+                placeholder="https://maps.app.goo.gl/..."
+                className="field-input"
+              />
+              <p className="mt-1 text-[11px] text-stone-500">
+                Automatically added as a Google Maps button on confirmed QR Pass messages.
+              </p>
             </div>
 
             <div>

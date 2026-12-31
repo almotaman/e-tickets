@@ -6,6 +6,7 @@ export const DM_BUTTON_TEMPLATE_KEYS: readonly DmTemplateKey[] = [
   'btn_inquiry',
   'btn_cancel',
   'btn_open_qr',
+  'btn_open_location',
 ] as const;
 
 export const OPTION_B_MESSAGE_KEYS: readonly DmTemplateKey[] = [
@@ -46,6 +47,7 @@ export const DM_TEMPLATE_KEYS: readonly DmTemplateKey[] = [
   'btn_inquiry',
   'btn_cancel',
   'btn_open_qr',
+  'btn_open_location',
   'inquiry_prompt',
   'complaint_prompt',
   'booking_submitted_dm',
@@ -177,6 +179,17 @@ export const DM_TEMPLATE_SPECS: Record<DmTemplateKey, DmTemplateSpec> = {
     allowedTokens: [],
     criticalTokens: [],
     defaults: { en: 'Open QR Pass 🎟️', ar: 'فتح كود QR 🎟️' },
+  },
+  btn_open_location: {
+    key: 'btn_open_location',
+    labelEn: 'Button: Google Maps Location',
+    labelAr: 'زر فتح الموقع على الخريطة',
+    descriptionEn: 'Button shown on confirmed QR DMs when your store or branch has a Google Maps link (max 20 characters).',
+    descriptionAr: 'زر يظهر مع رسالة كود الـ QR لفتح موقع الاستوديو أو الفرع على خرائط Google عند إضافة رابط الخريطة (الحد الأقصى 20 حرفاً).',
+    maxLength: 20,
+    allowedTokens: [],
+    criticalTokens: [],
+    defaults: { en: 'Google Maps 📍', ar: 'خرائط Google 📍' },
   },
   inquiry_prompt: {
     key: 'inquiry_prompt',

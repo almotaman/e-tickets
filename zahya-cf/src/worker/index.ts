@@ -1641,7 +1641,7 @@ export default {
           if (action === 'confirm' && updated) {
             const qrNotifyRes = await sendInstagramQrPassOnConfirmIfLinked(env.DB, {
               apiKey: env.ZERNIO_API_KEY,
-              provider: { id: authedProvider.id, slug: authedProvider.slug, name: authedProvider.name },
+              provider: authedProvider,
               booking: updated,
               previousBookingStatus: existing.booking_status,
               previousDepositStatus: existing.deposit_status,
@@ -2041,12 +2041,7 @@ export async function handleAdminCreateManualBookingRoute(
   if (conversationId && inserted) {
     dmNotification = await sendCrmManualBookingNotification(env.DB, {
       apiKey: env.ZERNIO_API_KEY,
-      provider: {
-        id: authedProvider.id,
-        slug: authedProvider.slug,
-        name: authedProvider.name,
-        require_deposit_receipt: authedProvider.require_deposit_receipt,
-      },
+      provider: authedProvider,
       conversationId,
       booking: inserted,
       generateQr,

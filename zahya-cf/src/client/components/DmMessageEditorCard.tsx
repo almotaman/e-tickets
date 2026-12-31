@@ -50,7 +50,7 @@ const QUICK_EMOJIS = ['✨', '💖', '📅', '⏰', '💳', '📍', '✅', '🎉
 const STEP_BUTTON_MAP: Partial<Record<DmTemplateKey, readonly DmTemplateKey[]>> = {
   welcome_menu: ['btn_book', 'btn_inquiry', 'btn_cancel'],
   booking_link_dm: ['btn_book'],
-  qr_confirm_dm: ['btn_open_qr'],
+  qr_confirm_dm: ['btn_open_qr', 'btn_open_location'],
 };
 
 function normalizeButtonDraft(raw: string): string {

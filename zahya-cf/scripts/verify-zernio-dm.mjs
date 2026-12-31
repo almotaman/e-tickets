@@ -2692,3 +2692,42 @@ assert.equal(manualOutside24hBody.dmNotification?.sent, false);
 assert.equal(manualOutside24hBody.dmNotification?.reason, 'window_expired');
 console.log('[PASS] 40. CRM manual booking links thread & auto-dispatches Confirmation + QR inside 24h window (and skips outside 24h)');
 
+// Check 41: Confirmed QR message includes Google Maps location URL button when store/branch has a Maps link (and omits for home visits)
+const mapsCaptured = [];
+const providerWithMaps = {
+  ...providers[0],
+  studio_address: '54 Shehab St, Mohandessin',
+  studio_maps_url: 'https://maps.app.goo.gl/zahyaStudioPin',
+};
+const qrMapsRes = await sendInstagramQrPassOnConfirmIfLinked(db, {
+  apiKey: 'k_verify',
+  provider: providerWithMaps,
+  booking: {
+    id: 'bk_verify_maps_1',
+    ig_sender_id: '201299990001',
+    client_name: 'Salma',
+    service_summary: services[0].title,
+    booking_date: '2027-01-08',
+    start_time: '16:00',
+    end_time: '17:00',
+    qr_token: 'qr_verify_maps_1',
+    booking_status: 'confirmed',
+    deposit_status: 'verified',
+    location_mode: 'studio',
+    branch_name: '',
+  },
+  previousBookingStatus: 'pending',
+  previousDepositStatus: 'pending_review',
+  origin: 'https://www.zahya.tech',
+  sendStructuredReply: async (_threadId, _accountId, payload) => {
+    mapsCaptured.push(payload);
+    return { ok: true, externalMessageId: 'wamid_maps_1', externalMessageIds: ['wamid_maps_1'], sentCount: 2 };
+  },
+});
+assert.equal(qrMapsRes.sent, true);
+assert.equal(mapsCaptured.length, 1);
+assert.equal(mapsCaptured[0].buttons?.length, 2);
+assert.equal(mapsCaptured[0].buttons?.[0]?.url, 'https://www.zahya.tech/check-in/qr_verify_maps_1');
+assert.equal(mapsCaptured[0].buttons?.[1]?.url, 'https://maps.app.goo.gl/zahyaStudioPin');
+console.log('[PASS] 41. Confirmed QR DM includes Google Maps location button alongside Open QR Pass button');
+

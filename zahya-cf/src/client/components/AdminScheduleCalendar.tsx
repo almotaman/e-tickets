@@ -344,6 +344,7 @@ export function AdminScheduleCalendar({
   onSendDmHandoffReply,
   onRedeemQr,
   externalManualPrefill,
+  onConsumeExternalManualPrefill,
   onOpenCrmInbox,
 }: {
   provider: Provider;
@@ -364,6 +365,7 @@ export function AdminScheduleCalendar({
   ) => Promise<{ ok: boolean; error?: string; thread?: DmHandoffThread }>;
   onRedeemQr: (token: string) => Promise<QrRedeemResult>;
   externalManualPrefill?: ExternalManualBookingPrefill | null;
+  onConsumeExternalManualPrefill?: () => void;
   onOpenCrmInbox?: () => void;
 }) {
   const [cairoNow, setCairoNow] = useState(cairoTodayInfo);
@@ -435,6 +437,7 @@ export function AdminScheduleCalendar({
     if (!externalManualPrefill || externalManualPrefill.nonce === lastExternalPrefillNonceRef.current) return;
     lastExternalPrefillNonceRef.current = externalManualPrefill.nonce;
     openManualModal(externalManualPrefill);
+    onConsumeExternalManualPrefill?.();
   });
 
   const activeBranches = useMemo(() => getActiveBranches(provider), [provider]);

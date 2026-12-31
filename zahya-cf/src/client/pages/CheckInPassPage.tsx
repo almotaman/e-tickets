@@ -154,48 +154,65 @@ export function CheckInPassPage({
           </div>
         )}
 
-        <div className="mt-5 space-y-2 rounded-xl bg-stone-50 p-4 text-left text-xs text-stone-700">
-          <p className="flex items-center gap-2">
-            <CalendarDays size={14} /> {booking.bookingDate}
-          </p>
-          <p className="flex items-center gap-2">
-            <Clock3 size={14} /> {booking.startTime} – {booking.endTime}
-          </p>
-          <p className="flex items-center gap-2">
-            <MapPin size={14} />{' '}
-            {(() => {
-              const loc = resolveBookingLocationDisplay(booking, provider);
-              return (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span>{loc.fullLabel}</span>
-                  {loc.mapsUrl && (
-                    <a
-                      href={loc.mapsUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 font-semibold text-ink underline"
-                    >
-                      Maps <ExternalLink size={10} />
-                    </a>
-                  )}
-                </span>
-              );
-            })()}
-          </p>
-          <p className="flex items-center justify-between border-t border-stone-200 pt-2">
-            <span>Status:</span>
-            <span className="inline-flex items-center gap-1 font-semibold uppercase">
-              <CheckCircle2 size={13} /> {booking.bookingStatus} · {booking.qrStatus}
-            </span>
-          </p>
-          <p className="flex items-center justify-between">
-            <span>Total / Deposit:</span>
-            <span className="font-semibold">
-              {formatCurrency(booking.totalPrice, booking.currency)} /{' '}
-              {formatCurrency(booking.depositRequired, booking.currency)}
-            </span>
-          </p>
-        </div>
+        {(() => {
+          const loc = resolveBookingLocationDisplay(booking, provider);
+          return (
+            <>
+              <div className="mt-5 space-y-2 rounded-xl bg-stone-50 p-4 text-left text-xs text-stone-700">
+                <p className="flex items-center gap-2">
+                  <CalendarDays size={14} /> {booking.bookingDate}
+                </p>
+                <p className="flex items-center gap-2">
+                  <Clock3 size={14} /> {booking.startTime} – {booking.endTime}
+                </p>
+                <p className="flex items-center gap-2">
+                  <MapPin size={14} />{' '}
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span>{loc.fullLabel}</span>
+                    {loc.mapsUrl && (
+                      <a
+                        href={loc.mapsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-0.5 font-semibold text-ink underline"
+                      >
+                        Maps <ExternalLink size={10} />
+                      </a>
+                    )}
+                  </span>
+                </p>
+                <p className="flex items-center justify-between border-t border-stone-200 pt-2">
+                  <span>Status:</span>
+                  <span className="inline-flex items-center gap-1 font-semibold uppercase">
+                    <CheckCircle2 size={13} /> {booking.bookingStatus} · {booking.qrStatus}
+                  </span>
+                </p>
+                <p className="flex items-center justify-between">
+                  <span>Total / Deposit:</span>
+                  <span className="font-semibold">
+                    {formatCurrency(booking.totalPrice, booking.currency)} /{' '}
+                    {formatCurrency(booking.depositRequired, booking.currency)}
+                  </span>
+                </p>
+              </div>
+
+              {loc.mapsUrl && !isTerminal && (
+                <div className="mt-3">
+                  <a
+                    href={loc.mapsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-xs font-semibold text-ink transition hover:bg-stone-50"
+                  >
+                    <MapPin size={14} />
+                    <span>{isAr ? 'فتح الموقع على خرائط Google' : 'Open Location in Google Maps'}</span>
+                    <ExternalLink size={12} className="text-stone-500" />
+                  </a>
+                </div>
+              )}
+            </>
+          );
+        })()}
 
         {canClientCancelBookingStatus(booking.bookingStatus) && !showCancelForm && (
           <div className="mt-4">

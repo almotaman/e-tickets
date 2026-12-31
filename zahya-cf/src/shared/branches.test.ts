@@ -7,6 +7,8 @@ import {
   getEligibleStaffForBranch,
   isItemAvailableAtBranch,
   MAX_STORE_BRANCHES,
+  normalizeExternalHttpUrl,
+  resolveBookingGoogleMapsInfo,
   resolveBookingLocationDisplay,
   resolveBranchSchedule,
   sanitizeStoreBranchesInput,
@@ -148,4 +150,41 @@ test('resolveBookingLocationDisplay prefers booked branch over legacy studio add
   assert.equal(loc.address, 'Arkan Plaza');
   assert.equal(loc.mapsUrl, 'https://maps.google.com/?q=arkan');
   assert.equal(loc.fullLabel, 'Sheikh Zayed — Arkan Plaza');
+});
+
+test('resolveBookingGoogleMapsInfo normalizes Google Maps links, isolates branches, and omits home visits', () => {
+  assert.equal(normalizeExternalHttpUrl('maps.app.goo.gl/abc123'), 'https://maps.app.goo.gl/abc123');
+  assert.equal(normalizeExternalHttpUrl('javascript:alert(1)'), '');
+
+  // Single-location store with studio_maps_url
+  const single = resolveBookingGoogleMapsInfo(
+    { location_mode: 'studio', branch_id: '', branch_name: '' },
+    { studio_address: '54 Shehab St', studio_maps_url: 'maps.app.goo.gl/rashma1' },
+  );
+  assert.equal(single.mapsUrl, 'https://maps.app.goo.gl/rashma1');
+  assert.equal(single.locationLabel, '54 Shehab St');
+
+  // Home visit suppresses studio Google Maps button
+  const home = resolveBookingGoogleMapsInfo(
+    { location_mode: 'home', branch_id: '', branch_name: '' },
+    { studio_address: '54 Shehab St', studio_maps_url: 'https://maps.app.goo.gl/rashma1' },
+  );
+  assert.equal(home.mapsUrl, '');
+
+  // Multi-branch store resolves exact booked branch link and does not leak legacy link to a branch without mapsUrl
+  const branchesJson = JSON.stringify([
+    { id: 'br_1', name: 'Maadi', address: 'Road 9', mapsUrl: 'https://maps.app.goo.gl/maadi', isActive: true },
+    { id: 'br_2', name: 'New Cairo', address: '5th Settlement', mapsUrl: '', isActive: true },
+  ]);
+  const maadi = resolveBookingGoogleMapsInfo(
+    { location_mode: 'studio', branch_id: 'br_1', branch_name: 'Maadi' },
+    { studio_maps_url: 'https://maps.app.goo.gl/legacy', branches_json: branchesJson },
+  );
+  assert.equal(maadi.mapsUrl, 'https://maps.app.goo.gl/maadi');
+
+  const newCairoNoMap = resolveBookingGoogleMapsInfo(
+    { location_mode: 'studio', branch_id: 'br_2', branch_name: 'New Cairo' },
+    { studio_maps_url: 'https://maps.app.goo.gl/legacy', branches_json: branchesJson },
+  );
+  assert.equal(newCairoNoMap.mapsUrl, '');
 });

@@ -234,6 +234,92 @@ export function filterBookingsForBranchAvailability<
   });
 }
 
+export function normalizeExternalHttpUrl(raw: string | null | undefined): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (
+    /^(?:www\.|maps\.app\.goo\.gl\/|goo\.gl\/maps\/|maps\.google\.[a-z.]+|google\.[a-z.]+\/maps)/i.test(
+      trimmed,
+    )
+  ) {
+    return `https://${trimmed}`;
+  }
+  return '';
+}
+
+export function resolveBookingGoogleMapsInfo(
+  booking: {
+    locationMode?: string | null;
+    location_mode?: string | null;
+    branchId?: string | null;
+    branch_id?: string | null;
+    branchName?: string | null;
+    branch_name?: string | null;
+    branchAddress?: string | null;
+    branch_address?: string | null;
+  },
+  provider:
+    | {
+        studioAddress?: string | null;
+        studio_address?: string | null;
+        studioMapsUrl?: string | null;
+        studio_maps_url?: string | null;
+        branches?: readonly StoreBranch[] | null;
+        branches_json?: string | null;
+      }
+    | null
+    | undefined,
+): { mapsUrl: string; locationLabel: string } {
+  const locMode = String(booking.locationMode ?? booking.location_mode ?? 'studio')
+    .trim()
+    .toLowerCase();
+  if (locMode === 'home') {
+    return { mapsUrl: '', locationLabel: '' };
+  }
+
+  const branches: readonly StoreBranch[] =
+    provider?.branches && Array.isArray(provider.branches)
+      ? provider.branches
+      : provider?.branches_json
+        ? parseStoreBranchesJson(provider.branches_json)
+        : [];
+  const branchId = String(booking.branchId ?? booking.branch_id ?? '').trim();
+  const branchNameRaw = String(booking.branchName ?? booking.branch_name ?? '').trim();
+  const matchedBranch = branchId
+    ? branches.find((b) => b.id === branchId)
+    : branchNameRaw
+      ? branches.find((b) => b.name.trim().toLowerCase() === branchNameRaw.toLowerCase())
+      : branches.length === 1
+        ? branches[0]
+        : undefined;
+
+  const branchMapsUrl = normalizeExternalHttpUrl(matchedBranch?.mapsUrl);
+  const storeMapsUrl = normalizeExternalHttpUrl(
+    provider?.studioMapsUrl ?? provider?.studio_maps_url,
+  );
+  const activeBranchCount = branches.filter((b) => b.isActive !== false).length;
+  const mapsUrl =
+    branchMapsUrl || (!matchedBranch || activeBranchCount <= 1 ? storeMapsUrl : '');
+
+  const branchName = (branchNameRaw || matchedBranch?.name || '').trim();
+  const address = String(
+    booking.branchAddress ??
+      booking.branch_address ??
+      matchedBranch?.address ??
+      provider?.studioAddress ??
+      provider?.studio_address ??
+      '',
+  ).trim();
+  const locationLabel = branchName
+    ? address
+      ? `${branchName} — ${address}`
+      : branchName
+    : address;
+
+  return { mapsUrl, locationLabel };
+}
+
 export function resolveBookingLocationDisplay(
   booking: Pick<
     Booking,
@@ -268,7 +354,7 @@ export function resolveBookingLocationDisplay(
     provider?.studioAddress ||
     ''
   ).trim();
-  const mapsUrl = (matchedBranch?.mapsUrl || (branchName ? '' : provider?.studioMapsUrl) || '').trim();
+  const { mapsUrl } = resolveBookingGoogleMapsInfo(booking, provider);
   const fullLabel = branchName
     ? address
       ? `${branchName} — ${address}`
