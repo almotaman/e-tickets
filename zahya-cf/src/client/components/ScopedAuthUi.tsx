@@ -21,7 +21,19 @@ function sessionDisplay(session: SessionResource): { name: string; email: string
   return { name, email, imageUrl, initial };
 }
 
-export function ScopedUserMenu({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
+export function ScopedUserMenu({
+  lang = 'en',
+  placement = 'bottom-end',
+  fullWidth = false,
+  fallbackEmail = '',
+  onSignedOut,
+}: {
+  lang?: 'en' | 'ar';
+  placement?: 'bottom-end' | 'bottom-start' | 'top-start' | 'top-end';
+  fullWidth?: boolean;
+  fallbackEmail?: string;
+  onSignedOut?: () => void;
+}) {
   const {
     scope,
     isSignedIn,
@@ -58,41 +70,65 @@ export function ScopedUserMenu({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
   if (!isSignedIn || !session) return null;
 
   const isAr = lang === 'ar';
-  const displayName = user?.fullName || user?.firstName || email || (isAr ? 'حسابي' : 'Account');
+  const effectiveEmail = email || fallbackEmail || '';
+  const displayName = user?.fullName || user?.firstName || effectiveEmail || (isAr ? 'حسابي' : 'Account');
   const avatarUrl = user?.imageUrl || session.publicUserData?.imageUrl || '';
   const initial = (displayName || 'U').trim().charAt(0).toUpperCase();
   const scopeText = authScopeLabel(scope, lang);
 
+  const placementClass =
+    placement === 'top-start'
+      ? 'bottom-full start-0 mb-2'
+      : placement === 'top-end'
+        ? 'bottom-full end-0 mb-2'
+        : placement === 'bottom-start'
+          ? 'top-full start-0 mt-2'
+          : 'top-full end-0 mt-2';
+
   return (
-    <div ref={rootRef} className="relative inline-block text-start">
+    <div
+      ref={rootRef}
+      className={fullWidth ? 'relative block w-full text-start' : 'relative inline-block text-start'}
+    >
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={isAr ? 'قائمة الحساب' : 'Account menu'}
-        className="inline-flex h-9 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-1.5 pe-2.5 text-xs font-medium text-ink transition hover:border-stone-300"
+        className={
+          fullWidth
+            ? 'flex h-10 w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-2.5 text-xs font-medium text-ink transition hover:border-stone-300 hover:bg-stone-50'
+            : 'inline-flex h-9 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-1.5 pe-2.5 text-xs font-medium text-ink transition hover:border-stone-300'
+        }
       >
-        {avatarUrl ? (
-          <img src={avatarUrl} alt={displayName} className="h-6 w-6 rounded-full object-cover" />
-        ) : (
-          <span className="grid h-6 w-6 place-items-center rounded-full bg-ink text-[11px] font-bold text-white">
-            {initial}
+        <span className="flex min-w-0 items-center gap-2">
+          {avatarUrl ? (
+            <img src={avatarUrl} alt={displayName} className="h-6 w-6 shrink-0 rounded-full object-cover" />
+          ) : (
+            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-ink text-[11px] font-bold text-white">
+              {initial}
+            </span>
+          )}
+          <span className={fullWidth ? 'truncate text-start' : 'hidden max-w-[115px] truncate sm:inline'}>
+            {effectiveEmail || displayName}
           </span>
-        )}
-        <span className="hidden max-w-[115px] truncate sm:inline">{email || displayName}</span>
-        <ChevronDown size={13} className="text-stone-500" />
+        </span>
+        <ChevronDown
+          size={13}
+          className={`shrink-0 text-stone-500 transition-transform ${open ? 'rotate-180' : ''}`}
+        />
       </button>
 
       {open && (
         <div
           dir={isAr ? 'rtl' : 'ltr'}
-          className="absolute end-0 z-50 mt-2 w-72 rounded-2xl border border-stone-200 bg-white p-2 text-ink shadow-xl"
+          className={`absolute z-[70] w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-stone-200 bg-white p-2 text-ink shadow-xl ${placementClass}`}
         >
           <div className="rounded-xl bg-stone-50 px-3 py-2.5">
             <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">{scopeText}</p>
             <p className="mt-0.5 truncate text-xs font-semibold text-ink">{displayName}</p>
-            {email && email !== displayName && (
-              <p className="truncate text-[11px] text-stone-500">{email}</p>
+            {effectiveEmail && (
+              <p className="mt-0.5 break-all text-[11px] text-stone-500">{effectiveEmail}</p>
             )}
           </div>
 
@@ -151,6 +187,7 @@ export function ScopedUserMenu({ lang = 'en' }: { lang?: 'en' | 'ar' }) {
                 try {
                   await signOutScope();
                   setOpen(false);
+                  onSignedOut?.();
                 } finally {
                   setBusyOut(false);
                 }

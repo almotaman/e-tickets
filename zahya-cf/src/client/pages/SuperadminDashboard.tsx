@@ -50,7 +50,17 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
 
   const [igCallback, setIgCallback] = useState(() => {
     const q = new URLSearchParams(window.location.search);
-    return q.get('ig') === 'connected' || Boolean(q.get('accountId') || q.get('profileId'));
+    const isWaQuery =
+      q.get('tab') === 'whatsapp' ||
+      q.get('wa') === 'connected' ||
+      q.get('connected') === 'whatsapp' ||
+      q.get('platform') === 'whatsapp';
+    return (
+      !isWaQuery &&
+      (q.get('ig') === 'connected' ||
+        q.get('connected') === 'instagram' ||
+        Boolean(q.get('accountId') || q.get('profileId')))
+    );
   });
   const [igSyncQuery] = useState(() => {
     const q = new URLSearchParams(window.location.search);
@@ -63,11 +73,17 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
   });
   const [tab, setTab] = useState<SuperTab>(() => {
     const q = new URLSearchParams(window.location.search);
-    if (q.get('tab') === 'whatsapp' || q.get('wa') === 'connected') {
+    const isWaQuery =
+      q.get('tab') === 'whatsapp' ||
+      q.get('wa') === 'connected' ||
+      q.get('connected') === 'whatsapp' ||
+      q.get('platform') === 'whatsapp';
+    if (isWaQuery) {
       return 'whatsapp';
     }
     if (
       q.get('ig') === 'connected' ||
+      q.get('connected') === 'instagram' ||
       q.get('accountId') ||
       q.get('profileId') ||
       q.get('tab') === 'instagram'

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   dispatchCentralWaForBookingEvent,
   handleCentralWaInboundWebhook,
+  handleSuperadminCentralWaRoutes,
   saveCentralWaConfig,
 } from './centralWa.ts';
 import type { BookingRow, ProviderRow, ServiceRow } from './db.ts';
@@ -419,4 +420,231 @@ test('Central WhatsApp engine dispatches Utility QR template, offers store owner
   assert.equal(revComment.action, 'review_comment_saved');
   assert.equal(reviews[0].status, 'submitted');
   assert.equal(reviews[0].comment_text, 'Best blowout and super clean studio!');
+});
+
+test('Superadmin central WA routes use Zernio v1 profiles, hosted connect, sync, lowercase template upsert/version fallback, inbox/conversations send, and custom button labels', async () => {
+  const provider: ProviderRow = {
+    id: 'prv_cwa_2',
+    slug: 'noura-v1',
+    name: 'Noura V1',
+    email: 'noura2@example.com',
+    password_hash: 'clerk_managed',
+    tagline: '',
+    business_type: 'salon',
+    logo_url: '',
+    accent_color: '#1c1917',
+    studio_address: 'Cairo',
+    studio_maps_url: '',
+    whatsapp_number: '201012345678',
+    instagram_handle: '',
+    instapay_handle: '',
+    vodafone_cash_number: '',
+    bankak_account: '',
+    currency_mode: 'EGP',
+    deposit_percent: 0,
+    plan_tier: 'pro',
+    pro_expires_at: '2028-01-01T00:00:00.000Z',
+    cancel_rescue_enabled: 1,
+    cancel_rescue_incentive: 'Free brow tint',
+    offers_home_service: 0,
+    open_hour: 10,
+    close_hour: 20,
+    working_days: '["Saturday","Sunday","Monday","Tuesday","Wednesday","Thursday","Friday"]',
+    service_categories: '["Hair"]',
+    is_active: 1,
+    created_at: '2027-01-01T00:00:00.000Z',
+  };
+  const booking: BookingRow = {
+    id: 'bk_cwa_2',
+    provider_id: provider.id,
+    service_id: 'svc_2',
+    service_ids: 'svc_2',
+    service_summary: 'Haircut',
+    client_name: 'Mona',
+    client_whatsapp: '+201055566677',
+    booking_date: '2027-02-01',
+    start_time: '13:00',
+    end_time: '14:00',
+    location_mode: 'studio',
+    client_address: '',
+    total_price: 400,
+    deposit_required: 0,
+    currency: 'EGP',
+    receipt_url: '',
+    deposit_status: 'unpaid',
+    booking_status: 'confirmed',
+    qr_token: 'qr_live_abc',
+    qr_status: 'active',
+    notes: '',
+    created_at: '2027-01-01T10:00:00.000Z',
+  };
+  const { db } = createCentralWaMockDb({ provider, services: [], bookings: [booking] });
+
+  const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const parsedBody =
+      typeof init?.body === 'string' && init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    calls.push({ url, method, body: parsedBody });
+    const makeRes = (data: unknown, status = 200) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { 'Content-Type': 'application/json', 'RateLimit-Limit': '60', 'RateLimit-Remaining': '59' },
+      });
+
+    if (url.endsWith('/v1/profiles') && method === 'GET') {
+      return makeRes({ profiles: [] });
+    }
+    if (url.endsWith('/v1/profiles') && method === 'POST') {
+      return makeRes({ profile: { id: 'prof_central_1' } }, 201);
+    }
+    if (url.includes('/v1/connect/whatsapp?')) {
+      return makeRes({ authUrl: 'https://zernio.com/hosted/wa-connect' });
+    }
+    if (url.includes('/v1/accounts?limit=50')) {
+      return makeRes({
+        accounts: [
+          { id: 'acc_wa_99', platform: 'whatsapp', profileId: 'prof_central_1', phoneNumber: '+201000000099', displayName: 'Zahya HQ' },
+        ],
+      });
+    }
+    if (url.includes('/v1/whatsapp/templates?accountId=')) {
+      return makeRes({
+        templates: [{ id: 't1', name: 'zahya_appointment_reminder', language: 'ar', status: 'PENDING', category: 'UTILITY', components: [] }],
+      });
+    }
+    if (url.includes('/v1/whatsapp/templates/zahya_appointment_reminder') && method === 'PATCH') {
+      // Simulate Meta rejecting PATCH on PENDING template -> should auto-version!
+      return makeRes({ error: 'Cannot edit template while PENDING' }, 400);
+    }
+    if (url.endsWith('/v1/whatsapp/templates') && method === 'POST') {
+      return makeRes({ status: 'PENDING', template: { name: parsedBody?.name } }, 201);
+    }
+    if (url.endsWith('/v1/inbox/conversations') && method === 'POST') {
+      return makeRes({ id: 'conv_wa_1', message: { id: 'wamid_live_1' } }, 201);
+    }
+    return makeRes({ error: 'unexpected_url', url }, 404);
+  }) as typeof fetch;
+
+  try {
+    // 1. Connect auto-creates /v1/profiles and calls GET /v1/connect/whatsapp with signup=hosted
+    const connectRes = await handleSuperadminCentralWaRoutes(
+      new Request('https://www.zahya.tech/api/superadmin/central-wa/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ onboarding: 'api' }),
+      }),
+      { DB: db, ZERNIO_API_KEY: 'test_key' },
+      '/api/superadmin/central-wa/connect',
+      'POST',
+    );
+    assert.equal(connectRes?.status, 200);
+    const connectJson = (await connectRes!.json()) as { authUrl?: string; profileId?: string };
+    assert.equal(connectJson.authUrl, 'https://zernio.com/hosted/wa-connect');
+    assert.equal(connectJson.profileId, 'prof_central_1');
+    assert.ok(calls.some((c) => c.url.includes('/v1/connect/whatsapp?') && c.url.includes('signup=hosted') && c.url.includes('profileId=prof_central_1')));
+
+    // 2. Sync connection links accountId + phoneDisplay + turns enabled=true
+    const syncRes = await handleSuperadminCentralWaRoutes(
+      new Request('https://www.zahya.tech/api/superadmin/central-wa/sync-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId: 'acc_wa_99', profileId: 'prof_central_1' }),
+      }),
+      { DB: db, ZERNIO_API_KEY: 'test_key' },
+      '/api/superadmin/central-wa/sync-connection',
+      'POST',
+    );
+    assert.equal(syncRes?.status, 200);
+    const syncJson = (await syncRes!.json()) as { config: { zernioAccountId: string; phoneDisplay: string; enabled: boolean } };
+    assert.equal(syncJson.config.zernioAccountId, 'acc_wa_99');
+    assert.equal(syncJson.config.phoneDisplay, '+201000000099');
+    assert.equal(syncJson.config.enabled, true);
+
+    // 3. Upsert step when PATCH fails auto-versions to zahya_appointment_reminder_v2 with lowercase components & custom button
+    const upsertRes = await handleSuperadminCentralWaRoutes(
+      new Request('https://www.zahya.tech/api/superadmin/central-wa/templates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'upsert_step',
+          stepId: 'step_appointment_reminder',
+          templateLang: 'ar',
+          bodyText: 'Hi {{1}} at {{2}} for {{3}} on {{4}} at {{5}}',
+          buttons: [
+            { type: 'quick_reply', text: 'I will come' },
+            { type: 'quick_reply', text: 'Change day' },
+            { type: 'quick_reply', text: 'Drop booking' },
+          ],
+        }),
+      }),
+      { DB: db, ZERNIO_API_KEY: 'test_key' },
+      '/api/superadmin/central-wa/templates',
+      'POST',
+    );
+    assert.equal(upsertRes?.status, 200);
+    const upsertJson = (await upsertRes!.json()) as { ok: boolean; templateName: string; action: string };
+    assert.equal(upsertJson.ok, true);
+    assert.equal(upsertJson.templateName, 'zahya_appointment_reminder_v2');
+    assert.equal(upsertJson.action, 'versioned');
+    const postTplCall = calls.find((c) => c.url.endsWith('/v1/whatsapp/templates') && c.method === 'POST');
+    assert.ok(postTplCall);
+    assert.equal((postTplCall!.body!.components as Array<Record<string, unknown>>)[0].type, 'body');
+    assert.equal((postTplCall!.body!.components as Array<Record<string, unknown>>)[1].type, 'buttons');
+
+    // 4. Live outbound dispatch hits POST /v1/inbox/conversations with digits-only participantId + exact templateParams
+    const liveDispatch = await dispatchCentralWaForBookingEvent(
+      db,
+      { ZERNIO_API_KEY: 'test_key' },
+      'https://www.zahya.tech',
+      booking,
+      provider,
+      'booking_confirmed_qr',
+    );
+    assert.equal(liveDispatch.sent, true);
+    const sendCall = calls.find((c) => c.url.endsWith('/v1/inbox/conversations') && c.method === 'POST');
+    assert.ok(sendCall);
+    assert.equal(sendCall!.body!.participantId, '201055566677');
+    assert.equal(sendCall!.body!.templateName, 'zahya_qr_confirm');
+    assert.equal((sendCall!.body!.templateParams as string[]).length, 6);
+    assert.equal((sendCall!.body!.templateParams as string[])[5], 'qr_live_abc');
+
+    // 5. Test send auto-populates templateParams
+    const testSendRes = await handleSuperadminCentralWaRoutes(
+      new Request('https://www.zahya.tech/api/superadmin/central-wa/test-send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: '01055566677', templateName: 'zahya_qr_confirm', language: 'ar' }),
+      }),
+      { DB: db, ZERNIO_API_KEY: 'test_key' },
+      '/api/superadmin/central-wa/test-send',
+      'POST',
+    );
+    assert.equal(testSendRes?.status, 200);
+
+    // 6. Custom edited Quick Reply button label ("Drop booking") triggers Cancel Rescue offer!
+    const customCancelTap = await handleCentralWaInboundWebhook(
+      db,
+      { ZERNIO_API_KEY: 'test_key' },
+      'https://www.zahya.tech',
+      {
+        accountId: 'acc_wa_99',
+        conversationId: 'conv_wa_1',
+        senderPhone: '+201055566677',
+        text: 'Drop booking',
+        nowIso: '2027-01-31T10:00:00.000Z',
+      },
+      async () => {},
+      {
+        nowIso: '2027-01-31T10:00:00.000Z',
+        sendFreeReply: async () => ({ ok: true, externalMessageId: 'free_1' }),
+      },
+    );
+    assert.equal(customCancelTap.action, 'cancel_rescue_offered');
+    assert.match(customCancelTap.replyText || '', /Free brow tint/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

@@ -710,7 +710,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   return (
     <div className="min-h-screen bg-paper text-ink lg:flex">
       {/* DESKTOP LEFT SIDEBAR */}
-      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:justify-between lg:border-e lg:border-stone-200 lg:bg-white lg:p-4">
+      <aside className="hidden lg:sticky lg:top-0 lg:z-40 lg:flex lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:justify-between lg:border-e lg:border-stone-200 lg:bg-white lg:p-4">
         <div className="space-y-5 overflow-y-auto">
           {/* Brand Block */}
           <div className="space-y-3">
@@ -843,22 +843,16 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               Store <ExternalLink size={12} />
             </a>
           </div>
-          <div className="space-y-2 border-t border-stone-100 pt-2">
-            <div className="flex items-center justify-between gap-2 px-1">
-              <ThemeButton />
-              <button
-                type="button"
-                onClick={() => void logout()}
-                aria-label="Sign out"
-                title="Sign out"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-stone-200 px-3 text-xs font-semibold text-stone-600 hover:bg-stone-50 hover:text-ink"
-              >
-                <LogOut size={14} /> Sign out
-              </button>
+          <div className="flex items-center gap-2 border-t border-stone-100 pt-2">
+            <div className="min-w-0 flex-1">
+              <ScopedUserMenu
+                placement="top-start"
+                fullWidth
+                fallbackEmail={email}
+                onSignedOut={() => navigate('/admin/login')}
+              />
             </div>
-            <div className="flex items-center justify-start px-1">
-              <ScopedUserMenu />
-            </div>
+            <ThemeButton />
           </div>
         </div>
       </aside>
@@ -901,7 +895,10 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               <ExternalLink size={15} />
             </a>
             <ThemeButton />
-            <ScopedUserMenu />
+            <ScopedUserMenu
+              fallbackEmail={email}
+              onSignedOut={() => navigate('/admin/login')}
+            />
           </div>
         </header>
 

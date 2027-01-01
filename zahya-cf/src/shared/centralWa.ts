@@ -2,6 +2,7 @@ import type {
   CentralWaAutomationStep,
   CentralWaFlowTemplates,
   CentralWaStepTrigger,
+  CentralWaTemplateButton,
 } from './types.ts';
 
 export const ZERNIO_FREE_MONTHLY_OUTBOUND = 10_000;
@@ -54,6 +55,9 @@ export const DEFAULT_CENTRAL_WA_STEPS: CentralWaAutomationStep[] = [
     templateName: 'zahya_booking_pending',
     templateLang: 'ar',
     category: 'UTILITY',
+    bodyText:
+      'أهلاً {{1}}! تم استلام طلب حجزك في {{2}} عبر زهية.\nالخدمة: {{3}}\nالموعد: {{4}} الساعة {{5}}\nبمجرد تأكيد الإدارة سيتم إرسال كود الدخول (QR) هنا تلقائياً.',
+    buttons: [],
   },
   {
     id: 'step_booking_confirmed_qr',
@@ -65,6 +69,15 @@ export const DEFAULT_CENTRAL_WA_STEPS: CentralWaAutomationStep[] = [
     templateName: 'zahya_qr_confirm',
     templateLang: 'ar',
     category: 'UTILITY',
+    bodyText:
+      'تم تأكيد حجزك في {{2}} بنجاح!\nالعميل: {{1}}\nالخدمة: {{3}}\nالموعد: {{4}} الساعة {{5}}\nاضغط بالأسفل لفتح بطاقة الدخول (QR) وموقع الاستوديو.',
+    buttons: [
+      {
+        type: 'url',
+        text: 'فتح كود QR 🎟️',
+        url: 'https://www.zahya.tech/check-in/{{1}}',
+      },
+    ],
   },
   {
     id: 'step_appointment_reminder',
@@ -76,6 +89,13 @@ export const DEFAULT_CENTRAL_WA_STEPS: CentralWaAutomationStep[] = [
     templateName: 'zahya_appointment_reminder',
     templateLang: 'ar',
     category: 'UTILITY',
+    bodyText:
+      'تذكير بموعدك القادم في {{2}}!\nأهلاً {{1}}، نذكّرك بموعد {{3}} يوم {{4}} الساعة {{5}}.\nهل ستحضر في الموعد؟',
+    buttons: [
+      { type: 'quick_reply', text: 'تأكيد الحضور ✅' },
+      { type: 'quick_reply', text: 'تعديل الموعد 📅' },
+      { type: 'quick_reply', text: 'إلغاء الحجز ❌' },
+    ],
   },
   {
     id: 'step_post_visit_review',
@@ -87,6 +107,12 @@ export const DEFAULT_CENTRAL_WA_STEPS: CentralWaAutomationStep[] = [
     templateName: 'zahya_visit_review',
     templateLang: 'ar',
     category: 'UTILITY',
+    bodyText: 'أهلاً {{1}}! شكراً لزيارتك {{2}} لخدمة {{3}} يوم {{4}}.\nكيف كانت تجربتك معنا؟',
+    buttons: [
+      { type: 'quick_reply', text: 'ممتازة ⭐' },
+      { type: 'quick_reply', text: 'جيدة 👌' },
+      { type: 'quick_reply', text: 'ملاحظة للتحسين 💬' },
+    ],
   },
 ];
 
@@ -129,95 +155,90 @@ export interface MetaTemplateSeedSpec {
   components: Array<Record<string, unknown>>;
 }
 
-export const DEFAULT_META_TEMPLATES_SEED: readonly MetaTemplateSeedSpec[] = [
-  {
-    name: 'zahya_booking_pending',
-    trigger: 'booking_pending',
+export const SAMPLE_TEMPLATE_VARS_AR = ['سلمى', 'أتيليه نورا', 'سشوار', 'السبت 3 يناير', '14:00'] as const;
+export const SAMPLE_TEMPLATE_VARS_EN = ['Salma', 'Atelier Noura', 'Blowout', 'Sat Jan 3', '14:00'] as const;
+
+export function countTemplateParamSlots(
+  bodyText: string,
+  buttons?: CentralWaTemplateButton[],
+): { maxBodyVar: number; hasDynamicUrlButton: boolean } {
+  let maxBodyVar = 0;
+  const re = /\{\{(\d+)\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(bodyText || '')) !== null) {
+    const idx = Number(m[1]);
+    if (Number.isFinite(idx) && idx > maxBodyVar && idx <= 10) {
+      maxBodyVar = idx;
+    }
+  }
+  const hasDynamicUrlButton = (buttons ?? []).some(
+    (b) => b.type === 'url' && typeof b.url === 'string' && b.url.includes('{{1}}'),
+  );
+  return { maxBodyVar, hasDynamicUrlButton };
+}
+
+export function buildMetaTemplateComponents(
+  bodyText: string,
+  buttons: CentralWaTemplateButton[] | undefined,
+  lang: 'ar' | 'en',
+): Array<Record<string, unknown>> {
+  const cleanBody = (bodyText || '').trim();
+  const { maxBodyVar } = countTemplateParamSlots(cleanBody, buttons);
+  const samples = lang === 'en' ? SAMPLE_TEMPLATE_VARS_EN : SAMPLE_TEMPLATE_VARS_AR;
+
+  const bodyComp: Record<string, unknown> = {
+    type: 'body',
+    text: cleanBody,
+  };
+  if (maxBodyVar > 0) {
+    const row: string[] = [];
+    for (let i = 0; i < maxBodyVar; i++) {
+      row.push(samples[i] ?? (lang === 'en' ? `Value ${i + 1}` : `قيمة ${i + 1}`));
+    }
+    bodyComp.example = { body_text: [row] };
+  }
+
+  const components: Array<Record<string, unknown>> = [bodyComp];
+
+  const cleanButtons = (buttons ?? [])
+    .filter((b) => b && typeof b.text === 'string' && b.text.trim())
+    .slice(0, 3)
+    .map((b) => {
+      const label = Array.from(b.text.trim()).slice(0, 25).join('').trim();
+      if (b.type === 'url' && typeof b.url === 'string' && /^https?:\/\//i.test(b.url.trim())) {
+        const cleanUrl = b.url.trim();
+        return {
+          type: 'url',
+          text: label,
+          url: cleanUrl,
+          ...(cleanUrl.includes('{{1}}') ? { example: ['qr_sample123'] } : {}),
+        };
+      }
+      return {
+        type: 'quick_reply',
+        text: label,
+      };
+    });
+
+  if (cleanButtons.length > 0) {
+    components.push({
+      type: 'buttons',
+      buttons: cleanButtons,
+    });
+  }
+
+  return components;
+}
+
+export const DEFAULT_META_TEMPLATES_SEED: readonly MetaTemplateSeedSpec[] = DEFAULT_CENTRAL_WA_STEPS.map(
+  (step) => ({
+    name: step.templateName,
+    trigger: step.trigger,
     category: 'UTILITY',
-    language: 'ar',
-    components: [
-      {
-        type: 'BODY',
-        text: 'أهلاً {{1}}! تم استلام طلب حجزك في {{2}} عبر زهية.\nالخدمة: {{3}}\nالموعد: {{4}} الساعة {{5}}\nبمجرد تأكيد الإدارة سيتم إرسال كود الدخول (QR) هنا تلقائياً.',
-        example: {
-          body_text: [['سلمى', 'أتيليه نورا', 'سشوار', 'السبت 3 يناير', '14:00']],
-        },
-      },
-    ],
-  },
-  {
-    name: 'zahya_qr_confirm',
-    trigger: 'booking_confirmed_qr',
-    category: 'UTILITY',
-    language: 'ar',
-    components: [
-      {
-        type: 'BODY',
-        text: 'تم تأكيد حجزك في {{2}} بنجاح!\nالعميل: {{1}}\nالخدمة: {{3}}\nالموعد: {{4}} الساعة {{5}}\nاضغط بالأسفل لفتح بطاقة الدخول (QR) وموقع الاستوديو.',
-        example: {
-          body_text: [['سلمى', 'أتيليه نورا', 'سشوار', 'السبت 3 يناير', '14:00']],
-        },
-      },
-      {
-        type: 'BUTTONS',
-        buttons: [
-          {
-            type: 'URL',
-            text: 'فتح كود QR 🎟️',
-            url: 'https://www.zahya.tech/check-in/{{1}}',
-            example: ['qr_example123'],
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'zahya_appointment_reminder',
-    trigger: 'appointment_reminder',
-    category: 'UTILITY',
-    language: 'ar',
-    components: [
-      {
-        type: 'BODY',
-        text: 'تذكير بموعدك القادم في {{2}}!\nأهلاً {{1}}، نذكّرك بموعد {{3}} يوم {{4}} الساعة {{5}}.\nهل ستحضر في الموعد؟',
-        example: {
-          body_text: [['سلمى', 'أتيليه نورا', 'سشوار', 'السبت 3 يناير', '14:00']],
-        },
-      },
-      {
-        type: 'BUTTONS',
-        buttons: [
-          { type: 'QUICK_REPLY', text: 'تأكيد الحضور ✅' },
-          { type: 'QUICK_REPLY', text: 'تعديل الموعد 📅' },
-          { type: 'QUICK_REPLY', text: 'إلغاء الحجز ❌' },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'zahya_visit_review',
-    trigger: 'post_visit_review',
-    category: 'UTILITY',
-    language: 'ar',
-    components: [
-      {
-        type: 'BODY',
-        text: 'أهلاً {{1}}! شكراً لزيارتك {{2}} لخدمة {{3}} يوم {{4}}.\nكيف كانت تجربتك معنا؟',
-        example: {
-          body_text: [['سلمى', 'أتيليه نورا', 'سشوار', 'السبت 3 يناير']],
-        },
-      },
-      {
-        type: 'BUTTONS',
-        buttons: [
-          { type: 'QUICK_REPLY', text: 'ممتازة ⭐' },
-          { type: 'QUICK_REPLY', text: 'جيدة 👌' },
-          { type: 'QUICK_REPLY', text: 'ملاحظة للتحسين 💬' },
-        ],
-      },
-    ],
-  },
-];
+    language: step.templateLang,
+    components: buildMetaTemplateComponents(step.bodyText || '', step.buttons, step.templateLang),
+  }),
+);
 
 export function normalizeWhatsappE164(raw: string | null | undefined, defaultCountry: 'EG' | 'SD' = 'EG'): string {
   const cleaned = String(raw ?? '')
@@ -320,6 +341,23 @@ export function normalizeCentralWaSteps(raw: unknown): CentralWaAutomationStep[]
         .slice(0, 80) || fallback.templateName;
     const templateLang = String(item.templateLang ?? fallback.templateLang).trim() === 'en' ? 'en' : 'ar';
     const category = String(item.category ?? 'UTILITY').toUpperCase() === 'MARKETING' ? 'MARKETING' : 'UTILITY';
+    const rawBody = typeof item.bodyText === 'string' ? item.bodyText.trim().slice(0, 1024) : '';
+    const bodyText = rawBody || fallback.bodyText || '';
+    const buttons: CentralWaTemplateButton[] = Array.isArray(item.buttons)
+      ? item.buttons
+          .map((btn): CentralWaTemplateButton | null => {
+            if (!btn || typeof btn !== 'object') return null;
+            const b = btn as Record<string, unknown>;
+            const type: 'quick_reply' | 'url' =
+              String(b.type ?? '').toLowerCase() === 'url' ? 'url' : 'quick_reply';
+            const text = Array.from(String(b.text ?? '').trim()).slice(0, 25).join('').trim();
+            if (!text) return null;
+            const url = type === 'url' && typeof b.url === 'string' ? b.url.trim().slice(0, 300) : undefined;
+            return { type, text, ...(url ? { url } : {}) };
+          })
+          .filter((b): b is CentralWaTemplateButton => b !== null)
+          .slice(0, 3)
+      : (fallback.buttons ?? []).map((b) => ({ ...b }));
     out.push({
       id,
       trigger,
@@ -330,9 +368,13 @@ export function normalizeCentralWaSteps(raw: unknown): CentralWaAutomationStep[]
       templateName,
       templateLang,
       category,
+      bodyText,
+      buttons,
     });
   }
-  return out.length > 0 ? out : DEFAULT_CENTRAL_WA_STEPS.map((s) => ({ ...s }));
+  return out.length > 0
+    ? out
+    : DEFAULT_CENTRAL_WA_STEPS.map((s) => ({ ...s, buttons: (s.buttons ?? []).map((b) => ({ ...b })) }));
 }
 
 export function normalizeCentralWaFlows(raw: unknown): CentralWaFlowTemplates {

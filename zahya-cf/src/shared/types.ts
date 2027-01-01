@@ -730,6 +730,12 @@ export type CentralWaStepTrigger =
   | 'appointment_reminder'
   | 'post_visit_review';
 
+export interface CentralWaTemplateButton {
+  type: 'quick_reply' | 'url';
+  text: string;
+  url?: string;
+}
+
 export interface CentralWaAutomationStep {
   id: string;
   trigger: CentralWaStepTrigger;
@@ -740,6 +746,8 @@ export interface CentralWaAutomationStep {
   templateName: string;
   templateLang: 'ar' | 'en';
   category: 'UTILITY' | 'MARKETING';
+  bodyText?: string;
+  buttons?: CentralWaTemplateButton[];
 }
 
 export interface CentralWaFlowTemplates {
@@ -785,6 +793,7 @@ export interface CentralWaRemoteTemplate {
   category: string;
   language: string;
   bodyText: string;
+  buttons?: CentralWaTemplateButton[];
 }
 
 export interface CentralWaDispatchLogItem {

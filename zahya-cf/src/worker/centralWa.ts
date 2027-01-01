@@ -4,9 +4,12 @@ import {
   CLERK_FREE_MRU_LIMIT,
   DEFAULT_CENTRAL_WA_FLOWS,
   DEFAULT_CENTRAL_WA_STEPS,
-  DEFAULT_META_TEMPLATES_SEED,
+  SAMPLE_TEMPLATE_VARS_AR,
+  SAMPLE_TEMPLATE_VARS_EN,
   ZERNIO_FREE_MONTHLY_OUTBOUND,
   ZERNIO_OVERAGE_PER_10K_USD,
+  buildMetaTemplateComponents,
+  countTemplateParamSlots,
   detectPhoneCountryCode,
   estimateMetaTemplateCostUsd,
   normalizeCentralWaFlows,
@@ -31,12 +34,13 @@ import type {
   CentralWaLimitsSnapshot,
   CentralWaRemoteTemplate,
   CentralWaStepTrigger,
+  CentralWaTemplateButton,
 } from '../shared/types.ts';
 import { cancelBookingRecord } from './bookingCleanup.ts';
 import { mapProviderRow, mapServiceRow, type BookingRow, type ProviderRow, type ServiceRow } from './db.ts';
 
-const ZERNIO_API_V2 = 'https://zernio.com/api/v2';
 const ZERNIO_API_V1 = 'https://zernio.com/api/v1';
+const CENTRAL_WA_PROFILE_EXTERNAL_ID = '__zahya_central_wa__';
 
 interface CentralWaConfigRow {
   id: string;
@@ -255,13 +259,13 @@ async function captureZernioRateHeaders(db: D1Database, res: Response): Promise<
     .catch(() => {});
 }
 
-async function zernioV2Fetch(
+async function zernioV1Fetch(
   db: D1Database,
   apiKey: string,
   path: string,
   init: RequestInit = {},
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
-  const res = await fetch(`${ZERNIO_API_V2}${path}`, {
+  const res = await fetch(`${ZERNIO_API_V1}${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -274,12 +278,93 @@ async function zernioV2Fetch(
   return { ok: res.ok, status: res.status, data };
 }
 
+function extractZernioErrText(data: Record<string, unknown>, fallback: string): string {
+  const errField = data.error;
+  if (typeof errField === 'string' && errField.trim()) return errField.trim();
+  if (errField && typeof errField === 'object' && !Array.isArray(errField)) {
+    const obj = errField as Record<string, unknown>;
+    const msg = String(obj.error_user_msg ?? obj.message ?? '').trim();
+    if (msg) return msg;
+  }
+  const msg = String(data.message ?? data.details ?? '').trim();
+  return msg || fallback;
+}
+
+export async function ensureCentralWaZernioProfile(
+  db: D1Database,
+  apiKey: string,
+  currentProfileId?: string,
+): Promise<{ ok: boolean; profileId: string; error?: string }> {
+  const cleanCurrent = (currentProfileId || '').trim();
+  const listRes = await zernioV1Fetch(db, apiKey, '/profiles', { method: 'GET' }).catch(() => ({
+    ok: false,
+    status: 502,
+    data: {} as Record<string, unknown>,
+  }));
+  if (listRes.ok) {
+    const profiles = Array.isArray(listRes.data.profiles)
+      ? listRes.data.profiles
+      : Array.isArray(listRes.data.data)
+        ? listRes.data.data
+        : [];
+    const byId = cleanCurrent
+      ? profiles.find((p): p is Record<string, unknown> => {
+          if (!p || typeof p !== 'object') return false;
+          const rec = p as Record<string, unknown>;
+          return String(rec.id ?? rec._id ?? '').trim() === cleanCurrent;
+        })
+      : undefined;
+    if (byId) {
+      return { ok: true, profileId: cleanCurrent };
+    }
+    const byExt = profiles.find((p): p is Record<string, unknown> => {
+      if (!p || typeof p !== 'object') return false;
+      const rec = p as Record<string, unknown>;
+      return String(rec.externalId ?? '').trim() === CENTRAL_WA_PROFILE_EXTERNAL_ID;
+    });
+    if (byExt) {
+      const foundId = String(byExt.id ?? byExt._id ?? '').trim();
+      if (foundId) {
+        await saveCentralWaConfig(db, { zernioProfileId: foundId });
+        return { ok: true, profileId: foundId };
+      }
+    }
+  }
+
+  const created = await zernioV1Fetch(db, apiKey, '/profiles', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Zahya Central WhatsApp',
+      description: 'Zahya Official Central WhatsApp Cloud API',
+      externalId: CENTRAL_WA_PROFILE_EXTERNAL_ID,
+    }),
+  }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
+
+  if (!created.ok) {
+    return {
+      ok: false,
+      profileId: '',
+      error: extractZernioErrText(created.data, `Could not create Zernio profile (HTTP ${created.status}).`),
+    };
+  }
+  const pObj =
+    created.data.profile && typeof created.data.profile === 'object'
+      ? (created.data.profile as Record<string, unknown>)
+      : created.data;
+  const profileId = String(pObj.id ?? pObj._id ?? '').trim();
+  if (!profileId) {
+    return { ok: false, profileId: '', error: 'Zernio did not return a valid profile ID.' };
+  }
+  await saveCentralWaConfig(db, { zernioProfileId: profileId });
+  return { ok: true, profileId };
+}
+
 export async function listZernioWhatsappAccounts(
   db: D1Database,
   apiKey: string,
 ): Promise<Array<{ id: string; displayName: string; phone: string; profileId: string }>> {
   if (!apiKey) return [];
-  const res = await zernioV2Fetch(db, apiKey, '/accounts?limit=50').catch(() => ({
+  const res = await zernioV1Fetch(db, apiKey, '/accounts?limit=50', { method: 'GET' }).catch(() => ({
     ok: false,
     status: 502,
     data: {} as Record<string, unknown>,
@@ -295,13 +380,14 @@ export async function listZernioWhatsappAccounts(
     const obj = item as Record<string, unknown>;
     const plat = String(obj.platform ?? obj.type ?? '').toLowerCase();
     if (plat !== 'whatsapp') continue;
-    const id = String(obj._id ?? obj.id ?? '').trim();
+    const id = String(obj._id ?? obj.id ?? obj.accountId ?? '').trim();
     if (!id) continue;
+    const nestedProfile = obj.profile as Record<string, unknown> | undefined;
     out.push({
       id,
       displayName: String(obj.displayName ?? obj.username ?? obj.name ?? 'WhatsApp').trim(),
       phone: String(obj.phoneNumber ?? obj.username ?? obj.displayName ?? '').trim(),
-      profileId: String(obj.profileId ?? '').trim(),
+      profileId: String(obj.profileId ?? nestedProfile?.id ?? nestedProfile?._id ?? '').trim(),
     });
   }
   return out;
@@ -314,17 +400,18 @@ export async function listCentralWaTemplatesFromZernio(
 ): Promise<{ ok: boolean; templates: CentralWaRemoteTemplate[]; error?: string }> {
   if (!apiKey) return { ok: false, templates: [], error: 'ZERNIO_API_KEY is not configured.' };
   if (!accountId) return { ok: false, templates: [], error: 'Connect or select a Zahya WhatsApp account first.' };
-  const res = await zernioV2Fetch(
+  const res = await zernioV1Fetch(
     db,
     apiKey,
-    `/channels/whatsapp/${encodeURIComponent(accountId)}/templates?limit=100`,
+    `/whatsapp/templates?accountId=${encodeURIComponent(accountId)}`,
+    { method: 'GET' },
   ).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
 
   if (!res.ok) {
     return {
       ok: false,
       templates: [],
-      error: String(res.data.error ?? res.data.message ?? `Zernio returned HTTP ${res.status}`),
+      error: extractZernioErrText(res.data, `Zernio returned HTTP ${res.status}`),
     };
   }
   const list = Array.isArray(res.data.templates)
@@ -335,7 +422,26 @@ export async function listCentralWaTemplatesFromZernio(
   const templates: CentralWaRemoteTemplate[] = list.map((item) => {
     const obj = item as Record<string, unknown>;
     const comps = Array.isArray(obj.components) ? (obj.components as Array<Record<string, unknown>>) : [];
-    const bodyComp = comps.find((c) => String(c.type ?? '').toUpperCase() === 'BODY');
+    const bodyComp = comps.find((c) => String(c.type ?? '').toLowerCase() === 'body');
+    const btnsComp = comps.find((c) => String(c.type ?? '').toLowerCase() === 'buttons');
+    const rawBtns = Array.isArray(btnsComp?.buttons)
+      ? (btnsComp.buttons as Array<Record<string, unknown>>)
+      : [];
+    const buttons: CentralWaTemplateButton[] = rawBtns
+      .map((b): CentralWaTemplateButton | null => {
+        const bType = String(b.type ?? '').toLowerCase();
+        const text = String(b.text ?? '').trim();
+        if (!text) return null;
+        if (bType === 'url') {
+          const url = typeof b.url === 'string' ? b.url.trim() : '';
+          return { type: 'url', text, ...(url ? { url } : {}) };
+        }
+        if (bType === 'quick_reply') {
+          return { type: 'quick_reply', text };
+        }
+        return null;
+      })
+      .filter((b): b is CentralWaTemplateButton => b !== null);
     return {
       id: String(obj.id ?? obj._id ?? `${obj.name}_${obj.language}`),
       name: String(obj.name ?? ''),
@@ -343,6 +449,7 @@ export async function listCentralWaTemplatesFromZernio(
       category: String(obj.category ?? 'UTILITY').toUpperCase(),
       language: String(obj.language ?? 'ar'),
       bodyText: String(bodyComp?.text ?? obj.body ?? ''),
+      buttons,
     };
   });
   return { ok: true, templates };
@@ -362,24 +469,186 @@ export async function createCentralWaTemplateOnZernio(
   if (!apiKey || !accountId) {
     return { ok: false, error: 'Missing Zernio API key or connected WhatsApp account.' };
   }
-  const res = await zernioV2Fetch(
+  const res = await zernioV1Fetch(db, apiKey, '/whatsapp/templates', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': `tpl_${spec.name}_${spec.language}_${Date.now()}` },
+    body: JSON.stringify({
+      accountId,
+      name: spec.name,
+      category: spec.category,
+      language: spec.language,
+      components: spec.components,
+    }),
+  }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: extractZernioErrText(res.data, `Meta template create failed (${res.status})`),
+    };
+  }
+  const tplObj =
+    res.data.template && typeof res.data.template === 'object'
+      ? (res.data.template as Record<string, unknown>)
+      : res.data;
+  return { ok: true, status: String(tplObj.status ?? res.data.status ?? 'PENDING').toUpperCase() };
+}
+
+export async function patchCentralWaTemplateOnZernio(
+  db: D1Database,
+  apiKey: string,
+  accountId: string,
+  spec: {
+    name: string;
+    language: 'ar' | 'en';
+    components: Array<Record<string, unknown>>;
+  },
+): Promise<{ ok: boolean; status?: string; error?: string }> {
+  if (!apiKey || !accountId) {
+    return { ok: false, error: 'Missing Zernio API key or connected WhatsApp account.' };
+  }
+  const res = await zernioV1Fetch(
     db,
     apiKey,
-    `/channels/whatsapp/${encodeURIComponent(accountId)}/templates`,
+    `/whatsapp/templates/${encodeURIComponent(spec.name)}`,
     {
-      method: 'POST',
-      headers: { 'Idempotency-Key': `tpl_${spec.name}_${spec.language}_${Date.now()}` },
-      body: JSON.stringify(spec),
+      method: 'PATCH',
+      body: JSON.stringify({
+        accountId,
+        language: spec.language,
+        components: spec.components,
+      }),
     },
   ).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
 
   if (!res.ok) {
     return {
       ok: false,
-      error: String(res.data.error ?? res.data.message ?? `Meta template create failed (${res.status})`),
+      error: extractZernioErrText(res.data, `Meta template edit failed (${res.status})`),
     };
   }
-  return { ok: true, status: String(res.data.status ?? 'PENDING') };
+  const tplObj =
+    res.data.template && typeof res.data.template === 'object'
+      ? (res.data.template as Record<string, unknown>)
+      : res.data;
+  return { ok: true, status: String(tplObj.status ?? res.data.status ?? 'PENDING').toUpperCase() };
+}
+
+export async function deleteCentralWaTemplateOnZernio(
+  db: D1Database,
+  apiKey: string,
+  accountId: string,
+  name: string,
+  language?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!apiKey || !accountId || !name) {
+    return { ok: false, error: 'Missing accountId or template name.' };
+  }
+  const q = new URLSearchParams({ accountId });
+  if (language) q.set('language', language);
+  const res = await zernioV1Fetch(
+    db,
+    apiKey,
+    `/whatsapp/templates/${encodeURIComponent(name)}?${q.toString()}`,
+    { method: 'DELETE' },
+  ).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: extractZernioErrText(res.data, `Meta template delete failed (${res.status})`),
+    };
+  }
+  return { ok: true };
+}
+
+export async function upsertCentralWaStepTemplate(
+  db: D1Database,
+  apiKey: string,
+  accountId: string,
+  input: {
+    name: string;
+    category: 'UTILITY' | 'MARKETING';
+    language: 'ar' | 'en';
+    bodyText: string;
+    buttons?: CentralWaTemplateButton[];
+  },
+  existingTemplates?: CentralWaRemoteTemplate[],
+): Promise<{
+  ok: boolean;
+  templateName: string;
+  status?: string;
+  action?: 'created' | 'updated' | 'versioned';
+  error?: string;
+}> {
+  const cleanName = input.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_');
+  const safeName = /^[a-z]/.test(cleanName) ? cleanName : `zahya_${cleanName}`;
+  const components = buildMetaTemplateComponents(input.bodyText, input.buttons, input.language);
+
+  const remoteList =
+    existingTemplates ??
+    (await listCentralWaTemplatesFromZernio(db, apiKey, accountId)).templates;
+
+  const sameLangMatch = remoteList.find(
+    (t) =>
+      t.name === safeName &&
+      (t.language === input.language || t.language.startsWith(`${input.language}_`)),
+  );
+
+  if (!sameLangMatch) {
+    const created = await createCentralWaTemplateOnZernio(db, apiKey, accountId, {
+      name: safeName,
+      category: input.category,
+      language: input.language,
+      components,
+    });
+    return {
+      ok: created.ok,
+      templateName: safeName,
+      status: created.status,
+      action: 'created',
+      ...(created.error ? { error: created.error } : {}),
+    };
+  }
+
+  // Template exists for this language -> try editing in-place via PATCH
+  const patched = await patchCentralWaTemplateOnZernio(db, apiKey, accountId, {
+    name: safeName,
+    language: input.language,
+    components,
+  });
+  if (patched.ok) {
+    return {
+      ok: true,
+      templateName: safeName,
+      status: patched.status,
+      action: 'updated',
+    };
+  }
+
+  // If Meta blocks PATCH (e.g. currently PENDING or edited within 24h), auto-create {baseName}_v{N}
+  const baseName = safeName.replace(/_v\d+$/, '');
+  const usedNames = new Set(remoteList.map((t) => t.name));
+  let nextN = 2;
+  while (usedNames.has(`${baseName}_v${nextN}`) && nextN < 50) {
+    nextN++;
+  }
+  const versionedName = `${baseName}_v${nextN}`;
+  const created = await createCentralWaTemplateOnZernio(db, apiKey, accountId, {
+    name: versionedName,
+    category: input.category,
+    language: input.language,
+    components,
+  });
+  return {
+    ok: created.ok,
+    templateName: created.ok ? versionedName : safeName,
+    status: created.status,
+    action: created.ok ? 'versioned' : undefined,
+    ...(created.error ? { error: created.error } : {}),
+  };
 }
 
 async function logCentralWaDispatch(
@@ -439,6 +708,40 @@ async function getTodayUniqueMetaRecipients(db: D1Database, nowIso: string): Pro
     .all<{ recipient_phone: string }>()
     .catch(() => ({ results: [] as Array<{ recipient_phone: string }> }));
   return new Set((rows.results ?? []).map((r) => r.recipient_phone));
+}
+
+function buildTemplateParamsForStep(
+  step: CentralWaAutomationStep,
+  booking: BookingRow,
+  provider: ProviderRow,
+): string[] {
+  const lang = step.templateLang;
+  const dateLabel = formatDmWeekdayDateLabel(booking.booking_date, lang);
+  const timeLabel = formatDmBookingTimeLabel(booking.start_time, booking.end_time, lang);
+  const clientName = (booking.client_name || (lang === 'ar' ? 'عميلنا' : 'Guest')).slice(0, 60);
+  const storeName = (provider.name || 'Zahya').slice(0, 60);
+  const serviceName = (booking.service_summary || (lang === 'ar' ? 'موعدك' : 'Appointment')).slice(0, 80);
+  const allBodyVals = [clientName, storeName, serviceName, dateLabel, timeLabel];
+
+  const defaultStep = DEFAULT_CENTRAL_WA_STEPS.find((d) => d.trigger === step.trigger);
+  const { maxBodyVar, hasDynamicUrlButton } = countTemplateParamSlots(
+    step.bodyText || defaultStep?.bodyText || '',
+    step.buttons ?? defaultStep?.buttons,
+  );
+  const fallbackCount = step.trigger === 'post_visit_review' ? 4 : 5;
+  const bodyCount = maxBodyVar > 0 ? maxBodyVar : fallbackCount;
+  const params: string[] = [];
+  for (let i = 0; i < bodyCount; i++) {
+    params.push(allBodyVals[i] ?? '-');
+  }
+  if (
+    hasDynamicUrlButton &&
+    booking.qr_token &&
+    !booking.qr_token.startsWith('noqr_')
+  ) {
+    params.push(booking.qr_token);
+  }
+  return params;
 }
 
 function buildTemplateComponentsForStep(
@@ -558,10 +861,12 @@ export async function dispatchCentralWaForBookingEvent(
     return { sent: false, reason: 'meta_daily_tier_reached' };
   }
 
+  const templateParams = buildTemplateParamsForStep(step, booking, provider);
   const templatePayload = {
     name: step.templateName,
     language: step.templateLang,
     components: buildTemplateComponentsForStep(step, booking, provider),
+    params: templateParams,
   };
 
   let sendRes: { ok: boolean; externalMessageId?: string; error?: string };
@@ -574,22 +879,27 @@ export async function dispatchCentralWaForBookingEvent(
   } else {
     const apiKey = (env.ZERNIO_API_KEY || '').trim();
     if (!apiKey) return { sent: false, reason: 'missing_api_key' };
-    const r = await zernioV2Fetch(db, apiKey, '/messages', {
+    const r = await zernioV1Fetch(db, apiKey, '/inbox/conversations', {
       method: 'POST',
       headers: { 'Idempotency-Key': `cwa_${booking.id}_${step.id}` },
       body: JSON.stringify({
         accountId: config.zernioAccountId,
-        to: phoneE164,
-        template: templatePayload,
+        participantId: phoneE164.replace(/^\+/, ''),
+        templateName: step.templateName,
+        templateLanguage: step.templateLang,
+        ...(templateParams.length > 0 ? { templateParams } : {}),
       }),
     }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
     const extId = String(
-      (r.data.message as Record<string, unknown> | undefined)?.id ?? r.data.id ?? '',
+      (r.data.message as Record<string, unknown> | undefined)?.id ??
+        (r.data.data as Record<string, unknown> | undefined)?.id ??
+        r.data.id ??
+        '',
     ).trim();
     sendRes = {
       ok: r.ok,
       externalMessageId: extId,
-      error: r.ok ? '' : String(r.data.error ?? r.data.message ?? `HTTP ${r.status}`),
+      error: r.ok ? '' : extractZernioErrText(r.data, `HTTP ${r.status}`),
     };
   }
 
@@ -804,23 +1114,28 @@ async function sendCentralFreeReply(
     const apiKey = (env.ZERNIO_API_KEY || '').trim();
     if (!apiKey) return false;
     const postbacks = (buttons ?? []).filter((b) => b.type === 'postback').slice(0, 3);
-    const bodyObj: Record<string, unknown> = {
-      accountId,
-      ...(conversationId ? {} : { to: phoneE164 }),
-      message: sliceSafeUnicode(text, 1000),
-      ...(postbacks.length > 0
-        ? {
-            buttons: postbacks.map((b) => ({
-              type: 'postback',
-              title: sliceSafeUnicode(b.title, 20),
-              payload: b.payload || b.title,
-            })),
-          }
-        : {}),
-    };
+    const bodyObj: Record<string, unknown> = conversationId
+      ? {
+          accountId,
+          message: sliceSafeUnicode(text, 1000),
+          ...(postbacks.length > 0
+            ? {
+                buttons: postbacks.map((b) => ({
+                  type: 'postback',
+                  title: sliceSafeUnicode(b.title, 20),
+                  payload: b.payload || b.title,
+                })),
+              }
+            : {}),
+        }
+      : {
+          accountId,
+          participantId: phoneE164.replace(/^\+/, ''),
+          message: sliceSafeUnicode(text, 1000),
+        };
     const url = conversationId
       ? `${ZERNIO_API_V1}/inbox/conversations/${encodeURIComponent(conversationId)}/messages`
-      : `${ZERNIO_API_V2}/messages`;
+      : `${ZERNIO_API_V1}/inbox/conversations`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -974,14 +1289,31 @@ export async function handleCentralWaInboundWebhook(
   }
 
   // 3. Post-Visit Review Button Taps (Amazing / Fine / Feedback -> Free 24h Branched Follow-up!)
+  const reviewStepCfg = config.steps.find((s) => s.trigger === 'post_visit_review');
+  const matchesConfiguredBtn = (btnText: string | undefined) => {
+    const clean = (btnText || '').trim().toLowerCase();
+    return Boolean(clean && (rawText.toLowerCase() === clean || combinedLower.includes(clean)));
+  };
   const isAmazing =
-    combinedLower.includes('ممتاز') || combinedLower.includes('amazing') || rawPayload === 'REVIEW_AMAZING';
+    combinedLower.includes('ممتاز') ||
+    combinedLower.includes('amazing') ||
+    rawPayload === 'REVIEW_AMAZING' ||
+    matchesConfiguredBtn(reviewStepCfg?.buttons?.[0]?.text);
   const isFine =
-    !isAmazing && (combinedLower.includes('جيد') || combinedLower.includes('fine') || combinedLower.includes('okay') || rawPayload === 'REVIEW_FINE');
+    !isAmazing &&
+    (combinedLower.includes('جيد') ||
+      combinedLower.includes('fine') ||
+      combinedLower.includes('okay') ||
+      rawPayload === 'REVIEW_FINE' ||
+      matchesConfiguredBtn(reviewStepCfg?.buttons?.[1]?.text));
   const isFeedback =
     !isAmazing &&
     !isFine &&
-    (combinedLower.includes('ملاحظ') || combinedLower.includes('تحسين') || combinedLower.includes('feedback') || rawPayload === 'REVIEW_FEEDBACK');
+    (combinedLower.includes('ملاحظ') ||
+      combinedLower.includes('تحسين') ||
+      combinedLower.includes('feedback') ||
+      rawPayload === 'REVIEW_FEEDBACK' ||
+      matchesConfiguredBtn(reviewStepCfg?.buttons?.[2]?.text));
 
   if (isAmazing || isFine || isFeedback) {
     const bucket: 'amazing' | 'fine' | 'feedback' = isAmazing ? 'amazing' : isFine ? 'fine' : 'feedback';
@@ -1033,7 +1365,13 @@ export async function handleCentralWaInboundWebhook(
   }
 
   // 4. Reminder: Confirm Attendance
-  if (combinedLower.includes('تأكيد الحضور') || combinedLower.includes('confirm arrival') || rawPayload === 'REMINDER_CONFIRM') {
+  const reminderStepCfg = config.steps.find((s) => s.trigger === 'appointment_reminder');
+  if (
+    combinedLower.includes('تأكيد الحضور') ||
+    combinedLower.includes('confirm arrival') ||
+    rawPayload === 'REMINDER_CONFIRM' ||
+    matchesConfiguredBtn(reminderStepCfg?.buttons?.[0]?.text)
+  ) {
     await updateSession('idle');
     let msg = renderFlowTokens(
       lang === 'ar' ? config.flows.confirmThanksAr : config.flows.confirmThanksEn,
@@ -1087,7 +1425,8 @@ export async function handleCentralWaInboundWebhook(
     combinedLower.includes('إلغاء الحجز') ||
     combinedLower.includes('الغاء الحجز') ||
     combinedLower === 'cancel' ||
-    rawPayload === 'REMINDER_CANCEL';
+    rawPayload === 'REMINDER_CANCEL' ||
+    matchesConfiguredBtn(reminderStepCfg?.buttons?.[2]?.text);
 
   const isConfirmCancelTap =
     rawPayload === 'CWA_CONFIRM_CANCEL' ||
@@ -1098,7 +1437,8 @@ export async function handleCentralWaInboundWebhook(
     rawPayload === 'CWA_RESCUE_RESCHEDULE' ||
     combinedLower.includes('تعديل الموعد') ||
     combinedLower.includes('reschedule') ||
-    combinedLower.includes('نقل الموعد');
+    combinedLower.includes('نقل الموعد') ||
+    matchesConfiguredBtn(reminderStepCfg?.buttons?.[1]?.text);
 
   if (isRescueRescheduleTap) {
     return startFreeRescheduleDatePicker();
@@ -1489,25 +1829,99 @@ export async function handleSuperadminCentralWaRoutes(
 
   if (path === '/api/superadmin/central-wa/connect' && method === 'POST') {
     if (!apiKey) return json({ error: 'ZERNIO_API_KEY is not configured on the Worker.' }, 400);
+    const body = (await request.json().catch(() => ({}))) as { onboarding?: string };
+    const onboarding: 'api' | 'business_app' =
+      body.onboarding === 'business_app' ? 'business_app' : 'api';
     const config = await loadCentralWaConfig(env.DB);
+    const profileRes = await ensureCentralWaZernioProfile(env.DB, apiKey, config.zernioProfileId);
+    if (!profileRes.ok || !profileRes.profileId) {
+      return json({ error: profileRes.error || 'Could not initialize Zahya WhatsApp profile.' }, 502);
+    }
     const redirectUrl = `${origin}/superadmin?tab=whatsapp&wa=connected`;
-    const r = await zernioV2Fetch(env.DB, apiKey, '/connections', {
-      method: 'POST',
-      body: JSON.stringify({
-        platform: 'whatsapp',
-        ...(config.zernioProfileId ? { profileId: config.zernioProfileId } : {}),
-        redirectUrl,
-        onboarding: 'api',
-      }),
-    }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
-    const authUrl = String(r.data.authUrl ?? r.data.url ?? '').trim();
+    const qs = new URLSearchParams({
+      profileId: profileRes.profileId,
+      redirect_url: redirectUrl,
+      signup: 'hosted',
+      onboarding,
+      brandName: 'Zahya',
+    });
+    const r = await zernioV1Fetch(
+      env.DB,
+      apiKey,
+      `/connect/whatsapp?${qs.toString()}`,
+      { method: 'GET' },
+    ).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
+
+    if (r.ok && r.data.account && typeof r.data.account === 'object') {
+      const acc = r.data.account as Record<string, unknown>;
+      const accId = String(acc._id ?? acc.id ?? acc.accountId ?? '').trim();
+      const phone = String(acc.phoneNumber ?? acc.username ?? acc.displayName ?? '').trim();
+      if (accId) {
+        const saved = await saveCentralWaConfig(env.DB, {
+          zernioProfileId: profileRes.profileId,
+          zernioAccountId: accId,
+          phoneDisplay: phone || config.phoneDisplay,
+          enabled: true,
+        });
+        return json({ alreadyConnected: true, config: saved });
+      }
+    }
+
+    const authUrl = String(r.data.authUrl ?? r.data.connectUrl ?? r.data.url ?? '').trim();
     if (!r.ok || !authUrl) {
       return json(
-        { error: String(r.data.error ?? r.data.message ?? 'Could not create Zernio WhatsApp connect URL.') },
+        { error: extractZernioErrText(r.data, `Could not start WhatsApp connection (HTTP ${r.status}).`) },
         502,
       );
     }
-    return json({ authUrl });
+    return json({ authUrl, profileId: profileRes.profileId });
+  }
+
+  if (path === '/api/superadmin/central-wa/sync-connection' && method === 'POST') {
+    if (!apiKey) return json({ error: 'ZERNIO_API_KEY is not configured on the Worker.' }, 400);
+    const body = (await request.json().catch(() => ({}))) as {
+      accountId?: string;
+      profileId?: string;
+      username?: string;
+    };
+    const config = await loadCentralWaConfig(env.DB);
+    const waAccounts = await listZernioWhatsappAccounts(env.DB, apiKey);
+    const targetAccId = (body.accountId || '').trim();
+    const targetProfileId = (body.profileId || config.zernioProfileId || '').trim();
+    const matched =
+      (targetAccId ? waAccounts.find((a) => a.id === targetAccId) : undefined) ??
+      (targetProfileId ? waAccounts.find((a) => a.profileId === targetProfileId) : undefined) ??
+      (waAccounts.length === 1 ? waAccounts[0] : undefined);
+
+    const nextAccId = matched?.id || targetAccId || config.zernioAccountId;
+    const nextProfileId = matched?.profileId || targetProfileId || config.zernioProfileId;
+    const nextPhone = matched?.phone || (body.username || '').trim() || config.phoneDisplay;
+    const saved = await saveCentralWaConfig(env.DB, {
+      ...(nextAccId ? { zernioAccountId: nextAccId } : {}),
+      ...(nextProfileId ? { zernioProfileId: nextProfileId } : {}),
+      ...(nextPhone ? { phoneDisplay: nextPhone } : {}),
+      ...(nextAccId && !config.zernioAccountId ? { enabled: true } : {}),
+    });
+    return json({ ok: true, config: saved, availableAccounts: waAccounts });
+  }
+
+  if (path === '/api/superadmin/central-wa/disconnect' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as { unlinkRemote?: boolean };
+    const config = await loadCentralWaConfig(env.DB);
+    if (body.unlinkRemote && config.zernioAccountId && apiKey) {
+      await zernioV1Fetch(
+        env.DB,
+        apiKey,
+        `/accounts/${encodeURIComponent(config.zernioAccountId)}`,
+        { method: 'DELETE' },
+      ).catch(() => {});
+    }
+    const saved = await saveCentralWaConfig(env.DB, {
+      zernioAccountId: '',
+      phoneDisplay: '',
+      enabled: false,
+    });
+    return json({ ok: true, config: saved });
   }
 
   if (path === '/api/superadmin/central-wa/templates' && method === 'GET') {
@@ -1517,40 +1931,143 @@ export async function handleSuperadminCentralWaRoutes(
     return json({ templates: res.templates });
   }
 
+  if (path === '/api/superadmin/central-wa/templates' && method === 'DELETE') {
+    const config = await loadCentralWaConfig(env.DB);
+    if (!config.zernioAccountId) return json({ error: 'No WhatsApp account connected.' }, 400);
+    const q = new URL(request.url).searchParams;
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const name = String(q.get('name') ?? body.name ?? '').trim();
+    const language = String(q.get('language') ?? body.language ?? '').trim();
+    if (!name) return json({ error: 'Template name is required.' }, 400);
+    const del = await deleteCentralWaTemplateOnZernio(
+      env.DB,
+      apiKey,
+      config.zernioAccountId,
+      name,
+      language || undefined,
+    );
+    if (!del.ok) return json({ error: del.error }, 400);
+    return json({ ok: true });
+  }
+
   if (path === '/api/superadmin/central-wa/templates' && method === 'POST') {
     const config = await loadCentralWaConfig(env.DB);
     if (!config.zernioAccountId) {
-      return json({ error: 'Select or connect Zahya Central WhatsApp account first.' }, 400);
+      return json({ error: 'Connect your Zahya WhatsApp number first.' }, 400);
     }
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+
     if (body.mode === 'seed_defaults') {
-      const results: Array<{ name: string; ok: boolean; status?: string; error?: string }> = [];
-      for (const spec of DEFAULT_META_TEMPLATES_SEED) {
-        const res = await createCentralWaTemplateOnZernio(env.DB, apiKey, config.zernioAccountId, {
-          name: spec.name,
-          category: spec.category,
-          language: spec.language,
-          components: spec.components,
+      const existing = (await listCentralWaTemplatesFromZernio(env.DB, apiKey, config.zernioAccountId)).templates;
+      const results: Array<{
+        stepId: string;
+        name: string;
+        ok: boolean;
+        status?: string;
+        action?: string;
+        error?: string;
+      }> = [];
+      const updatedSteps = config.steps.map((s) => ({ ...s }));
+      for (let i = 0; i < updatedSteps.length; i++) {
+        const step = updatedSteps[i];
+        const fallback = DEFAULT_CENTRAL_WA_STEPS.find((d) => d.trigger === step.trigger);
+        const bodyText = (step.bodyText || fallback?.bodyText || '').trim();
+        const buttons = step.buttons ?? fallback?.buttons ?? [];
+        const res = await upsertCentralWaStepTemplate(
+          env.DB,
+          apiKey,
+          config.zernioAccountId,
+          {
+            name: step.templateName,
+            category: step.category,
+            language: step.templateLang,
+            bodyText,
+            buttons,
+          },
+          existing,
+        );
+        if (res.ok && res.templateName !== step.templateName) {
+          updatedSteps[i] = { ...step, templateName: res.templateName };
+        }
+        results.push({
+          stepId: step.id,
+          name: res.templateName,
+          ok: res.ok,
+          status: res.status,
+          action: res.action,
+          ...(res.error ? { error: res.error } : {}),
         });
-        results.push({ name: spec.name, ...res });
       }
-      return json({ results });
+      const saved = await saveCentralWaConfig(env.DB, { steps: updatedSteps });
+      return json({ results, config: saved });
     }
 
-    const name = String(body.name ?? '')
+    if (body.mode === 'upsert_step') {
+      const stepId = String(body.stepId ?? '').trim();
+      const idx = config.steps.findIndex((s) => s.id === stepId);
+      if (idx < 0) return json({ error: 'Automation step not found.' }, 404);
+      const currentStep = config.steps[idx];
+      const nextLang: 'ar' | 'en' = body.templateLang === 'en' ? 'en' : body.templateLang === 'ar' ? 'ar' : currentStep.templateLang;
+      const nextBody =
+        typeof body.bodyText === 'string' && body.bodyText.trim()
+          ? body.bodyText.trim().slice(0, 1024)
+          : currentStep.bodyText || '';
+      const nextButtons: CentralWaTemplateButton[] = Array.isArray(body.buttons)
+        ? (body.buttons as CentralWaTemplateButton[])
+        : currentStep.buttons ?? [];
+      const requestedName =
+        typeof body.templateName === 'string' && body.templateName.trim()
+          ? body.templateName
+          : currentStep.templateName;
+
+      if (!nextBody) return json({ error: 'Message text cannot be empty.' }, 400);
+
+      const res = await upsertCentralWaStepTemplate(env.DB, apiKey, config.zernioAccountId, {
+        name: requestedName,
+        category: currentStep.category,
+        language: nextLang,
+        bodyText: nextBody,
+        buttons: nextButtons,
+      });
+      if (!res.ok) {
+        return json({ error: res.error || 'Could not submit template to Meta.' }, 400);
+      }
+      const updatedSteps = config.steps.map((s, i) =>
+        i === idx
+          ? {
+              ...s,
+              templateName: res.templateName,
+              templateLang: nextLang,
+              bodyText: nextBody,
+              buttons: nextButtons,
+              ...(body.offsetMinutes !== undefined ? { offsetMinutes: Number(body.offsetMinutes) } : {}),
+              ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
+            }
+          : s,
+      );
+      const saved = await saveCentralWaConfig(env.DB, { steps: updatedSteps });
+      return json({
+        ok: true,
+        templateName: res.templateName,
+        status: res.status || 'PENDING',
+        action: res.action,
+        config: saved,
+      });
+    }
+
+    const rawName = String(body.name ?? '')
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_]/g, '_');
+    const name = /^[a-z]/.test(rawName) ? rawName : rawName ? `tpl_${rawName}` : '';
     const bodyText = String(body.bodyText ?? '').trim();
     const language = body.language === 'en' ? 'en' : 'ar';
     const category = body.category === 'MARKETING' ? 'MARKETING' : 'UTILITY';
     if (!name || !bodyText) {
       return json({ error: 'Template name and body text are required.' }, 400);
     }
-    const components: Array<Record<string, unknown>> = [{ type: 'BODY', text: bodyText }];
-    if (Array.isArray(body.buttons) && body.buttons.length > 0) {
-      components.push({ type: 'BUTTONS', buttons: body.buttons });
-    }
+    const buttons = Array.isArray(body.buttons) ? (body.buttons as CentralWaTemplateButton[]) : undefined;
+    const components = buildMetaTemplateComponents(bodyText, buttons, language);
     const created = await createCentralWaTemplateOnZernio(env.DB, apiKey, config.zernioAccountId, {
       name,
       category,
@@ -1558,7 +2075,7 @@ export async function handleSuperadminCentralWaRoutes(
       components,
     });
     if (!created.ok) return json({ error: created.error }, 400);
-    return json({ ok: true, status: created.status }, 201);
+    return json({ ok: true, name, status: created.status }, 201);
   }
 
   if (path === '/api/superadmin/central-wa/run-cron' && method === 'POST') {
@@ -1568,23 +2085,47 @@ export async function handleSuperadminCentralWaRoutes(
 
   if (path === '/api/superadmin/central-wa/test-send' && method === 'POST') {
     const config = await loadCentralWaConfig(env.DB);
-    if (!config.zernioAccountId) return json({ error: 'No Zahya WhatsApp account configured.' }, 400);
+    if (!config.zernioAccountId) return json({ error: 'No Zahya WhatsApp account connected.' }, 400);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const to = normalizeWhatsappE164(String(body.phone ?? ''));
     const templateName = String(body.templateName ?? '').trim();
-    const language = body.language === 'en' ? 'en' : 'ar';
+    const language: 'ar' | 'en' = body.language === 'en' ? 'en' : 'ar';
     if (!to || !templateName) return json({ error: 'Valid phone number and template name are required.' }, 400);
-    const r = await zernioV2Fetch(env.DB, apiKey, '/messages', {
+
+    // Auto-populate realistic sample variables so test send never fails with INVALID_TEMPLATE_PARAMS
+    const matchedStep = config.steps.find((s) => s.templateName === templateName);
+    let bodyForSlots = matchedStep?.bodyText || '';
+    let btnsForSlots = matchedStep?.buttons;
+    if (!bodyForSlots) {
+      const remote = (await listCentralWaTemplatesFromZernio(env.DB, apiKey, config.zernioAccountId)).templates.find(
+        (t) => t.name === templateName,
+      );
+      bodyForSlots = remote?.bodyText || '';
+      btnsForSlots = remote?.buttons;
+    }
+    const { maxBodyVar, hasDynamicUrlButton } = countTemplateParamSlots(bodyForSlots, btnsForSlots);
+    const samples = language === 'en' ? SAMPLE_TEMPLATE_VARS_EN : SAMPLE_TEMPLATE_VARS_AR;
+    const templateParams: string[] = [];
+    for (let i = 0; i < maxBodyVar; i++) {
+      templateParams.push(samples[i] ?? `Test ${i + 1}`);
+    }
+    if (hasDynamicUrlButton) {
+      templateParams.push('qr_test_demo');
+    }
+
+    const r = await zernioV1Fetch(env.DB, apiKey, '/inbox/conversations', {
       method: 'POST',
       headers: { 'Idempotency-Key': `test_${Date.now()}` },
       body: JSON.stringify({
         accountId: config.zernioAccountId,
-        to,
-        template: { name: templateName, language },
+        participantId: to.replace(/^\+/, ''),
+        templateName,
+        templateLanguage: language,
+        ...(templateParams.length > 0 ? { templateParams } : {}),
       }),
     }).catch(() => ({ ok: false, status: 502, data: {} as Record<string, unknown> }));
     if (!r.ok) {
-      return json({ error: String(r.data.error ?? r.data.message ?? `Send failed (${r.status})`) }, 400);
+      return json({ error: extractZernioErrText(r.data, `Send failed (HTTP ${r.status})`) }, 400);
     }
     await logCentralWaDispatch(env.DB, {
       bookingId: 'test',
