@@ -44,6 +44,7 @@ import {
 } from '../components/AdminScheduleCalendar.tsx';
 import { AdminAnalyticsTab } from '../components/AdminAnalyticsTab.tsx';
 import { AdminOffersTab } from '../components/AdminOffersTab.tsx';
+import { AdminReviewsTab } from '../components/AdminReviewsTab.tsx';
 import { AdminTeamTab } from '../components/AdminTeamTab.tsx';
 import { AiConnectPanel } from '../components/AiConnectPanel.tsx';
 import { BranchesSettingsCard, BranchScopePicker } from '../components/BranchControls.tsx';
@@ -52,6 +53,7 @@ import { ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
+import { buildStoreWhatsAppGreetingSamples, CANCEL_RESCUE_PRESETS } from '../../shared/centralWa.ts';
 import { DAYS_OF_WEEK } from '../lib/i18n.ts';
 import { optimizeImageForUpload } from '../lib/optimizeImage.ts';
 import {
@@ -78,6 +80,7 @@ import type {
 
 type Tab =
   | 'bookings'
+  | 'reviews'
   | 'crm'
   | 'analytics'
   | 'services'
@@ -414,7 +417,6 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     const items: Array<{ id: Tab; label: string; Icon: typeof Users }> = [];
     if (can('manage_team')) items.push({ id: 'team', label: 'Team', Icon: Users });
     if (can('manage_settings')) {
-      items.push({ id: 'ai', label: 'Connect AI', Icon: Bot });
       items.push({ id: 'settings', label: 'Settings', Icon: Settings });
     }
     return items;
@@ -423,6 +425,7 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
   const allAllowedTabIds = useMemo(() => {
     const ids: Tab[] = [];
     if (can('view_schedule') || can('manage_bookings')) ids.push('bookings');
+    ids.push('reviews');
     ids.push('crm');
     if (can('manage_settings')) ids.push('analytics');
     for (const c of catalogTabs) ids.push(c.id);
@@ -775,22 +778,6 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               </button>
             )}
 
-            <button type="button" onClick={() => switchAdminTab('crm')} className={navButtonClass(tab === 'crm')}>
-              <span className="flex items-center gap-2.5">
-                <Inbox size={17} /> CRM
-              </span>
-              {crmNeedsHumanCount > 0 && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                    tab === 'crm' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-700'
-                  }`}
-                >
-                  <span className="h-[5px] w-[5px] rounded-full bg-rose-600" />
-                  {crmNeedsHumanCount}
-                </span>
-              )}
-            </button>
-
             {catalogTabs.length > 0 && (
               <button
                 type="button"
@@ -803,13 +790,11 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
               </button>
             )}
 
-            {canAnalytics && (
-              <button type="button" onClick={() => switchAdminTab('analytics')} className={navButtonClass(tab === 'analytics')}>
-                <span className="flex items-center gap-2.5">
-                  <BarChart3 size={17} /> Analytics
-                </span>
-              </button>
-            )}
+            <button type="button" onClick={() => switchAdminTab('reviews')} className={navButtonClass(tab === 'reviews')}>
+              <span className="flex items-center gap-2.5">
+                <Star size={17} /> Reviews
+              </span>
+            </button>
 
             {moreTabs.length > 0 && (
               <div className="my-3 border-t border-stone-100 pt-3 space-y-1">
@@ -1037,6 +1022,8 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             />
           )}
 
+          {tab === 'reviews' && <AdminReviewsTab adminFetch={adminFetch} />}
+
           {tab === 'crm' && (
             <AdminCrmTab
               provider={provider}
@@ -1211,20 +1198,6 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => switchAdminTab('crm')}
-            className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
-              tab === 'crm' ? 'text-ink' : 'text-stone-400'
-            }`}
-          >
-            <Inbox size={20} strokeWidth={tab === 'crm' ? 2.4 : 1.8} />
-            <span>CRM</span>
-            {crmNeedsHumanCount > 0 && (
-              <span className="absolute top-1 end-[28%] h-2 w-2 rounded-full bg-rose-600 ring-2 ring-white" />
-            )}
-          </button>
-
           {catalogTabs.length > 0 && (
             <button
               type="button"
@@ -1238,18 +1211,16 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
             </button>
           )}
 
-          {canAnalytics && (
-            <button
-              type="button"
-              onClick={() => switchAdminTab('analytics')}
-              className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
-                tab === 'analytics' ? 'text-ink' : 'text-stone-400'
-              }`}
-            >
-              <BarChart3 size={20} strokeWidth={tab === 'analytics' ? 2.4 : 1.8} />
-              <span>Stats</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => switchAdminTab('reviews')}
+            className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition ${
+              tab === 'reviews' ? 'text-ink' : 'text-stone-400'
+            }`}
+          >
+            <Star size={20} strokeWidth={tab === 'reviews' ? 2.4 : 1.8} />
+            <span>Reviews</span>
+          </button>
 
           {moreTabs.length > 0 && (
             <button
@@ -2139,7 +2110,15 @@ function SettingsTab({
   const [openHour, setOpenHour] = useState(provider.openHour);
   const [closeHour, setCloseHour] = useState(provider.closeHour);
   const [workingDays, setWorkingDays] = useState<string[]>(provider.workingDays);
+  const [cancelRescueEnabled, setCancelRescueEnabled] = useState(provider.cancelRescueEnabled !== false);
+  const [cancelRescueIncentive, setCancelRescueIncentive] = useState(provider.cancelRescueIncentive || '');
+  const [copiedGreetingLang, setCopiedGreetingLang] = useState<'' | 'ar' | 'en'>('');
   const [saving, setSaving] = useState(false);
+
+  const greetingSamples = buildStoreWhatsAppGreetingSamples(
+    name || provider.name,
+    `${window.location.origin}/${provider.slug}`,
+  );
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -2170,6 +2149,8 @@ function SettingsTab({
           openHour,
           closeHour,
           workingDays,
+          cancelRescueEnabled,
+          cancelRescueIncentive,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -2198,7 +2179,7 @@ function SettingsTab({
             ['brand', 'Brand'],
             ['hours', 'Hours & Locations'],
             ['payments', 'Payments'],
-            ['tracking', 'Tracking'],
+            ['tracking', 'WhatsApp & Cancel Rescue'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -2394,20 +2375,118 @@ function SettingsTab({
         )}
 
         {section === 'tracking' && (
-          <div className="max-w-md space-y-2">
-            <label className="field-label flex items-center gap-2">
-              <span>Meta Pixel ID</span>
-              {!isProviderProActive(provider) && (
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">Pro</span>
+          <div className="space-y-6">
+            {/* Store-Owner Cancel Rescue Incentive */}
+            <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Cancel Rescue Incentive</h3>
+                <p className="mt-0.5 text-xs text-stone-500">
+                  When a client taps <b>Cancel</b> on their Zahya WhatsApp reminder, Zahya automatically offers your chosen incentive to encourage them to reschedule instead.
+                </p>
+              </div>
+              <ToggleSwitch
+                checked={cancelRescueEnabled}
+                onChange={setCancelRescueEnabled}
+                label="Offer an incentive to save cancellations"
+              />
+              {cancelRescueEnabled && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex flex-wrap gap-1.5">
+                    {CANCEL_RESCUE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setCancelRescueIncentive(preset.text)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          cancelRescueIncentive === preset.text
+                            ? 'border-ink bg-ink text-white'
+                            : 'border-stone-200 bg-white text-stone-700 hover:border-ink'
+                        }`}
+                      >
+                        {preset.labelEn}
+                      </button>
+                    ))}
+                  </div>
+                  <div>
+                    <label className="field-label">Your Custom Reschedule Offer</label>
+                    <input
+                      dir="auto"
+                      maxLength={220}
+                      value={cancelRescueIncentive}
+                      onChange={(e) => setCancelRescueIncentive(e.target.value)}
+                      placeholder="e.g. 10% off if you reschedule to another day / خصم 10% عند تغيير الموعد"
+                      className="field-input text-xs"
+                    />
+                  </div>
+                </div>
               )}
-            </label>
-            <input
-              value={metaPixelId}
-              onChange={(e) => setMetaPixelId(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
-              disabled={!isProviderProActive(provider)}
-              placeholder={isProviderProActive(provider) ? '123456789012345' : 'Upgrade to Pro'}
-              className="field-input disabled:bg-stone-50 disabled:text-stone-400"
-            />
+            </div>
+
+            {/* Free WhatsApp Business Greeting Setup Guide */}
+            <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-4">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Free WhatsApp Business Greeting Message</h3>
+                <p className="mt-0.5 text-xs text-stone-500">
+                  No API setup needed — copy one of these greetings into your WhatsApp Business app (<b>Business Tools → Greeting Message</b>) so every new message gets your booking link, and Zahya&apos;s official WhatsApp handles QR Passes, Reminders &amp; Reviews automatically.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-ink">Arabic Greeting</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(greetingSamples.ar);
+                        setCopiedGreetingLang('ar');
+                        setTimeout(() => setCopiedGreetingLang(''), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-1 text-[11px] font-semibold text-ink hover:bg-stone-100"
+                    >
+                      {copiedGreetingLang === 'ar' ? <Check size={11} /> : <Copy size={11} />}
+                      {copiedGreetingLang === 'ar' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <p dir="rtl" className="whitespace-pre-wrap text-[11.5px] leading-relaxed text-stone-700">
+                    {greetingSamples.ar}
+                  </p>
+                </div>
+
+                <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50/70 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-ink">English Greeting</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(greetingSamples.en);
+                        setCopiedGreetingLang('en');
+                        setTimeout(() => setCopiedGreetingLang(''), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-1 text-[11px] font-semibold text-ink hover:bg-stone-100"
+                    >
+                      {copiedGreetingLang === 'en' ? <Check size={11} /> : <Copy size={11} />}
+                      {copiedGreetingLang === 'en' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <p className="whitespace-pre-wrap text-[11.5px] leading-relaxed text-stone-700">
+                    {greetingSamples.en}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="max-w-md space-y-2">
+              <label className="field-label flex items-center gap-2">
+                <span>Meta Pixel ID (Optional)</span>
+              </label>
+              <input
+                value={metaPixelId}
+                onChange={(e) => setMetaPixelId(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
+                disabled={!isProviderProActive(provider)}
+                placeholder={isProviderProActive(provider) ? '123456789012345' : 'Active Plan Required'}
+                className="field-input disabled:bg-stone-50 disabled:text-stone-400"
+              />
+            </div>
           </div>
         )}
       </div>

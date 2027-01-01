@@ -20,6 +20,11 @@ import {
   loadTeamDashboardData,
 } from './teamAdmin.ts';
 import {
+  dispatchCentralWaForBookingEvent,
+  loadAdminReviews,
+  processDueCentralWaAutomations,
+} from './centralWa.ts';
+import {
   handleAdminCrmRoutes,
   handleAdminDmHandoffRoutes,
   handleAdminDmTemplateRoutes,
@@ -59,7 +64,7 @@ import {
 } from '../shared/branches.ts';
 import { cleanIgSafeText, isOfferExpired } from '../shared/igGrowth.ts';
 import { classifyTrafficSource, sanitizeMetaPixelId, sanitizeUtmTag } from '../shared/analytics.ts';
-import { isProviderProActive } from '../shared/proPlan.ts';
+import { computeNextProExpiryIso, FREE_TRIAL_DAYS, isProviderProActive } from '../shared/proPlan.ts';
 import { loadStoreAnalytics, recordAnalyticsEvents } from './analytics.ts';
 import { isValidImageUrlInput, storeUploadedImageInD1 } from './media.ts';
 import type { WorkersAiBinding } from './receiptVision.ts';
@@ -829,6 +834,17 @@ export default {
           await bumpSyncVersion(env.DB, provider.id);
         }
 
+        if (!igAckSent && createdBooking) {
+          await dispatchCentralWaForBookingEvent(
+            env.DB,
+            env,
+            url.origin,
+            createdBooking,
+            provRow,
+            createdBooking.booking_status === 'confirmed' ? 'booking_confirmed_qr' : 'booking_pending',
+          ).catch(() => {});
+        }
+
         return json(
           {
             booking: createdBooking ? mapBookingRow(createdBooking) : null,
@@ -980,12 +996,13 @@ export default {
 
         const id = `prv_${crypto.randomUUID().replace(/-/g, '')}`;
         const createdAt = new Date().toISOString();
+        const trialExpiresAt = computeNextProExpiryIso('', createdAt, FREE_TRIAL_DAYS);
 
         await env.DB.prepare(
           `INSERT INTO providers (
             id, clerk_user_id, slug, name, email, password_hash, tagline, business_type,
-            whatsapp_number, currency_mode, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            whatsapp_number, currency_mode, plan_tier, pro_expires_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pro', ?, ?)`,
         )
           .bind(
             id,
@@ -998,6 +1015,7 @@ export default {
             businessType,
             whatsappNumber,
             currencyMode,
+            trialExpiresAt,
             createdAt,
           )
           .run();
@@ -1345,6 +1363,19 @@ export default {
             metaPixelId = pixelCheck.value;
           }
 
+          const cancelRescueEnabled =
+            body.cancelRescueEnabled !== undefined
+              ? body.cancelRescueEnabled
+                ? 1
+                : 0
+              : authedProvider.cancel_rescue_enabled === undefined
+                ? 1
+                : Number(authedProvider.cancel_rescue_enabled);
+          const cancelRescueIncentive =
+            typeof body.cancelRescueIncentive === 'string'
+              ? body.cancelRescueIncentive.trim().slice(0, 220)
+              : (authedProvider.cancel_rescue_incentive ?? '');
+
           await env.DB.prepare(
             `UPDATE providers SET
               name = ?, tagline = ?, business_type = ?, logo_url = ?, accent_color = ?,
@@ -1352,6 +1383,7 @@ export default {
               instapay_handle = ?, vodafone_cash_number = ?, bankak_account = ?,
               currency_mode = ?, deposit_percent = ?, require_deposit_receipt = ?, dm_menu_mode = ?, greeting_followup_minutes = ?, offers_home_service = ?,
               open_hour = ?, close_hour = ?, working_days = ?, service_categories = ?, meta_pixel_id = ?,
+              cancel_rescue_enabled = ?, cancel_rescue_incentive = ?,
               sync_version = COALESCE(sync_version, 1) + 1
              WHERE id = ?`,
           )
@@ -1380,6 +1412,8 @@ export default {
               workingDays,
               serviceCategories,
               metaPixelId,
+              cancelRescueEnabled,
+              cancelRescueIncentive,
               authedProvider.id,
             )
             .run();
@@ -1649,6 +1683,17 @@ export default {
             }).catch(() => ({ sent: false, reason: 'unexpected_error' }));
             igQrSent = qrNotifyRes.sent;
             igQrReason = qrNotifyRes.reason ?? '';
+            if (!igQrSent) {
+              const centralRes = await dispatchCentralWaForBookingEvent(
+                env.DB,
+                env,
+                url.origin,
+                updated,
+                authedProvider,
+                'booking_confirmed_qr',
+              ).catch(() => ({ sent: false }));
+              if (centralRes.sent) igQrSent = true;
+            }
           }
 
           return json({
@@ -1656,6 +1701,11 @@ export default {
             igQrSent,
             ...(igQrReason ? { igQrReason } : {}),
           });
+        }
+
+        if (path === '/api/admin/reviews' && method === 'GET') {
+          const data = await loadAdminReviews(env.DB, authedProvider.id);
+          return json(data);
         }
 
         if (path === '/api/admin/bookings' && method === 'POST') {
@@ -1712,6 +1762,7 @@ export default {
   async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     await purgeExpiredCancelledBookings(env.DB);
     await processDueGreetingFollowups(env.DB, { bumpSyncVersion });
+    await processDueCentralWaAutomations(env.DB, env, 'https://www.zahya.tech').catch(() => {});
   },
 };
 
@@ -2053,6 +2104,17 @@ export async function handleAdminCreateManualBookingRoute(
       sent: false,
       reason: 'unexpected_error',
     }));
+  }
+
+  if (!dmNotification?.sent && inserted && !testHooks?.sendStructuredReply) {
+    await dispatchCentralWaForBookingEvent(
+      env.DB,
+      env,
+      origin,
+      inserted,
+      authedProvider,
+      inserted.booking_status === 'confirmed' ? 'booking_confirmed_qr' : 'booking_pending',
+    ).catch(() => {});
   }
 
   await bumpSync(env.DB, provider.id);

@@ -4072,7 +4072,7 @@ test('Zahya Pro tier (1,500 EGP/mo) paywalls Instagram Connect until receipt ver
   const lockedBody = (await lockedConnectRes!.json()) as { code: string; upgradeUrl: string; priceEgp: number };
   assert.equal(lockedBody.code, 'pro_required');
   assert.equal(lockedBody.upgradeUrl, '/admin/upgrade');
-  assert.equal(lockedBody.priceEgp, 1500);
+  assert.equal(lockedBody.priceEgp, 750);
 
   // 2. Superadmin sets founder InstaPay, Vodafone Cash & Bankak details
   const saveBillingRes = await handleSuperadminProRoutes(
@@ -7933,7 +7933,7 @@ test('Story Reply detection covers v1 attachments, reply_to.story, Inbox API fal
     slug: 'lubna-test',
     name: 'rashma_piercings',
     plan_tier: 'pro',
-    pro_expires_at: '2027-01-01T00:00:00.000Z',
+    pro_expires_at: '2028-01-01T00:00:00.000Z',
   };
   const { db, igAutomationRules, conversations } = createInMemoryZernioDb({
     providers: [proStore],
@@ -8106,7 +8106,7 @@ test('Promo word "عرض" rejects AI hallucinated today date_hint and matches li
     slug: 'lubna-promo',
     name: 'rashma_piercings',
     plan_tier: 'pro',
-    pro_expires_at: '2027-01-01T00:00:00.000Z',
+    pro_expires_at: '2028-01-01T00:00:00.000Z',
   };
   const { db, igAutomationRules, conversations } = createInMemoryZernioDb({
     providers: [nhProvider],
@@ -8254,7 +8254,7 @@ test('Comment auto-reply status notes never mention Zernio or technical webhook 
     slug: 'ui-clean',
     name: 'UI Clean',
     plan_tier: 'pro',
-    pro_expires_at: '2027-01-01T00:00:00.000Z',
+    pro_expires_at: '2028-01-01T00:00:00.000Z',
   };
   const { db } = createInMemoryZernioDb({
     providers: [uiCleanProv],
@@ -8928,7 +8928,7 @@ test('Superadmin Zahya HQ Instagram suite: strict auth, tenant isolation from lu
     });
     assert.equal(pRes.status, 200);
     assert.equal(hqPayloads.length, 2);
-    assert.match(hqPayloads[1].text, /1,500 EGP/);
+    assert.match(hqPayloads[1].text, /750 EGP/);
     assert.match(hqPayloads[1].text, /0 EGP/);
 
     const hRes = await sendHqDm('evt_hq_dm_3', 'm_hq_3', {

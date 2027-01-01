@@ -8,6 +8,7 @@ import {
   Home,
   Instagram,
   LayoutDashboard,
+  MessageCircle,
   Palette,
   PauseCircle,
   PlayCircle,
@@ -25,6 +26,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ScopedSignInCard, ScopedUserMenu } from '../components/ScopedAuthUi.tsx';
 import { SuperadminAnalyticsTab } from '../components/SuperadminAnalyticsTab.tsx';
+import { SuperadminCentralWaTab } from '../components/SuperadminCentralWaTab.tsx';
 import { SuperadminInstagramTab } from '../components/SuperadminInstagramTab.tsx';
 import { SuperadminSiteEditor } from '../components/SuperadminSiteEditor.tsx';
 import { ThemeButton } from '../components/ThemeButton.tsx';
@@ -41,7 +43,7 @@ import type {
   SuperadminStoreSummary,
 } from '../../shared/types.ts';
 
-type SuperTab = 'home' | 'analytics' | 'instagram' | 'stores' | 'site' | 'upgrades' | 'team';
+type SuperTab = 'home' | 'whatsapp' | 'analytics' | 'instagram' | 'stores' | 'site' | 'upgrades' | 'team';
 
 export function SuperadminDashboard({ navigate }: { navigate: (to: string) => void }) {
   const { isLoaded, isSignedIn, getToken, signOutScope, user } = useScopedAuth();
@@ -61,6 +63,9 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
   });
   const [tab, setTab] = useState<SuperTab>(() => {
     const q = new URLSearchParams(window.location.search);
+    if (q.get('tab') === 'whatsapp' || q.get('wa') === 'connected') {
+      return 'whatsapp';
+    }
     if (
       q.get('ig') === 'connected' ||
       q.get('accountId') ||
@@ -521,6 +526,7 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
           {(
             [
               ['home', 'Home', LayoutDashboard, 0],
+              ['whatsapp', 'WhatsApp Studio', MessageCircle, 0],
               ['analytics', 'Analytics', BarChart3, 0],
               ['instagram', 'Instagram HQ', Instagram, 0],
               ['stores', `Stores (${data.stats.totalStores})`, Store, 0],
@@ -725,6 +731,15 @@ export function SuperadminDashboard({ navigate }: { navigate: (to: string) => vo
               </div>
             </section>
           </>
+        )}
+
+        {/* CENTRAL WHATSAPP STUDIO & LIMIT TRACKER TAB */}
+        {tab === 'whatsapp' && (
+          <SuperadminCentralWaTab
+            apiFetch={apiFetch}
+            onNotice={setNotice}
+            onError={setError}
+          />
         )}
 
         {/* ANALYTICS TAB */}

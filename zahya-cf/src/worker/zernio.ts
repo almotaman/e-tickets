@@ -63,6 +63,7 @@ import {
   type WhatsAppQuotaSummary,
 } from '../shared/types.ts';
 import { buildZahyaHqProviderRow } from './zahyaHq.ts';
+import { handleCentralWaInboundWebhook } from './centralWa.ts';
 import type { AuthedProviderResult } from './clerkAuth.ts';
 import { hasStorePermission } from './clerkAuth.ts';
 import {
@@ -5705,6 +5706,51 @@ export async function handleZernioWebhook(
       }),
     );
     return json({ ok: true, skipped: 'unmapped_account' });
+  }
+
+  // Route inbound messages for Zahya's dedicated Central WhatsApp number before per-store lookup
+  if (eventType === 'message.received' && accountId) {
+    const msgObjCwa = (payload.message as Record<string, unknown> | undefined) ?? {};
+    const dirCwa = String(msgObjCwa.direction ?? payload.direction ?? 'incoming').toLowerCase();
+    const isIncomingCwa = dirCwa !== 'outgoing' && dirCwa !== 'outbound' && msgObjCwa.isEcho !== true;
+    if (isIncomingCwa) {
+      const senderCwa = (msgObjCwa.sender as Record<string, unknown> | undefined) ?? {};
+      const senderPhoneCwa = String(
+        senderCwa.phoneNumber ?? senderCwa.phone ?? senderCwa.id ?? payload.senderId ?? '',
+      ).trim();
+      const convoCwa = String(
+        msgObjCwa.conversationId ??
+          (payload.conversation as Record<string, unknown> | undefined)?.id ??
+          payload.conversationId ??
+          '',
+      ).trim();
+      const metaCwa = (msgObjCwa.metadata as Record<string, unknown> | undefined) ?? {};
+      const textCwa = String(msgObjCwa.text ?? msgObjCwa.body ?? msgObjCwa.message ?? '').trim();
+      const payloadIdCwa = String(
+        metaCwa.buttonPayload ??
+          metaCwa.interactiveId ??
+          metaCwa.postbackPayload ??
+          msgObjCwa.payload ??
+          '',
+      ).trim();
+      const centralHandled = await handleCentralWaInboundWebhook(
+        env.DB,
+        env,
+        origin,
+        {
+          accountId,
+          conversationId: convoCwa,
+          senderPhone: senderPhoneCwa,
+          text: textCwa,
+          payloadId: payloadIdCwa,
+          nowIso: deps.nowOverride?.nowIso,
+        },
+        bumpSyncVersion,
+      ).catch(() => ({ handled: false as const, action: '' }));
+      if (centralHandled.handled) {
+        return json({ ok: true, centralWa: true, action: centralHandled.action || '' });
+      }
+    }
   }
 
   const conn = await env.DB.prepare(

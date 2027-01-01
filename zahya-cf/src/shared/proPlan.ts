@@ -1,7 +1,8 @@
 import type { ProBillingSettings, ProPaymentMethod } from './types.ts';
 
-export const PRO_PLAN_PRICE_EGP = 1500;
+export const PRO_PLAN_PRICE_EGP = 750;
 export const PRO_PLAN_DURATION_DAYS = 30;
+export const FREE_TRIAL_DAYS = 14;
 export const PRO_PAYMENT_METHODS: readonly ProPaymentMethod[] = ['instapay', 'vodafone_cash', 'bankak'];
 
 export const DEFAULT_PRO_BILLING_SETTINGS: ProBillingSettings = {

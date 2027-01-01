@@ -50,5 +50,5 @@ test('normalizeProBillingSettings and payment method validators enforce clean va
   assert.equal(hasPaymentMethodConfigured(normalized, 'instapay'), true);
   assert.equal(hasPaymentMethodConfigured(normalized, 'vodafone_cash'), true);
   assert.equal(hasPaymentMethodConfigured(normalized, 'bankak'), false);
-  assert.equal(DEFAULT_PRO_BILLING_SETTINGS.priceEgp, 1500);
+  assert.equal(DEFAULT_PRO_BILLING_SETTINGS.priceEgp, 750);
 });

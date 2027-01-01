@@ -123,6 +123,8 @@ export interface Provider {
   planTier?: PlanTier;
   proExpiresAt?: string;
   metaPixelId?: string;
+  cancelRescueEnabled?: boolean;
+  cancelRescueIncentive?: string;
   offersHomeService: boolean;
   openHour: number;
   closeHour: number;
@@ -720,4 +722,148 @@ export interface SuperadminAnalyticsResponse {
   devices: Array<{ deviceType: string; sessions: number; bookings: number }>;
   locations: Array<{ label: string; sessions: number }>;
   recentSessions: AnalyticsSessionSummary[];
+}
+
+export type CentralWaStepTrigger =
+  | 'booking_pending'
+  | 'booking_confirmed_qr'
+  | 'appointment_reminder'
+  | 'post_visit_review';
+
+export interface CentralWaAutomationStep {
+  id: string;
+  trigger: CentralWaStepTrigger;
+  label: string;
+  enabled: boolean;
+  sortOrder: number;
+  offsetMinutes: number;
+  templateName: string;
+  templateLang: 'ar' | 'en';
+  category: 'UTILITY' | 'MARKETING';
+}
+
+export interface CentralWaFlowTemplates {
+  cancelRescueOfferAr: string;
+  cancelRescueOfferEn: string;
+  cancelConfirmedAr: string;
+  cancelConfirmedEn: string;
+  confirmThanksAr: string;
+  confirmThanksEn: string;
+  reviewAmazingFollowupAr: string;
+  reviewAmazingFollowupEn: string;
+  reviewFineFollowupAr: string;
+  reviewFineFollowupEn: string;
+  reviewFeedbackFollowupAr: string;
+  reviewFeedbackFollowupEn: string;
+  reviewSavedThanksAr: string;
+  reviewSavedThanksEn: string;
+}
+
+export interface CentralWaConfig {
+  zernioAccountId: string;
+  zernioProfileId: string;
+  phoneDisplay: string;
+  enabled: boolean;
+  metaDailyTier: number;
+  cfPaidPlan: boolean;
+  usdToEgp: number;
+  steps: CentralWaAutomationStep[];
+  flows: CentralWaFlowTemplates;
+  lastRateLimit: number;
+  lastRateRemaining: number;
+  lastRateReset: string;
+  lastCronAt: string;
+  lastCronSubrequests: number;
+  lastCronSent: number;
+  updatedAt: string;
+}
+
+export interface CentralWaRemoteTemplate {
+  id: string;
+  name: string;
+  status: string;
+  category: string;
+  language: string;
+  bodyText: string;
+}
+
+export interface CentralWaDispatchLogItem {
+  id: string;
+  bookingId: string;
+  storeSlug: string;
+  recipientPhone: string;
+  stepId: string;
+  templateName: string;
+  category: string;
+  countryCode: string;
+  estimatedCostUsd: number;
+  status: string;
+  errorText: string;
+  createdAt: string;
+}
+
+export interface CentralWaLimitsSnapshot {
+  meta: {
+    todayUniqueRecipients: number;
+    dailyTier: number;
+    rolling30dDelivered: number;
+    monthUtilityCount: number;
+    monthMarketingCount: number;
+    monthFreeRepliesCount: number;
+    monthEstimatedUsd: number;
+    monthEstimatedEgp: number;
+  };
+  zernio: {
+    monthTotalOutbound: number;
+    freeMonthlyLimit: number;
+    projectedOverageUsd: number;
+    rateLimit: number;
+    rateRemaining: number;
+    rateReset: string;
+  };
+  cloudflare: {
+    paidPlan: boolean;
+    cronSubrequestLimit: number;
+    lastCronAt: string;
+    lastCronSubrequests: number;
+    lastCronSent: number;
+  };
+  clerk: {
+    storeAccountsCount: number;
+    freeMruLimit: number;
+  };
+  storeUsage: Array<{
+    storeSlug: string;
+    storeName: string;
+    sentCount: number;
+    estimatedUsd: number;
+    estimatedEgp: number;
+  }>;
+}
+
+export interface BookingReviewItem {
+  id: string;
+  bookingId: string;
+  providerId: string;
+  storeSlug: string;
+  clientName: string;
+  clientPhone: string;
+  serviceSummary: string;
+  ratingBucket: 'amazing' | 'fine' | 'feedback';
+  ratingScore: number;
+  commentText: string;
+  status: 'awaiting_comment' | 'submitted';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminReviewsResponse {
+  reviews: BookingReviewItem[];
+  summary: {
+    total: number;
+    averageScore: number;
+    amazingCount: number;
+    fineCount: number;
+    feedbackCount: number;
+  };
 }

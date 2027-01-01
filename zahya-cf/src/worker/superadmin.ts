@@ -9,6 +9,7 @@ import {
   type ZernioEnv,
 } from './zernio.ts';
 import { loadSuperadminAnalytics } from './analytics.ts';
+import { handleSuperadminCentralWaRoutes } from './centralWa.ts';
 import { mapProviderRow, type ProviderRow } from './db.ts';
 import { buildZahyaHqAuth, buildZahyaHqProviderRow, getZahyaHqVirtualOffers } from './zahyaHq.ts';
 import { ZAHYA_HQ_STORE_SLUG } from '../shared/zahyaHq.ts';
@@ -174,6 +175,11 @@ export async function handleSuperadminRequest(
       reqUrl.searchParams.get('storeSlug'),
     );
     return json(report);
+  }
+
+  if (path.startsWith('/api/superadmin/central-wa')) {
+    const centralRes = await handleSuperadminCentralWaRoutes(request, env, path, method);
+    if (centralRes) return centralRes;
   }
 
   if (path.startsWith('/api/superadmin/ig')) {

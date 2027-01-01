@@ -2395,7 +2395,7 @@ const hqPricingRes = await sendSigned(
   },
 );
 assert.equal(hqPricingRes.status, 200);
-assert.match(hqDmOut[1].text, /1,500 EGP/);
+assert.match(hqDmOut[1].text, /750 EGP/);
 
 const hqInqRes = await sendSigned(
   {

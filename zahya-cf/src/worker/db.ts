@@ -53,6 +53,8 @@ export interface ProviderRow {
   plan_tier?: string;
   pro_expires_at?: string;
   meta_pixel_id?: string;
+  cancel_rescue_enabled?: number;
+  cancel_rescue_incentive?: string;
   offers_home_service: number;
   open_hour: number;
   close_hour: number;
@@ -217,6 +219,8 @@ export function mapProviderRow(row: ProviderRow): Provider {
     planTier: row.plan_tier === 'pro' ? 'pro' : 'free',
     proExpiresAt: row.pro_expires_at || '',
     metaPixelId: row.meta_pixel_id || '',
+    cancelRescueEnabled: row.cancel_rescue_enabled === undefined ? true : Boolean(row.cancel_rescue_enabled),
+    cancelRescueIncentive: row.cancel_rescue_incentive || '',
     offersHomeService: Boolean(row.offers_home_service),
     openHour: Number(row.open_hour) || 10,
     closeHour: Number(row.close_hour) || 22,
