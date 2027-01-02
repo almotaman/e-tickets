@@ -219,6 +219,10 @@ export function AdminQrScanner({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastScannedRef = useRef<{ token: string; at: number }>({ token: '', at: 0 });
   const redeemingRef = useRef(false);
+  const onRedeemQrRef = useRef(onRedeemQr);
+  onRedeemQrRef.current = onRedeemQr;
+  const camerasRef = useRef(cameras);
+  camerasRef.current = cameras;
 
   const stopStream = useCallback(() => {
     if (scanTimerRef.current !== undefined) {
@@ -251,7 +255,7 @@ export function AdminQrScanner({
       redeemingRef.current = true;
       setRedeeming(true);
       try {
-        const res = await onRedeemQr(token);
+        const res = await onRedeemQrRef.current(token);
         setResult(res);
         if (res.ok) {
           setManualInput('');
@@ -266,8 +270,10 @@ export function AdminQrScanner({
         setRedeeming(false);
       }
     },
-    [onRedeemQr, stopStream],
+    [stopStream],
   );
+  const submitTokenRef = useRef(submitToken);
+  submitTokenRef.current = submitToken;
 
   useEffect(() => {
     if (!cameraActive) {
@@ -285,7 +291,7 @@ export function AdminQrScanner({
         const getUserMedia = navigator.mediaDevices?.getUserMedia?.bind(navigator.mediaDevices);
         if (!getUserMedia) throw new DOMException('Camera unavailable', 'NotSupportedError');
 
-        const chosenDeviceId = cameras[cameraIndex]?.deviceId;
+        const chosenDeviceId = camerasRef.current[cameraIndex]?.deviceId;
         let stream: MediaStream;
         try {
           stream = await getUserMedia({
@@ -367,7 +373,7 @@ export function AdminQrScanner({
                 const hits = await detector.detect(v);
                 const value = hits.find((h) => h.rawValue?.trim())?.rawValue;
                 if (value) {
-                  await submitToken(value, true);
+                  await submitTokenRef.current(value, true);
                   if (cancelled) return;
                 }
               } else if (decodeWithJsQr) {
@@ -384,7 +390,7 @@ export function AdminQrScanner({
                   const img = ctx.getImageData(0, 0, w, h);
                   const code = decodeWithJsQr(img.data, w, h);
                   if (code?.data) {
-                    await submitToken(code.data, true);
+                    await submitTokenRef.current(code.data, true);
                     if (cancelled) return;
                   }
                 }
@@ -413,7 +419,7 @@ export function AdminQrScanner({
       cancelled = true;
       stopStream();
     };
-  }, [cameraActive, cameraIndex, stopStream, submitToken]);
+  }, [cameraActive, cameraIndex, stopStream]);
 
   async function toggleTorch() {
     const track = streamRef.current?.getVideoTracks()[0];

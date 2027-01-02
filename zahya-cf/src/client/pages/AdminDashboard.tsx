@@ -54,6 +54,7 @@ import { ThemeButton } from '../components/ThemeButton.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import { buildStoreWhatsAppGreetingSamples, CANCEL_RESCUE_PRESETS } from '../../shared/centralWa.ts';
+import { formatStoreSlugBase } from '../../shared/slug.ts';
 import { DAYS_OF_WEEK } from '../lib/i18n.ts';
 import { optimizeImageForUpload } from '../lib/optimizeImage.ts';
 import {
@@ -670,32 +671,33 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     }
   }
 
-  async function redeemQrToken(
-    token: string,
-  ): Promise<{ ok: boolean; booking?: Booking; error?: string }> {
-    setError('');
-    try {
-      const res = await adminFetch('/api/admin/check-in', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; booking?: Booking };
-      if (!res.ok) {
-        const msg = data.error || 'Check-in failed.';
+  const redeemQrToken = useCallback(
+    async (token: string): Promise<{ ok: boolean; booking?: Booking; error?: string }> => {
+      setError('');
+      try {
+        const res = await adminFetch('/api/admin/check-in', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; booking?: Booking };
+        if (!res.ok) {
+          const msg = data.error || 'Check-in failed.';
+          setError(msg);
+          return { ok: false, booking: data.booking, error: msg };
+        }
+        setNotice(`Checked in ${data.booking?.clientName || 'client'}`);
+        broadcastLiveChange();
+        await load({ silent: true });
+        return { ok: true, booking: data.booking };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Check-in failed.';
         setError(msg);
-        return { ok: false, booking: data.booking, error: msg };
+        return { ok: false, error: msg };
       }
-      setNotice(`Checked in ${data.booking?.clientName || 'client'}`);
-      broadcastLiveChange();
-      await load({ silent: true });
-      return { ok: true, booking: data.booking };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Check-in failed.';
-      setError(msg);
-      return { ok: false, error: msg };
-    }
-  }
+    },
+    [adminFetch, load],
+  );
 
   const publicUrl = `${window.location.origin}/${provider.slug}`;
   const isPro = isProviderProActive(provider);
@@ -2112,9 +2114,16 @@ function SettingsTab({
   const [copiedGreetingLang, setCopiedGreetingLang] = useState<'' | 'ar' | 'en'>('');
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    setName(provider.name);
+  }, [provider.id, provider.name, provider.slug]);
+
+  const previewSlug =
+    name.trim() === provider.name.trim() ? provider.slug : formatStoreSlugBase(name);
+
   const greetingSamples = buildStoreWhatsAppGreetingSamples(
     name || provider.name,
-    `${window.location.origin}/${provider.slug}`,
+    `${window.location.origin}/${previewSlug}`,
   );
 
   async function save(e: FormEvent) {
@@ -2223,6 +2232,10 @@ function SettingsTab({
             <div>
               <label className="field-label">Studio Name</label>
               <input required value={name} onChange={(e) => setName(e.target.value)} className="field-input" />
+              <p className="mt-1 text-[11px] text-stone-500">
+                Store link:{' '}
+                <span className="font-mono font-medium text-ink">zahya.tech/{previewSlug}</span>
+              </p>
             </div>
 
             <div>

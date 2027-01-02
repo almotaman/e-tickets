@@ -329,6 +329,19 @@ export function StorefrontPage({
           const loadedOffers = data.offers ?? [];
           const allCatalog = [...loadedOffers, ...loadedServices];
           setProvider(data.provider);
+          if (data.provider.slug && data.provider.slug !== slug) {
+            try {
+              const nextBase = isPrefixedStorePath
+                ? `/s/${encodeURIComponent(data.provider.slug)}`
+                : `/${encodeURIComponent(data.provider.slug)}`;
+              const nextPath = serviceId
+                ? `${nextBase}/service/${encodeURIComponent(serviceId)}`
+                : nextBase;
+              window.history.replaceState({}, '', `${nextPath}${window.location.search}`);
+            } catch {
+              // Ignore history replacement restrictions.
+            }
+          }
           setServices(loadedServices);
           setOffers(loadedOffers);
           setPortfolio(data.portfolio ?? []);

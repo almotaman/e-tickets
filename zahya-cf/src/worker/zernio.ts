@@ -5625,6 +5625,23 @@ export async function handleZernioWebhook(
       )
         .bind(externalSlug, accountPlatform)
         .first<ZernioConnectionRow>();
+      if (!existing) {
+        const aliasTarget = await env.DB.prepare(
+          `SELECT p.slug FROM provider_slug_aliases a
+           JOIN providers p ON p.id = a.provider_id
+           WHERE a.old_slug = ? LIMIT 1`,
+        )
+          .bind(externalSlug.toLowerCase())
+          .first<{ slug: string }>()
+          .catch(() => null);
+        if (aliasTarget?.slug) {
+          existing = await env.DB.prepare(
+            "SELECT * FROM zernio_connections WHERE store_slug = ? AND COALESCE(NULLIF(platform, ''), 'instagram') = ? LIMIT 1",
+          )
+            .bind(aliasTarget.slug, accountPlatform)
+            .first<ZernioConnectionRow>();
+        }
+      }
     }
     const resolvedSlug = existing?.store_slug || externalSlug;
     if (!resolvedSlug || !accountId) {

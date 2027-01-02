@@ -79,6 +79,13 @@ import {
   toHHMM,
   toMinutes,
 } from '../shared/pricing.ts';
+import {
+  cascadeProviderSlugRename,
+  findActiveProviderBySlugOrAlias,
+  listProviderAllowedSlugs,
+  resolveUniqueStoreSlug,
+} from './storeSlug.ts';
+import { STORE_SLUG_PATTERN } from '../shared/slug.ts';
 import { parsePortfolioServiceIds, serializePortfolioServiceIds } from '../shared/portfolioLinks.ts';
 import { getEligibleStaffForServices, pickOptimalStaffMember } from '../shared/staffAllocation.ts';
 import type { CurrencyCode, CurrencyMode } from '../shared/types.ts';
@@ -96,24 +103,6 @@ export interface Env {
   ZERNIO_WEBHOOK_SECRET?: string;
 }
 
-const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,46}[a-z0-9])?$/;
-const RESERVED_SLUGS = new Set([
-  'api',
-  'admin',
-  'superadmin',
-  'signup',
-  'login',
-  'my-bookings',
-  'check-in',
-  'privacy',
-  'terms',
-  'docs',
-  'assets',
-  'mcp',
-  'oauth',
-  's',
-]);
-
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -123,17 +112,6 @@ function json(data: unknown, status = 200, extraHeaders?: Record<string, string>
       ...(extraHeaders ?? {}),
     },
   });
-}
-
-function toSlug(name: string): string {
-  const base = name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
-  if (base.length >= 3 && !RESERVED_SLUGS.has(base)) return base;
-  return `studio-${crypto.randomUUID().slice(0, 6)}`;
 }
 
 async function bumpSyncVersion(db: D1Database, providerId: string): Promise<void> {
@@ -357,12 +335,10 @@ export default {
       const providerMatch = /^\/api\/providers\/([a-z0-9-]+)$/.exec(path);
       if (providerMatch && method === 'GET') {
         const slug = providerMatch[1];
-        if (!SLUG_PATTERN.test(slug)) {
+        if (!STORE_SLUG_PATTERN.test(slug)) {
           return json({ error: 'Studio not found.' }, 404);
         }
-        const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
-          .bind(slug)
-          .first<ProviderRow>();
+        const { provider: provRow } = await findActiveProviderBySlugOrAlias(env.DB, slug);
         if (!provRow) {
           return json({ error: 'Studio not found.' }, 404);
         }
@@ -413,9 +389,7 @@ export default {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
           return json({ error: 'Choose a valid YYYY-MM-DD date.' }, 400);
         }
-        const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
-          .bind(slug)
-          .first<ProviderRow>();
+        const { provider: provRow } = await findActiveProviderBySlugOrAlias(env.DB, slug);
         if (!provRow) return json({ error: 'Studio not found.' }, 404);
         const provider = mapProviderRow(provRow);
 
@@ -554,7 +528,7 @@ export default {
           requestedCurrency = ccy || undefined;
         }
 
-        if (!SLUG_PATTERN.test(providerSlug)) {
+        if (!STORE_SLUG_PATTERN.test(providerSlug)) {
           return json({ error: 'Studio not found.' }, 404);
         }
         if (!clientName || clientName.length > 100 || !clientWhatsapp || clientWhatsapp.length > 32) {
@@ -564,9 +538,7 @@ export default {
           return json({ error: 'Choose a valid booking date and time.' }, 400);
         }
 
-        const provRow = await env.DB.prepare('SELECT * FROM providers WHERE slug = ? AND is_active = 1 LIMIT 1')
-          .bind(providerSlug)
-          .first<ProviderRow>();
+        const { provider: provRow } = await findActiveProviderBySlugOrAlias(env.DB, providerSlug);
         if (!provRow) return json({ error: 'Studio not found.' }, 404);
         const provider = mapProviderRow(provRow);
 
@@ -741,11 +713,14 @@ export default {
         const qrToken = `qr_${crypto.randomUUID().replace(/-/g, '')}`;
         const depositStatus = receiptUrl ? 'pending_review' : 'unpaid';
         const clerkCustomer = await verifyClerkRequest(request, env);
+        const allowedIgSlugs = igContextToken
+          ? await listProviderAllowedSlugs(env.DB, provider.id, provider.slug)
+          : [];
         const verifiedIg = igContextToken
           ? await verifyIgBookingContextToken(
               igContextToken,
               [env.ZERNIO_WEBHOOK_SECRET, env.AUTH_SECRET, env.ZERNIO_API_KEY],
-              { expectedStoreSlug: provider.slug },
+              { expectedStoreSlug: allowedIgSlugs },
             )
           : null;
         const attributedSource = classifyTrafficSource({
@@ -986,13 +961,7 @@ export default {
           return json({ error: 'A store with this email already exists.' }, 409);
         }
 
-        let slug = toSlug(name);
-        const slugTaken = await env.DB.prepare('SELECT id FROM providers WHERE slug = ? LIMIT 1')
-          .bind(slug)
-          .first<{ id: string }>();
-        if (slugTaken) {
-          slug = `${slug.slice(0, 32)}-${crypto.randomUUID().slice(0, 5)}`;
-        }
+        const slug = await resolveUniqueStoreSlug(env.DB, name);
 
         const id = `prv_${crypto.randomUUID().replace(/-/g, '')}`;
         const createdAt = new Date().toISOString();
@@ -1376,9 +1345,11 @@ export default {
               ? body.cancelRescueIncentive.trim().slice(0, 220)
               : (authedProvider.cancel_rescue_incentive ?? '');
 
+          const nextSlug = await resolveUniqueStoreSlug(env.DB, name, authedProvider.id);
+
           await env.DB.prepare(
             `UPDATE providers SET
-              name = ?, tagline = ?, business_type = ?, logo_url = ?, accent_color = ?,
+              slug = ?, name = ?, tagline = ?, business_type = ?, logo_url = ?, accent_color = ?,
               studio_address = ?, studio_maps_url = ?, branches_json = ?, whatsapp_number = ?, instagram_handle = ?,
               instapay_handle = ?, vodafone_cash_number = ?, bankak_account = ?,
               currency_mode = ?, deposit_percent = ?, require_deposit_receipt = ?, dm_menu_mode = ?, greeting_followup_minutes = ?, offers_home_service = ?,
@@ -1388,6 +1359,7 @@ export default {
              WHERE id = ?`,
           )
             .bind(
+              nextSlug,
               name,
               tagline,
               businessType,
@@ -1417,6 +1389,10 @@ export default {
               authedProvider.id,
             )
             .run();
+
+          if (nextSlug !== authedProvider.slug) {
+            await cascadeProviderSlugRename(env.DB, authedProvider.id, authedProvider.slug, nextSlug, name);
+          }
 
           const updated = await env.DB.prepare('SELECT * FROM providers WHERE id = ? LIMIT 1')
             .bind(authedProvider.id)

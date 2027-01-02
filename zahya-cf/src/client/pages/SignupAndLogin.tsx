@@ -7,6 +7,7 @@ import { ScopedSignInCard, ScopedSignUpCard, ScopedUserMenu } from '../component
 import { CurrencyPicker } from '../components/CurrencyControls.tsx';
 import { fetchWithClerk } from '../lib/clerk.ts';
 import { BUSINESS_VERTICALS } from '../lib/i18n.ts';
+import { formatStoreSlugBase } from '../../shared/slug.ts';
 import { useScopedAuth } from '../lib/scopedAuth.tsx';
 import type { CurrencyMode, Provider } from '../../shared/types.ts';
 
@@ -202,6 +203,14 @@ export function SignupPage({ navigate }: { navigate: (to: string) => void }) {
                   placeholder="e.g. Noor Beauty Studio"
                   className="field-input"
                 />
+                {name.trim() && (
+                  <p className="mt-1 text-[11px] text-stone-500">
+                    Your link:{' '}
+                    <span className="font-mono font-medium text-ink">
+                      zahya.tech/{formatStoreSlugBase(name)}
+                    </span>
+                  </p>
+                )}
               </div>
 
               <div>

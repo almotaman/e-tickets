@@ -435,6 +435,7 @@ export async function handleSuperadminRequest(
     }
 
     if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM provider_slug_aliases WHERE provider_id = ?').bind(existing.id).run().catch(() => {});
       await env.DB.prepare('DELETE FROM pro_upgrade_requests WHERE provider_id = ?').bind(existing.id).run().catch(() => {});
       await env.DB.prepare('DELETE FROM media WHERE provider_id = ?').bind(existing.id).run();
       await env.DB.prepare('DELETE FROM bookings WHERE provider_id = ?').bind(existing.id).run();

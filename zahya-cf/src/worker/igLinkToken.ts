@@ -121,7 +121,7 @@ export async function signIgBookingContextToken(
 export async function verifyIgBookingContextToken(
   token: string,
   secrets: string | Array<string | undefined | null>,
-  opts?: { expectedStoreSlug?: string; nowMs?: number },
+  opts?: { expectedStoreSlug?: string | string[]; nowMs?: number },
 ): Promise<IgBookingTokenPayload | null> {
   const cleanToken = token.trim();
   if (!cleanToken || cleanToken.length > 2048) return null;
@@ -170,9 +170,14 @@ export async function verifyIgBookingContextToken(
   const nowMs = opts?.nowMs ?? Date.now();
   if (parsed.exp <= nowMs) return null;
 
-  const expectedSlug = opts?.expectedStoreSlug?.trim().toLowerCase();
-  if (expectedSlug && parsed.s.trim().toLowerCase() !== expectedSlug) {
-    return null;
+  const tokenSlug = parsed.s.trim().toLowerCase();
+  if (opts?.expectedStoreSlug) {
+    const allowed = Array.isArray(opts.expectedStoreSlug)
+      ? opts.expectedStoreSlug.map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : [opts.expectedStoreSlug.trim().toLowerCase()].filter(Boolean);
+    if (allowed.length > 0 && !allowed.includes(tokenSlug)) {
+      return null;
+    }
   }
 
   return {
