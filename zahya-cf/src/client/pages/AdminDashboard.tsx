@@ -454,6 +454,34 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
     }
   }
 
+  const redeemQrToken = useCallback(
+    async (token: string): Promise<{ ok: boolean; booking?: Booking; error?: string }> => {
+      setError('');
+      try {
+        const res = await adminFetch('/api/admin/check-in', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string; booking?: Booking };
+        if (!res.ok) {
+          const msg = data.error || 'Check-in failed.';
+          setError(msg);
+          return { ok: false, booking: data.booking, error: msg };
+        }
+        setNotice(`Checked in ${data.booking?.clientName || 'client'}`);
+        broadcastLiveChange();
+        await load({ silent: true });
+        return { ok: true, booking: data.booking };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Check-in failed.';
+        setError(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [adminFetch, load],
+  );
+
   async function uploadMediaFile(rawFile: File): Promise<string> {
     const file = await optimizeImageForUpload(rawFile);
     const fd = new FormData();
@@ -670,34 +698,6 @@ export function AdminDashboard({ navigate }: { navigate: (to: string) => void })
       };
     }
   }
-
-  const redeemQrToken = useCallback(
-    async (token: string): Promise<{ ok: boolean; booking?: Booking; error?: string }> => {
-      setError('');
-      try {
-        const res = await adminFetch('/api/admin/check-in', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token }),
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; booking?: Booking };
-        if (!res.ok) {
-          const msg = data.error || 'Check-in failed.';
-          setError(msg);
-          return { ok: false, booking: data.booking, error: msg };
-        }
-        setNotice(`Checked in ${data.booking?.clientName || 'client'}`);
-        broadcastLiveChange();
-        await load({ silent: true });
-        return { ok: true, booking: data.booking };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Check-in failed.';
-        setError(msg);
-        return { ok: false, error: msg };
-      }
-    },
-    [adminFetch, load],
-  );
 
   const publicUrl = `${window.location.origin}/${provider.slug}`;
   const isPro = isProviderProActive(provider);
